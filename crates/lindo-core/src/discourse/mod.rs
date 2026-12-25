@@ -589,6 +589,7 @@ async fn dispatch_http_via_bridge(
                 expected_session,
             )
             .await?;
+        log_non_cf_auth_or_forbidden(app, &req.method, &req.url, &resp);
         return Ok(site_resp_to_input(resp));
     }
 
@@ -610,7 +611,78 @@ async fn dispatch_http_via_bridge(
             expected_session,
         )
         .await?;
+    log_non_cf_auth_or_forbidden(app, &req.method, &req.url, &resp);
     Ok(site_resp_to_input(resp))
+}
+
+/// Emits privacy-safe sanitized diagnostics for non-Cloudflare HTTP 401/403 responses across all
+/// platforms (Desktop/Android/HarmonyOS/iOS) so permission/WAF/session denials are never blind.
+fn log_non_cf_auth_or_forbidden(
+    app: &CoreHostHandle,
+    method: &str,
+    raw_url: &str,
+    resp: &crate::bridge::SiteHttpResponse,
+) {
+    if (resp.status != 401 && resp.status != 403) || resp.is_challenge {
+        return;
+    }
+    let path = url::Url::parse(raw_url)
+        .map(|u| u.path().to_string())
+        .unwrap_or_else(|_| raw_url.split('?').next().unwrap_or(raw_url).to_string());
+    let cf_ray = resp
+        .diag
+        .as_ref()
+        .and_then(|d| d.cf_ray.as_deref())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("-");
+    let content_type = resp
+        .diag
+        .as_ref()
+        .and_then(|d| d.content_type.as_deref())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("-");
+    let mut error_type = String::new();
+    let mut error_head = String::new();
+    let trimmed = resp.body.trim();
+    if trimmed.starts_with('{') {
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            if let Some(et) = v.get("error_type").and_then(Value::as_str) {
+                error_type = et.chars().take(48).collect();
+            }
+            if let Some(first_err) = v
+                .get("errors")
+                .and_then(Value::as_array)
+                .and_then(|arr| arr.first())
+                .and_then(Value::as_str)
+            {
+                error_head = first_err
+                    .replace(['\r', '\n'], " ")
+                    .chars()
+                    .take(80)
+                    .collect();
+            }
+        }
+    }
+    let detail = format!(
+        "method={} path={} status={} unauth={} bodyBytes={} cfRay={} ct={} errorType={} err={}",
+        method,
+        path,
+        resp.status,
+        resp.is_unauthenticated,
+        resp.body.len(),
+        cf_ray,
+        content_type,
+        if error_type.is_empty() { "-" } else { error_type.as_str() },
+        if error_head.is_empty() { "-" } else { error_head.as_str() }
+    );
+    crate::bridge::emit_diag(
+        app,
+        "WARN",
+        "NET",
+        "DiscourseAuthDeny",
+        &format!("非挑战 HTTP {} ({} {})", resp.status, method, path),
+        Some(&detail),
+    );
 }
 
 fn site_resp_to_input(resp: crate::bridge::SiteHttpResponse) -> HttpResponseInput {

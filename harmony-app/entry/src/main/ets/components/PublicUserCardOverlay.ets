@@ -816,7 +816,7 @@ export struct PublicUserCardOverlay {
                             this.selectedBadge = b;
                           }
                         })
-                      }, (b: GrantedBadgeItem) => 'ubadge_' + b.id.toString() + '_' + b.grantCount.toString())
+                      }, (b: GrantedBadgeItem) => 'ubadge_' + b.id.toString() + '_' + b.earnedCount.toString())
                     }
                     .width('100%')
                   }

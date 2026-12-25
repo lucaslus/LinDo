@@ -120,3 +120,14 @@ pub async fn switch_to_force_direct_and_retry_site_window(
     Ok(engine.switch_site_window_to_force_direct(&tauri_host(&app)).await)
 }
 
+#[tauri::command]
+pub async fn switch_network_mode_and_retry_site_window(
+    app: AppHandle,
+    engine: State<'_, Arc<BridgeEngine>>,
+    target_mode: String,
+) -> Result<ech_desktop::EchDesktopSnapshot, String> {
+    Ok(engine
+        .switch_site_window_network_mode(&tauri_host(&app), &target_mode)
+        .await)
+}
+

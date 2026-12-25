@@ -2049,11 +2049,16 @@ class MainActivity : ComponentActivity() {
         }
 
         // 5. 注册内置 WebView 登录与站内浏览容器（站点安全验证已全量收口至 Rust BridgeEngine `site_verify` + AndroidBridgeWebModalOverlay）
-        PlatformWebLoginHost.webLoginRenderer = { initialUrl, onDismiss, onLoginSuccess, _ ->
+        PlatformWebLoginHost.webLoginRenderer = { initialUrl, onDismiss, onLoginSuccess, onOriginReachedWithoutChallenge ->
             if (do_.linux.lindo.core.network.webPagePurpose(initialUrl) == do_.linux.lindo.core.network.WebPagePurpose.VERIFICATION) {
                 LaunchedEffect(initialUrl) {
+                    val retryBefore = PlatformSessionRecovery.manualRetryVersion
                     val passed = PlatformSessionRecovery.verifySession?.invoke() == true
-                    if (passed) onLoginSuccess() else onDismiss()
+                    when {
+                        passed -> onLoginSuccess()
+                        retryBefore != PlatformSessionRecovery.manualRetryVersion -> onOriginReachedWithoutChallenge()
+                        else -> onDismiss()
+                    }
                 }
             } else {
             val window = remember(initialUrl) { MainActivity.nextModalSessionNonce() }
@@ -2515,7 +2520,14 @@ class MainActivity : ComponentActivity() {
         if (isFinishing || isDestroyed) return
         val wv = apiWebView ?: return
         val dark = isCurrentThemeDark()
-        applyModalWebViewTheme(wv, if (dark) 0xFF141518.toInt() else 0xFFFAFAFB.toInt(), dark)
+        // Keep dark background surface to avoid white flash, but ALWAYS disable Chromium
+        // algorithmic darkening / FORCE_DARK_ON on the verification/login bridge WebView:
+        // Cloudflare Turnstile natively supports dark mode, whereas algorithmic darkening
+        // inverts Turnstile's nested iframe/SVG/checkbox layers into white dots/squares.
+        applyModalWebViewTheme(wv, if (dark) 0xFF141518.toInt() else 0xFFFAFAFB.toInt(), false)
+        // Pin textZoom to 100% on the verification/login WebView so system fontScale (e.g. 1.15x)
+        // never overflows or clips Cloudflare Turnstile's fixed-dimension widget iframe.
+        runCatching { wv.settings.textZoom = 100 }
         if (wv.parent !== container) {
             (wv.parent as? ViewGroup)?.removeView(wv)
             container.removeAllViews()
@@ -2539,6 +2551,7 @@ class MainActivity : ComponentActivity() {
     private fun parkApiWebViewInTinyHost() {
         val wv = apiWebView ?: return
         runCatching {
+            applyModalWebViewTheme(wv, android.graphics.Color.TRANSPARENT, false)
             wv.clearFocus()
             wv.isFocusable = false
             wv.isFocusableInTouchMode = false

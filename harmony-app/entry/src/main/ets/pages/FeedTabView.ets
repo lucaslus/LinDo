@@ -128,7 +128,7 @@ export struct FeedTabView {
   @Prop customTopRangeConfig: CustomTopRangeConfig | null = null;
   @Prop @Watch('onRateLimitChanged') rateLimitUntilMs: number = 0;
   @Prop @Watch('onScrollToTopSignalChanged') scrollToTopSignal: number = 0;
-  @Prop echRoutingMode: string = 'smart_auto';
+  @Prop echRoutingMode: string = 'ech_force_direct';
   @Prop networkTestRunning: boolean = false;
   @Prop networkTestResult: string = '';
   @Prop pinnedTopicCount: number = 0;
@@ -1142,14 +1142,28 @@ export struct FeedTabView {
                 this.rateLimitRemainSecs <= 0
               ) {
                 Column({ space: 8 }) {
-                  Row({ space: 8 }) {
-                    Text('智能推荐')
+                  Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center }) {
+                    Text('内部默认')
                       .fontSize(12)
-                      .fontWeight(this.echRoutingMode !== 'system_default' ? 600 : FontWeight.Normal)
-                      .fontColor(this.echRoutingMode !== 'system_default' ? this.palette.activeChipText : this.palette.inkSecondary)
+                      .fontWeight(this.echRoutingMode === 'ech_force_direct' || this.echRoutingMode === '' ? 600 : FontWeight.Normal)
+                      .fontColor(this.echRoutingMode === 'ech_force_direct' || this.echRoutingMode === '' ? this.palette.activeChipText : this.palette.inkSecondary)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .margin({ right: 6, bottom: 6 })
                       .borderRadius(999)
-                      .backgroundColor(this.echRoutingMode !== 'system_default' ? this.palette.activeChipBg : this.palette.subtleSurface)
+                      .backgroundColor(this.echRoutingMode === 'ech_force_direct' || this.echRoutingMode === '' ? this.palette.activeChipBg : this.palette.subtleSurface)
+                      .onClick(() => {
+                        if (this.echRoutingMode !== 'ech_force_direct') {
+                          this.onEchRoutingModeChange('ech_force_direct');
+                        }
+                      })
+                    Text('代理优先')
+                      .fontSize(12)
+                      .fontWeight(this.echRoutingMode === 'smart_auto' ? 600 : FontWeight.Normal)
+                      .fontColor(this.echRoutingMode === 'smart_auto' ? this.palette.activeChipText : this.palette.inkSecondary)
+                      .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .margin({ right: 6, bottom: 6 })
+                      .borderRadius(999)
+                      .backgroundColor(this.echRoutingMode === 'smart_auto' ? this.palette.activeChipBg : this.palette.subtleSurface)
                       .onClick(() => {
                         if (this.echRoutingMode !== 'smart_auto') {
                           this.onEchRoutingModeChange('smart_auto');
@@ -1160,6 +1174,7 @@ export struct FeedTabView {
                       .fontWeight(this.echRoutingMode === 'system_default' ? 600 : FontWeight.Normal)
                       .fontColor(this.echRoutingMode === 'system_default' ? this.palette.activeChipText : this.palette.inkSecondary)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .margin({ right: 6, bottom: 6 })
                       .borderRadius(999)
                       .backgroundColor(this.echRoutingMode === 'system_default' ? this.palette.activeChipBg : this.palette.subtleSurface)
                       .onClick(() => {
@@ -1172,6 +1187,7 @@ export struct FeedTabView {
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.brandGold)
                       .padding({ left: 10, right: 10, top: 5, bottom: 5 })
+                      .margin({ bottom: 6 })
                       .borderRadius(999)
                       .backgroundColor(withHexAlpha(this.palette.brandGold, '18'))
                       .onClick(() => {
@@ -1180,7 +1196,6 @@ export struct FeedTabView {
                         }
                       })
                   }
-                  .alignItems(VerticalAlign.Center)
 
                   if (this.networkTestResult.trim().length > 0) {
                     Text(this.networkTestResult.trim())

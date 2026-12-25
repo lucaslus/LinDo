@@ -12,7 +12,7 @@ import {
 LinDoIcons
 } from "../components/LinDoIcons";
 import { VpnBypassAssistantPanel } from "../components/VpnBypassAssistantPanel";
-import { clearNetworkMemory, getEchStatus, recheckEchStatus } from "../lib/bootstrap";
+import { clearNetworkMemory, getEchStatus, probeAndRecommendNetwork, recheckEchStatus } from "../lib/bootstrap";
 import { testForumConnection } from "../lib/session/desktopSessionContext";
 import {
 BRAND_THEMES
@@ -20,6 +20,7 @@ BRAND_THEMES
 import type {
 EchDesktopSnapshot,
 EchRoutingModePref,
+NetworkModeRecommendation,
 UserPreferences
 } from "../lib/types";
 import {
@@ -40,6 +41,9 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   const [expanded, setExpanded] = useState(initiallyOpen);
   const [status, setStatus] = useState<EchDesktopSnapshot>();
   const [action, setAction] = useState<"idle" | "testing" | "ok" | "verify" | "limited" | "failed" | "confirm" | "clearing" | "cleared" | "clearFailed">("idle");
+  const [probingAdvice, setProbingAdvice] = useState(false);
+  const [advice, setAdvice] = useState<NetworkModeRecommendation | null>(null);
+  const [adviceError, setAdviceError] = useState<string | null>(null);
   const generation = useRef(0);
   const busy = useRef(false);
   const [pending, setPending] = useState(false);
@@ -96,6 +100,22 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
       setPending(false);
     }
   }
+  async function runSmartProbe() {
+    if (probingAdvice) return;
+    const request = ++generation.current;
+    setProbingAdvice(true);
+    setAdviceError(null);
+    try {
+      const next = await probeAndRecommendNetwork(true);
+      if (generation.current !== request) return;
+      setAdvice(next);
+    } catch {
+      if (generation.current !== request) return;
+      setAdviceError("智能检测暂未完成，请稍后重试");
+    } finally {
+      setProbingAdvice(false);
+    }
+  }
   const options = [
     { key: "ech_force_direct", label: "内部默认" },
     { key: "smart_auto", label: "代理优先" },
@@ -115,20 +135,84 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
         <div className="mt-2 flex gap-2">
           <button type="button" onClick={() => confirm ? setAction("idle") : void runAction(false)}
             disabled={!confirm && (pending || status?.mode !== selected)}
-            className="lindo-interactive lindo-route-test flex-1"
+            className="lindo-interactive lindo-route-test flex-1 min-w-0 overflow-hidden"
             style={{background: success ? "var(--solved-bg)" : "var(--subtle-surface)",
               color: success ? "var(--solved-fg)" : failure ? "var(--error-fg)" : confirm ? "var(--ink-secondary)" : "var(--accent)"}}>
-            <span key={action} aria-hidden="true" className={!enableAnimations ? "inline-flex" : working ? "lindo-route-spin" : "lindo-route-icon"}>
+            <span key={action} aria-hidden="true" className={`shrink-0 ${!enableAnimations ? "inline-flex" : working ? "lindo-route-spin" : "lindo-route-icon"}`}>
               {(!working || !enableAnimations) && <Icon size={16}/>}
             </span>
-            <span aria-live="polite">{labels[action]}</span>
+            <span aria-live="polite" className="truncate">{labels[action]}</span>
+          </button>
+          <button type="button" onClick={() => void runSmartProbe()} disabled={probingAdvice || pending}
+            className="lindo-interactive lindo-route-test flex-1 min-w-0 overflow-hidden"
+            style={{ background: "var(--subtle-surface)", color: "var(--ink-primary)" }}>
+            <span aria-hidden="true" className="shrink-0 inline-flex">
+              <LinDoIcons.Sparkles size={15} />
+            </span>
+            <span className="truncate">{probingAdvice ? "智能检测中…" : "智能推荐模式"}</span>
           </button>
           <button type="button" disabled={pending} title="清除网络记忆" aria-label={confirm ? "确认清除网络记忆" : "清除网络记忆"}
-            className="lindo-interactive lindo-route-clear" onClick={() => confirm ? void runAction(true) : setAction("confirm")}
+            className="lindo-interactive lindo-route-clear shrink-0" onClick={() => confirm ? void runAction(true) : setAction("confirm")}
             style={{color: confirm ? "var(--error-fg)" : "var(--ink-secondary)"}}>
             <LinDoIcons.Trash size={16}/>{confirm && "清除记忆"}
           </button>
         </div>
+        {adviceError ? (
+          <p className="mt-1.5 text-[11.5px]" style={{ color: "var(--error-fg)" }}>
+            {adviceError}
+          </p>
+        ) : null}
+        {advice ? (
+          <div
+            className="mt-2 rounded-[10px] p-2.5 text-[12px] leading-relaxed"
+            style={{
+              background: "color-mix(in srgb, var(--subtle-surface) 78%, transparent)",
+              border: "1px solid var(--border-subtle)",
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold truncate" style={{ color: "var(--ink-primary)" }}>
+                {advice.titleZh}
+              </span>
+              {typeof advice.elapsedMs === "number" ? (
+                <span className="shrink-0 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+                  {advice.elapsedMs}ms
+                </span>
+              ) : null}
+            </div>
+            <p className="mt-1 text-[11.5px]" style={{ color: "var(--ink-secondary)" }}>
+              {advice.detailZh}
+            </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]" style={{ color: "var(--ink-secondary)" }}>
+              <span>
+                直连：{advice.directEch?.forumOk && advice.directEch?.challengeOk ? "双通" : "受阻"}
+                {advice.directEch?.forumColo ? ` (${advice.directEch.forumColo})` : ""}
+              </span>
+              <span>
+                系统：{advice.systemRoute?.forumOk && advice.systemRoute?.challengeOk ? "双通" : "受阻"}
+                {advice.systemRoute?.forumColo ? ` (${advice.systemRoute.forumColo})` : ""}
+              </span>
+              {advice.egressSplitDetected ? (
+                <span style={{ color: "var(--error-fg)" }}>检测到出口分裂</span>
+              ) : null}
+              {advice.tlsResetDetected ? (
+                <span style={{ color: "var(--error-fg)" }}>检测到 TLS 重置</span>
+              ) : null}
+            </div>
+            {advice.recommendedMode !== selected ? (
+              <div className="mt-2">
+                <button
+                  type="button"
+                  onClick={() => onSelect(advice.recommendedMode)}
+                  className="lindo-interactive inline-flex h-[30px] max-w-full min-w-0 items-center gap-1.5 overflow-hidden rounded-[7px] px-3 text-[12px] font-medium cursor-pointer"
+                  style={{ background: "var(--active-chip-bg)", color: "var(--active-chip-text)" }}
+                >
+                  <span className="truncate">{advice.actionLabelZh}</span>
+                </button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         <VpnBypassAssistantPanel
           mode={status?.mode ?? selected}
           echActive={status?.active}

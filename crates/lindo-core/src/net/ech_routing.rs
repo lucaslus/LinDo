@@ -305,3 +305,227 @@ pub fn client_hints_from_ua(user_agent: Option<&str>, product_brand_override: Op
     })
 }
 
+/// Pure deterministic network mode recommendation engine shared across Desktop, Android, HarmonyOS,
+/// and iOS. Consumes privacy-safe two-path `/cdn-cgi/trace` probe metrics (no raw IPs) plus host
+/// proxy/VPN/binding capabilities and returns an actionable recommendation (`ech_force_direct`,
+/// `smart_auto`, or `system_default`) with Chinese user diagnosis and Windows restart detection.
+pub fn recommend_network_mode(input: &Value) -> Value {
+    let current_mode = parse_ech_routing_mode(
+        input
+            .get("currentMode")
+            .and_then(Value::as_str)
+            .unwrap_or("ech_force_direct"),
+    );
+    let has_sys_proxy = input
+        .get("hasSysProxy")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let tun_active = input
+        .get("tunActive")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let has_proxy_or_vpn = input
+        .get("hasProxyOrVpn")
+        .and_then(Value::as_bool)
+        .unwrap_or(has_sys_proxy || tun_active);
+    let can_bind_phys = input
+        .get("canBindPhys")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let is_windows = input
+        .get("isWindows")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let windows_pinned_port = input
+        .get("windowsPinnedPort")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+
+    let direct = input.get("directEch").unwrap_or(&Value::Null);
+    let system = input.get("systemRoute").unwrap_or(&Value::Null);
+
+    let d_forum_ok = direct.get("forumOk").and_then(Value::as_bool).unwrap_or(false);
+    let d_chl_ok = direct.get("challengeOk").and_then(Value::as_bool).unwrap_or(false);
+    let d_both_ok = d_forum_ok && d_chl_ok;
+    let d_ip_match = direct.get("egressIpMatch").and_then(Value::as_bool);
+    let d_dual_stack = direct
+        .get("dualStackMismatch")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let d_tls_reset = direct
+        .get("forumTlsReset")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || direct
+            .get("challengeTlsReset")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let d_rtt = direct.get("forumRttMs").and_then(Value::as_u64);
+    let d_github_ok = direct.get("githubOk").and_then(Value::as_bool).unwrap_or(false);
+    let d_consistent = d_both_ok && d_ip_match != Some(false) && !d_dual_stack;
+
+    let s_forum_ok = system.get("forumOk").and_then(Value::as_bool).unwrap_or(false);
+    let s_chl_ok = system.get("challengeOk").and_then(Value::as_bool).unwrap_or(false);
+    let s_both_ok = s_forum_ok && s_chl_ok;
+    let s_ip_match = system.get("egressIpMatch").and_then(Value::as_bool);
+    let s_dual_stack = system
+        .get("dualStackMismatch")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let s_tls_reset = system
+        .get("forumTlsReset")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+        || system
+            .get("challengeTlsReset")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+    let s_rtt = system.get("forumRttMs").and_then(Value::as_u64);
+    let s_loc = system
+        .get("forumLoc")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let s_github_ok = system.get("githubOk").and_then(Value::as_bool).unwrap_or(false);
+    let s_egress_split = s_both_ok && (s_ip_match == Some(false) || s_dual_stack);
+    let s_consistent = s_both_ok && !s_egress_split;
+
+    let (recommended_mode, confidence, reason_code, title_zh, detail_zh, needs_proxy_global_rule) =
+        if s_consistent && !has_proxy_or_vpn && !s_loc.is_empty() && s_loc != "CN" {
+            (
+                "system_default",
+                "high",
+                "overseas_native_direct",
+                "推荐：跟随系统网络",
+                "当前网络原生同出口直达论坛与验证码（海外/非受限网络），无需本地代理与 ECH，延迟最低。",
+                false,
+            )
+        } else if s_egress_split || (has_proxy_or_vpn && s_forum_ok && !s_chl_ok) {
+            if d_consistent && (!tun_active || can_bind_phys) {
+                (
+                    "ech_force_direct",
+                    "high",
+                    "proxy_split_bypass_with_ech",
+                    "推荐：内部默认（内置直连）",
+                    "检测到当前代理/VPN 分流导致论坛与 Cloudflare 验证码出口不一致（验证死循环根源），内置直连可同出口绕过。",
+                    false,
+                )
+            } else {
+                (
+                    "smart_auto",
+                    "high",
+                    "proxy_split_requires_global_rule",
+                    "推荐：代理优先（并调整代理规则）",
+                    "检测到代理分流导致论坛与验证码出口不一致，且当前无法绕过代理直连。请将代理切为全局模式，或将 linux.do 与 challenges.cloudflare.com 放入同一策略组。",
+                    true,
+                )
+            }
+        } else if s_consistent && has_proxy_or_vpn && (!d_consistent || d_tls_reset || (!d_github_ok && s_github_ok)) {
+            let detail = if d_tls_reset {
+                "直连通道出现 TLS 连接重置（中间链路干扰），当前代理/VPN 可稳定同出口访问论坛与验证码，建议切换「代理优先」。"
+            } else if !d_consistent {
+                "直连通道当前受阻，而代理/VPN 可稳定同出口访问论坛与验证码，建议切换「代理优先」。"
+            } else {
+                "当前代理/VPN 可稳定同出口访问论坛、验证码与第三方登录（GitHub/OAuth），建议切换「代理优先」。"
+            };
+            (
+                "smart_auto",
+                "high",
+                if d_tls_reset { "direct_tls_reset_use_proxy" } else { "proxy_clean_direct_blocked" },
+                "推荐：代理优先",
+                detail,
+                false,
+            )
+        } else if !has_proxy_or_vpn && s_consistent && (!d_consistent || s_rtt.unwrap_or(u64::MAX) + 80 < d_rtt.unwrap_or(u64::MAX)) {
+            (
+                "system_default",
+                "medium",
+                "transparent_route_consistent",
+                "推荐：跟随系统网络",
+                "检测到当前网络（含透明软路由/无干扰线路）可同出口直达论坛与验证码，直接跟随系统网络更稳定且延迟更低。",
+                false,
+            )
+        } else if d_consistent && (!s_both_ok || s_tls_reset) {
+            (
+                "ech_force_direct",
+                "high",
+                "domestic_direct_ech_clean",
+                "推荐：内部默认（内置直连）",
+                "系统默认连接论坛受阻，内置 DoH + ECH 实测论坛与验证码同出口畅通，推荐保持「内部默认」。",
+                false,
+            )
+        } else if d_consistent && s_consistent {
+            if has_proxy_or_vpn {
+                (
+                    "smart_auto",
+                    "medium",
+                    "both_clean_with_proxy",
+                    "推荐：代理优先",
+                    "检测到系统已开启代理/VPN 且出口一致，走代理可同时保障论坛、验证码与第三方登录稳定。",
+                    false,
+                )
+            } else {
+                (
+                    "ech_force_direct",
+                    "medium",
+                    "both_clean_direct",
+                    "推荐：内部默认（内置直连）",
+                    "内置直连与系统网络均可连通，使用「内部默认」可固定同出口边缘节点，减少验证波动。",
+                    false,
+                )
+            }
+        } else if d_tls_reset && !s_both_ok {
+            (
+                if has_proxy_or_vpn { "smart_auto" } else { "system_default" },
+                "medium",
+                "direct_tls_reset_no_clean_path",
+                "检测到 TLS 连接重置",
+                "当前网络存在中间链路 TLS 重置（os error 104），直连与系统通道均不稳定。建议切换 Wi-Fi/蜂窝网络，或开启代理后选择「代理优先」。",
+                has_proxy_or_vpn,
+            )
+        } else {
+            (
+                current_mode,
+                "low",
+                "both_paths_degraded",
+                "当前两条通道均不稳定",
+                "实测直连与系统路由均未能完整连通论坛与验证码，请检查本地网络或代理节点连通性后重试。",
+                has_proxy_or_vpn,
+            )
+        };
+
+    let restart_required =
+        is_windows && windows_pinned_port == 0 && recommended_mode == "ech_force_direct";
+    let mode_label = match recommended_mode {
+        "smart_auto" => "代理优先",
+        "system_default" => "跟随系统网络",
+        _ => "内部默认",
+    };
+    let action_label_zh = if recommended_mode == current_mode {
+        "当前已是推荐模式".to_string()
+    } else if restart_required {
+        format!("切换为「{mode_label}」（需重启生效）")
+    } else {
+        format!("一键切换为「{mode_label}」")
+    };
+
+    json!({
+        "recommendedMode": recommended_mode,
+        "recommendedLabel": mode_label,
+        "currentMode": current_mode,
+        "alreadyOptimal": recommended_mode == current_mode && !needs_proxy_global_rule,
+        "confidence": confidence,
+        "reasonCode": reason_code,
+        "titleZh": title_zh,
+        "detailZh": detail_zh,
+        "actionLabelZh": action_label_zh,
+        "restartRequired": restart_required,
+        "needsProxyGlobalRule": needs_proxy_global_rule,
+        "egressSplitDetected": s_egress_split || (d_both_ok && (d_ip_match == Some(false) || d_dual_stack)),
+        "tlsResetDetected": d_tls_reset || s_tls_reset,
+        "directEch": direct,
+        "systemRoute": system
+    })
+}
+

@@ -828,6 +828,11 @@ impl Cf429AdaptiveClassifierState {
 
     pub fn challenge_backoff(&mut self, now_ms: i64, target: Option<&str>, manual: bool) -> i64 {
         self.session_hits += 1;
+        if self.backoff_until_ms > 0
+            && self.backoff_until_ms.saturating_sub(now_ms) > Self::REPEAT_BACKOFF_MS
+        {
+            self.backoff_until_ms = now_ms.saturating_add(Self::REPEAT_BACKOFF_MS);
+        }
         if now_ms >= self.backoff_until_ms {
             let repeat = manual
                 && target.is_some()
@@ -846,7 +851,7 @@ impl Cf429AdaptiveClassifierState {
             self.backoff_until_ms = now_ms + wait;
             self.consecutive_hits += 1;
         }
-        (self.backoff_until_ms - now_ms).max(0)
+        (self.backoff_until_ms - now_ms).clamp(0, Self::REPEAT_BACKOFF_MS)
     }
 
     pub fn confirm(&mut self, target: Option<&str>, now_ms: i64, manual_retry: bool) -> bool {
@@ -854,6 +859,11 @@ impl Cf429AdaptiveClassifierState {
             if target != Some(op) {
                 return false;
             }
+        }
+        if self.backoff_until_ms > 0
+            && self.backoff_until_ms.saturating_sub(now_ms) > Self::REPEAT_BACKOFF_MS
+        {
+            self.backoff_until_ms = now_ms.saturating_add(Self::REPEAT_BACKOFF_MS);
         }
         if now_ms < self.backoff_until_ms
             && !(manual_retry && target.is_some() && target == self.operation.as_deref())
@@ -873,7 +883,7 @@ impl Cf429AdaptiveClassifierState {
     }
 
     pub fn backoff_remaining_ms(&self, now_ms: i64) -> i64 {
-        (self.backoff_until_ms - now_ms).max(0)
+        (self.backoff_until_ms - now_ms).clamp(0, Self::REPEAT_BACKOFF_MS)
     }
 
     pub fn is_backing_off(&self, now_ms: i64) -> bool {
@@ -939,7 +949,10 @@ impl BackgroundChallengeTrackerState {
         now_ms: i64,
         is_telemetry_poll: bool,
     ) -> BackgroundChallengeDecisionOut {
-        if self.last_hit_at_ms > 0 && (now_ms - self.last_hit_at_ms) > self.stale_reset_window_ms {
+        if self.last_hit_at_ms > 0
+            && (now_ms.saturating_sub(self.last_hit_at_ms) > self.stale_reset_window_ms
+                || self.last_hit_at_ms.saturating_sub(now_ms) > self.read_wave_window_ms)
+        {
             self.read_waves = 0;
             self.last_read_wave_at_ms = 0;
             self.consecutive_write_hits = 0;
@@ -974,7 +987,8 @@ impl BackgroundChallengeTrackerState {
                 };
             }
         } else if self.last_read_wave_at_ms <= 0
-            || (now_ms - self.last_read_wave_at_ms) >= self.read_wave_window_ms
+            || self.last_read_wave_at_ms.saturating_sub(now_ms) > self.read_wave_window_ms
+            || now_ms.saturating_sub(self.last_read_wave_at_ms) >= self.read_wave_window_ms
         {
             self.read_waves += 1;
             self.last_read_wave_at_ms = now_ms;

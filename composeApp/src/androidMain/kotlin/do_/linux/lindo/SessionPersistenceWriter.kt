@@ -24,7 +24,7 @@ import do_.linux.lindo.core.cf.CookieSentinel
 import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.network.LinuxDoRepository
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
-import do_.linux.lindo.core.network.accountCookieSnapshot
+import do_.linux.lindo.core.network.accountCookieSnapshotOrNull
 import do_.linux.lindo.core.network.sanitizeAndroidWebViewUserAgent
 import do_.linux.lindo.ui.AppAppearance
 import do_.linux.lindo.core.connect.ScreenTrackEngine
@@ -543,8 +543,8 @@ internal fun MainActivity.persistSessionToDisk() {
         }
         val user = UserApiKeyAuthManager.currentUser?.takeIf { it.username != "linuxdo_user" }
         val apiKey = UserApiKeyAuthManager.getApiKey()
-        val mergedCookieHeader = accountCookieSnapshot(CookieSentinel.buildCookieHeader(targetHost = "linux.do"))
-        if (!rawCookiesUnreadable) {
+        val mergedCookieHeader = accountCookieSnapshotOrNull(CookieSentinel.buildCookieHeader(targetHost = "linux.do"))
+        if (!rawCookiesUnreadable && mergedCookieHeader != null) {
             if (mergedCookieHeader.isNotBlank() &&
                 (user != null || !apiKey.isNullOrBlank() || hasCookieNamed(mergedCookieHeader, "_t"))
             ) {
@@ -635,7 +635,8 @@ internal suspend fun MainActivity.importPrivateDebugCookies() {
         CookieSentinel.clear()
         CookieSentinel.ingestRawCookieString(accepted.joinToString("; "))
         prefs.clearTransientUnreadable("raw_cookies")
-        prefs.edit().putString("raw_cookies", accountCookieSnapshot(accepted.joinToString("; "))).apply()
+        val joinedAccepted = accepted.joinToString("; ")
+        prefs.edit().putString("raw_cookies", accountCookieSnapshotOrNull(joinedAccepted) ?: joinedAccepted).apply()
         rebuildApiWebView(reason = "debug_cookie_import", force = true)
         withContext(Dispatchers.IO) { LinuxDoRepository.fetchCurrentUserProfile() }
         persistSessionToDisk()

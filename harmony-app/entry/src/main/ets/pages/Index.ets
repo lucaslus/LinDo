@@ -18,6 +18,7 @@ import { FloatingBottomNav } from '../components/FloatingBottomNav';
 import { GlobalSearchOverlay } from '../components/GlobalSearchOverlay';
 import { HiddenApiWebHost } from '../components/HiddenApiWebHost';
 import { ImageLightboxOverlay } from '../components/ImageLightboxOverlay';
+import { LinDoIcon } from '../components/LinDoIcon';
 import { PublicUserCardOverlay } from '../components/PublicUserCardOverlay';
 import { WebModalOverlay } from '../components/WebModalOverlay';
 import { BrowserOAuthPayload, BrowserOAuthRequest, QrLoginCodec, QrParseResult } from '../core/auth/QrLoginCodec';
@@ -180,6 +181,7 @@ struct Index {
 
   // 外观与交互偏好
   @State private appearanceMode: AppearanceMode = 'system';
+  @State private readingSyncVerifyNeeded: boolean = false;
   @State private themeKey: BrandThemeKey = 'WARM_ORANGE';
   @State private colorSchemePreset: ColorSchemePreset = 'lindo_default';
   @State private fontScaleIndex: number = 2;
@@ -481,9 +483,10 @@ struct Index {
         NetworkPolicyEngine.setVerifyAttentionNeeded(needed);
       },
       onReadingSyncVerifyChanged: (needed: boolean) => {
+        this.readingSyncVerifyNeeded = needed;
         if (needed) {
           DiagnosticLogger.warn('NETWORK', 'ReadingSync', 'Rust core reported reading-sync verification needed');
-          this.showToast('阅读进度同步受站点验证拦截，可点击验证后恢复同步');
+          this.showToast('阅读进度同步受站点验证拦截，可点击下方「去验证」恢复同步');
         }
       },
       onCoreVerified: () => {
@@ -4157,6 +4160,7 @@ struct Index {
     this.topicChallenge = false;
     this.hotChallenge = false;
     this.qrNeedsVerify = false;
+    this.readingSyncVerifyNeeded = false;
     NetworkPolicyEngine.setVerifyAttentionNeeded(false);
     // Major 1: Synchronously clear verifying & background challenge cooldown BEFORE
     // `bumpMediaRecoveryEpoch()` so `PostRichContent.canResumePostImage()` is already true.
@@ -7308,6 +7312,54 @@ struct Index {
         .width('100%')
         .height('100%')
         .transition(this.opacityFadeTransition())
+      }
+
+      // LD-197: 常驻非侵入「阅读同步需验证」胶囊入口（对齐 Desktop / Android）
+      if (this.readingSyncVerifyNeeded && !this.showWelcome) {
+        Row({ space: 8 }) {
+          Row({ space: 6 }) {
+            LinDoIcon({ name: 'ShieldCheck', sizeVp: 15, color: this.palette.brandGold })
+            Text('阅读同步需验证')
+              .fontSize(12.5)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.palette.inkPrimary)
+              .maxLines(1)
+            Text('去验证')
+              .fontSize(12)
+              .fontWeight(600)
+              .fontColor(this.palette.onAccent)
+              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .borderRadius(999)
+              .backgroundColor(this.palette.accent)
+              .onClick(() => {
+                NetworkPolicyEngine.armReadingSyncForceVerify();
+                this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge');
+              })
+            Stack({ alignContent: Alignment.Center }) {
+              LinDoIcon({ name: 'Close', sizeVp: 13, color: this.palette.inkSecondary })
+            }
+            .width(26)
+            .height(26)
+            .borderRadius(13)
+            .accessibilityText('关闭阅读同步提示')
+            .onClick(() => {
+              this.readingSyncVerifyNeeded = false;
+              NetworkPolicyEngine.dismissReadingSyncVerifyNotice();
+            })
+          }
+          .padding({ left: 12, right: 8, top: 6, bottom: 6 })
+          .borderRadius(999)
+          .backgroundColor(this.palette.elevatedCardSurface)
+          .border({ width: 0.6, color: this.palette.hairline })
+          .shadow({ radius: 12, color: '#26000000', offsetX: 0, offsetY: 4 })
+          .alignItems(VerticalAlign.Center)
+        }
+        .position({ x: 0, y: Math.max(80, this.windowHeightVp - this.bottomAvoidVp - 122) })
+        .width('100%')
+        .justifyContent(FlexAlign.End)
+        .padding({ right: 16 })
+        .hitTestBehavior(HitTestMode.Transparent)
+        .zIndex(1040)
       }
 
       // 顶部轻提示条

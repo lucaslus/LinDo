@@ -102,6 +102,7 @@ export struct WebModalOverlay {
   private challengeLoopTimerId: number = -1;
   private pageFinishedAtMs: number = 0;
   private settleStartedAtMs: number = 0;
+  private settleSessionGen: number = -1;
   private settleBaselineT: string = '';
   private settleBaselineRt: string = '';
   private settleRtRotated: boolean = false;
@@ -196,6 +197,7 @@ export struct WebModalOverlay {
     }
     this.pageFinishedAtMs = 0;
     this.settleStartedAtMs = 0;
+    this.settleSessionGen = -1;
     this.settleBaselineT = '';
     this.settleBaselineRt = '';
     this.settleRtRotated = false;
@@ -341,7 +343,18 @@ export struct WebModalOverlay {
     if (lower.startsWith('https://') || lower.startsWith('http://') || lower === 'about:blank') {
       return true;
     }
-    if (!isMainFrame && (lower.startsWith('blob:') || lower.startsWith('data:'))) {
+    if (
+      !isMainFrame &&
+      (lower.startsWith('blob:') ||
+        lower.startsWith('data:') ||
+        lower.startsWith('about:blank#') ||
+        lower.startsWith('about:blank%23') ||
+        lower.startsWith('about:blank?') ||
+        lower === 'about:srcdoc' ||
+        lower.startsWith('about:srcdoc#') ||
+        lower.startsWith('about:srcdoc%23') ||
+        lower.startsWith('about:srcdoc?'))
+    ) {
       return true;
     }
     return false;
@@ -406,9 +419,32 @@ export struct WebModalOverlay {
     );
   }
 
-  private activeWidgetBlockedHint(): string {
-    if (this.mode !== 'login' || (!this.challengeWidgetBlocked && !this.challengeLooping)) {
+  private reverseRescueTargetMode(): string {
+    if (this.canOfferForceDirectSwitch() || this.canOfferSmartEchSwitch()) {
       return '';
+    }
+    const mode: string = EchGatewayBridge.getRoutingMode();
+    const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
+    if (mode === 'ech_force_direct' || snap.active) {
+      return (this.hasSystemTunnel() || snap.vpnLockdownYielded) ? 'smart_auto' : 'system_default';
+    }
+    return '';
+  }
+
+  private activeWidgetBlockedHint(): string {
+    if ((this.mode !== 'login' && this.mode !== 'verify') || (!this.challengeWidgetBlocked && !this.challengeLooping)) {
+      return '';
+    }
+    const reverseMode: string = this.reverseRescueTargetMode();
+    if (reverseMode.length > 0) {
+      if (reverseMode === 'smart_auto') {
+        return this.challengeLooping && !this.challengeWidgetBlocked
+          ? '直连验证反复跳转，可一键切换代理优先重试'
+          : '直连验证码受阻，可一键切换代理优先重试';
+      }
+      return this.challengeLooping && !this.challengeWidgetBlocked
+        ? '直连验证反复跳转，可一键切换跟随系统网络重试'
+        : '直连验证码受阻，可一键切换跟随系统网络重试';
     }
     if (this.challengeLooping && !this.challengeWidgetBlocked) {
       if (this.canOfferForceDirectSwitch()) {
@@ -476,17 +512,51 @@ export struct WebModalOverlay {
       return;
     }
     this.switchingToSystemNetwork = true;
-    this.statusHint = '正在开启智能推荐直连…';
+    this.statusHint = '正在切换代理优先…';
     try {
       await EchGatewayBridge.setRoutingMode('smart_auto');
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
     } catch (_err) {
       // ignore
     } finally {
       this.switchingToSystemNetwork = false;
     }
     if (!this.disposed) {
+      this.challengeCount = 0;
+      this.firstChallengeAtMs = 0;
+      this.challengeLooping = false;
+      this.clearChallengeLoopTimer();
       this.challengeWidgetBlocked = false;
-      this.notifyToast('已开启智能推荐直连');
+      this.notifyToast('已切换代理优先');
+      try {
+        this.controller.loadUrl(this.resolvedInitialUrl());
+      } catch (_err) {
+        // ignore
+      }
+    }
+  }
+
+  private async switchToSystemDefaultAndReload(): Promise<void> {
+    if (this.switchingToSystemNetwork) {
+      return;
+    }
+    this.switchingToSystemNetwork = true;
+    this.statusHint = '正在切换跟随系统网络…';
+    try {
+      await EchGatewayBridge.setRoutingMode('system_default');
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500);
+    } catch (_err) {
+      // ignore
+    } finally {
+      this.switchingToSystemNetwork = false;
+    }
+    if (!this.disposed) {
+      this.challengeCount = 0;
+      this.firstChallengeAtMs = 0;
+      this.challengeLooping = false;
+      this.clearChallengeLoopTimer();
+      this.challengeWidgetBlocked = false;
+      this.notifyToast('已切换跟随系统网络');
       try {
         this.controller.loadUrl(this.resolvedInitialUrl());
       } catch (_err) {
@@ -1021,13 +1091,14 @@ export struct WebModalOverlay {
     this.dismissLoginKeyboard();
     this.syncPreloadedReactionsFromPage();
     const cookies: string = ArkWebApiBridge.shared().readCookies();
+    this.settleSessionGen = ArkWebApiBridge.shared().getSessionGen();
     this.settleBaselineT = ArkWebApiBridge.extractCookieValue(cookies, '_t');
     this.settleBaselineRt = ArkWebApiBridge.extractCookieValue(cookies, '_rt');
     this.settleRtRotated = false;
     this.settleStartedAtMs = Date.now();
-    if (this.pageFinished && this.pageFinishedAtMs <= 0) {
-      this.pageFinishedAtMs = this.settleStartedAtMs;
-    }
+    // Always re-anchor `pageFinishedAtMs` to settle start so a pre-login `/login` load timestamp
+    // accumulated while typing credentials can never satisfy the 6.5s floor at `parkedElapsedMs = 0ms`.
+    this.pageFinishedAtMs = this.pageFinished ? this.settleStartedAtMs : 0;
     this.evaluatePostLoginSettleStep();
     if (!this.completed && this.settleStartedAtMs > 0 && this.settleTimerId < 0) {
       this.settleTimerId = setInterval(() => {
@@ -1046,12 +1117,16 @@ export struct WebModalOverlay {
     const liveRt: string = ArkWebApiBridge.extractCookieValue(liveCookies, '_rt');
     if (liveRt.length > 0 && liveRt !== this.settleBaselineRt) {
       this.settleRtRotated = true;
+      this.settleBaselineRt = liveRt;
     }
     if (this.settleBaselineT.length === 0 && liveT.length > 0) {
       this.settleBaselineT = liveT;
     }
+    const genMatches: boolean = this.settleSessionGen < 0 ||
+      ArkWebApiBridge.shared().getSessionGen() === this.settleSessionGen;
     const sessionStillMatches: boolean = !this.disposed &&
       this.mode === 'login' &&
+      genMatches &&
       (this.settleBaselineT.length === 0 || (liveT.length > 0 && liveT === this.settleBaselineT));
     const parkedElapsedMs: number = Math.max(0, nowMs - this.settleStartedAtMs);
     const pageFinishedElapsedMs: number | null = this.pageFinishedAtMs > 0
@@ -1128,7 +1203,10 @@ export struct WebModalOverlay {
       .cacheMode(CacheMode.Default)
       .fileAccess(false)
       .zoomAccess(true)
-      .darkMode(this.palette.isDark ? WebDarkMode.On : WebDarkMode.Off)
+      // Never enable ArkWeb algorithmic dark-mode inversion on login/challenge modals:
+      // Cloudflare Turnstile natively respects dark styles and algorithmic inversion
+      // corrupts Turnstile SVG/checkbox layers into broken white dots/squares.
+      .darkMode(WebDarkMode.Off)
       .onControllerAttached(() => {
         this.controllerAttached = true;
         this.attachDownloadDelegateIfNeeded();
@@ -1259,9 +1337,7 @@ export struct WebModalOverlay {
         }
         this.navEpoch += 1;
         this.pageFinished = false;
-        if (this.settleStartedAtMs <= 0) {
-          this.pageFinishedAtMs = 0;
-        }
+        this.pageFinishedAtMs = 0;
       })
       .onRefreshAccessedHistory((event) => {
         if (event !== undefined && event.url.length > 0) {
@@ -1792,9 +1868,13 @@ export struct WebModalOverlay {
                   .layoutWeight(1)
                 Text(this.canOfferForceDirectSwitch()
                   ? (this.switchingToSystemNetwork ? '切换中…' : '切换内置直连')
-                  : (this.canOfferSmartEchSwitch()
-                    ? (this.switchingToSystemNetwork ? '切换中…' : '开启内置直连')
-                    : '重新加载'))
+                  : (this.reverseRescueTargetMode() === 'smart_auto'
+                    ? (this.switchingToSystemNetwork ? '切换中…' : '切换代理优先')
+                    : (this.reverseRescueTargetMode() === 'system_default'
+                      ? (this.switchingToSystemNetwork ? '切换中…' : '跟随系统网络')
+                      : (this.canOfferSmartEchSwitch()
+                        ? (this.switchingToSystemNetwork ? '切换中…' : '开启内置直连')
+                        : '重新加载'))))
                   .fontSize(11.5)
                   .fontWeight(600)
                   .fontColor(this.palette.onAccent)
@@ -1802,8 +1882,13 @@ export struct WebModalOverlay {
                   .borderRadius(12)
                   .backgroundColor(this.palette.brandGold)
                   .onClick(() => {
+                    const reverseMode: string = this.reverseRescueTargetMode();
                     if (this.canOfferForceDirectSwitch()) {
                       this.switchToForceDirectAndReload();
+                    } else if (reverseMode === 'smart_auto') {
+                      this.switchToSmartAutoAndReload();
+                    } else if (reverseMode === 'system_default') {
+                      this.switchToSystemDefaultAndReload();
                     } else if (this.canOfferSmartEchSwitch()) {
                       this.switchToSmartAutoAndReload();
                     } else {

@@ -25,21 +25,21 @@
 | `[login.modal]` / `AndroidWebLoginModal` | `composeApp/src/androidMain/kotlin/do_/linux/lindo/login/LoginModalController.kt` | `scripts/fast-verify.sh --compose-only` |
 | `[discourse.notifications]` / `drainPendingNotificationReadsAsync` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/discourse/NotificationRepository.kt` | `scripts/fast-verify.sh --compose-only` |
 | `[discourse.upload_short_url]` / `resolveUploadShortUrlSingleFlight` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/discourse/UploadShortUrlResolver.kt` | `scripts/fast-verify.sh --compose-only` |
-| `[store.persist]` / `MonotonicPersistGate` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/MonotonicPersistGate.kt` | `scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest` |
-| `[store.pinned_topics]` / `PinnedTopicsStore` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/site/PinnedTopicsStore.kt` | `scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest` |
-| `[store.floor]` / `TopicLastViewedFloorStore` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/site/TopicLastViewedFloorStore.kt` | `scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest` |
-| `[store.chat_read]` / `ChatReadCoordinator` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/ChatReadCoordinator.kt` | `scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest` |
-| `[store.notif_read]` / `NotificationReadCoordinator` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/NotificationReadCoordinator.kt` | `scripts/fast-verify.sh --compose-only --ui-tests CoreDomainBddContractTest` |
+| `[store.persist]` / `MonotonicPersistGate` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/MonotonicPersistGate.kt` | `./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.core.CoreDomainBddContractTest"` |
+| `[store.pinned_topics]` / `PinnedTopicsStore` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/site/PinnedTopicsStore.kt` | `./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.core.CoreDomainBddContractTest"` |
+| `[store.floor]` / `TopicLastViewedFloorStore` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/site/TopicLastViewedFloorStore.kt` | `./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.core.CoreDomainBddContractTest"` |
+| `[store.chat_read]` / `ChatReadCoordinator` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/ChatReadCoordinator.kt` | `./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.core.CoreDomainBddContractTest"` |
+| `[store.notif_read]` / `NotificationReadCoordinator` | `composeApp/src/commonMain/kotlin/do_/linux/lindo/core/network/NotificationReadCoordinator.kt` | `./gradlew :composeApp:testDebugUnitTest --tests "do_.linux.lindo.core.CoreDomainBddContractTest"` |
 | `[desktop.session]` / `sessionGeneration` | `desktop-tauri/src/lib/session/desktopSessionContext.ts` | `cd desktop-tauri && npx vitest run src/__tests__/verificationRecovery.test.ts` |
 | `[desktop.pinned_topics]` / `usePinnedTopics` | `desktop-tauri/src/hooks/usePinnedTopics.ts` | `scripts/fast-verify.sh --desktop-ts-only` |
 | `[desktop.profile.feedback]` / `AuthorFeedbackModal` | `desktop-tauri/src/screens/profile/AuthorFeedbackModal.tsx` | `scripts/fast-verify.sh --desktop-ts-only` |
 | `[desktop.qr_login]` / QR login deep link | `desktop-tauri/src/screens/AuthModals.tsx` | `cd desktop-tauri && npx vitest run src/__tests__/qrLogin.test.ts` |
 | `[desktop.feed_signals]` / `useFeedUiSignals` | `desktop-tauri/src/state/feedFilterStore.ts` | `cd desktop-tauri && npx vitest run src/__tests__/feedResume.test.ts` |
 | `[desktop.ui]` / WebKit layout | `desktop-tauri/src/App.tsx` | `cd desktop-tauri && npx vitest run src/__tests__/linuxWebkitRenderingFix.test.ts` |
-| `[desktop.rust]` / Tauri commands | `desktop-tauri/src-tauri/src/commands/mod.rs` | `cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked` |
+| `[desktop.rust]` / Tauri commands | `desktop-tauri/src-tauri/src/commands/mod.rs` | `cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib` |
 | `[harmony.verify]` / `clearPendingBrowserOAuth` | `harmony-app/entry/src/main/ets/auth/QrAndOAuthFlowCoordinator.ets` | `bash scripts/run_harmony_tests.sh --local` |
-| `[harmony.bridge.cookie_jar]` / `purge_clearance` | `harmony-app/entry/src/main/ets/core/network/bridge/CookieJarGateway.ets` | `node scripts/test-harmony-regressions.cjs` |
-| `[harmony.storage.vault]` / `clear_blocked` | `harmony-app/entry/src/main/ets/core/storage/AccountVault.ets` | `node scripts/test-harmony-regressions.cjs` |
-| `[harmony.topic.timings]` / `TopicTimingsQueue` | `harmony-app/entry/src/main/ets/pages/topic/TopicTimingsQueue.ets` | `node scripts/test-harmony-regressions.cjs` |
-| `[harmony.parity]` / ArkWeb bridge probes | `harmony-app/entry/src/main/ets/core/network/ArkWebApiBridge.ets` | `node scripts/test-harmony-parity-probes.cjs` |
+| `[harmony.bridge.cookie_jar]` / `purge_clearance` | `harmony-app/entry/src/main/ets/core/network/bridge/CookieJarGateway.ets` | `./scripts/build_host_core_napi.sh && node scripts/test-harmony-regressions.cjs` |
+| `[harmony.storage.vault]` / `clear_blocked` | `harmony-app/entry/src/main/ets/core/storage/AccountVault.ets` | `./scripts/build_host_core_napi.sh && node scripts/test-harmony-regressions.cjs` |
+| `[harmony.topic.timings]` / `TopicTimingsQueue` | `harmony-app/entry/src/main/ets/pages/topic/TopicTimingsQueue.ets` | `./scripts/build_host_core_napi.sh && node scripts/test-harmony-regressions.cjs` |
+| `[harmony.parity]` / ArkWeb bridge probes | `harmony-app/entry/src/main/ets/core/network/ArkWebApiBridge.ets` | `./scripts/build_host_core_napi.sh && node scripts/test-harmony-parity-probes.cjs` |
 | `[harmony.napi]` / ArkTS compile & ELF | `harmony-app/entry/src/main/cpp/lindo_ech_napi.cpp` | `node scripts/test-harmony-static-gates.mjs` |

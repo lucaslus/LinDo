@@ -628,3 +628,117 @@ fn bdd_canonical_verify_and_timeout_contracts_unify_desktop_and_mobile() {
         assert!(native_ms >= js_cap + 5_000, "nativeTimeoutMs invariant failed for ({is_read},{is_bg})");
     }
 }
+
+#[test]
+fn bdd_clock_skew_never_triggers_false_recent_pass_or_hour_long_cooldown_lockout() {
+    use lindo_core::net::challenge_classify::Cf429AdaptiveClassifierState;
+    use lindo_core::net::verify_coordinator::{VerifyCoordinatorState, VerifyJoinDecision};
+
+    // Given: a verification round passed at wall-clock t0 (e.g., recorded by FFI)
+    let mut coord = VerifyCoordinatorState::default();
+    let t0 = 1_800_000_000_000i64;
+    let VerifyJoinDecision::Leader { round, .. } =
+        coord.join_or_start_profile(2, false, false, t0, false, true, "", false)
+    else {
+        panic!("expected leader");
+    };
+    assert!(coord.finish_flight_profile(round, true, false, t0 + 1_000, false).passed);
+
+    // When: another caller joins with a 1-hour backward clock skew (`now_ms < last_passed_at_ms`)
+    // Then: negative delta MUST NOT falsely coalesce into `RecentPass`; it must start a fresh leader round
+    let skewed_past = t0 - 3_600_000;
+    assert!(matches!(
+        coord.join_or_start_profile(2, false, false, skewed_past, false, true, "", false),
+        VerifyJoinDecision::Leader { round: 2, .. }
+    ));
+    assert!(coord.recent_pass_round_for_reply(skewed_past).is_none());
+
+    // Given: a 60s ineffective-clearance circuit breaker armed after round 2 passes at t0 + 1_500
+    assert!(coord.finish_flight_profile(2, true, false, t0 + 1_500, false).passed);
+    let _ = coord.record_ineffective_clearance(2, t0 + 2_000);
+    // When: clock steps backward by 1 hour
+    // Then: remaining cooldown is self-healed/clamped to <= 60s, never 1h + 60s
+    let blocked = coord.join_or_start_profile(2, false, false, skewed_past, false, true, "", false);
+    assert!(matches!(
+        blocked,
+        VerifyJoinDecision::BlockedByCooldown { remain_ms, ineffective: true } if remain_ms <= 60_000
+    ));
+
+    // Same self-healing bound holds for Cf429AdaptiveClassifierState backoff remaining
+    let mut cls = Cf429AdaptiveClassifierState::default();
+    let _ = cls.challenge_backoff(t0, Some("feed"), false);
+    assert!(cls.backoff_remaining_ms(skewed_past) <= 60_000);
+}
+
+#[test]
+fn bdd_background_or_non_clearing_healthy_2xx_preserves_verify_attention_and_cf_block() {
+    let scope = "bdd_bg_2xx_preserve";
+    let t0 = 1_800_000_100_000i64;
+    let _ = dispatch_sync_command("ug_net_reset_for_testing", &json!({ "scope": scope })).unwrap();
+
+    // Given: foreground challenge armed `cfBlockUntilMs`, `fgChallenge429CooldownRemainingMs`,
+    // and `verifyAttentionNeeded = true`
+    let _ = dispatch_sync_command(
+        "ug_net_note_cf_challenge",
+        &json!({ "scope": scope, "nowMs": t0, "durationMs": 90_000 }),
+    )
+    .unwrap();
+    let _ = dispatch_sync_command(
+        "ug_net_note_fg_429_cross_op",
+        &json!({ "scope": scope, "nowMs": t0, "cooldownMs": 15_000 }),
+    )
+    .unwrap();
+    let _ = dispatch_sync_command(
+        "ug_net_set_verify_attention",
+        &json!({ "scope": scope, "needed": true }),
+    )
+    .unwrap();
+
+    // When: a background `/message-bus/` or `/topics/timings` 200 OK arrives (`allowClearChallengeGates = false`)
+    let bg_res = dispatch_sync_command(
+        "ug_net_on_healthy_2xx",
+        &json!({
+            "scope": scope,
+            "confirmedReadKey": null,
+            "wasManualRetry": false,
+            "dispatchedRateLimitEpoch": -1,
+            "nowMs": t0 + 1_000,
+            "allowClearChallengeGates": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(bg_res["confirmedChallenge"], json!(false));
+
+    // Then: `verifyAttentionNeeded`, `cfBlockUntilMs`, and `fgChallenge429CrossOpRemainingMs` MUST stay intact
+    let status = dispatch_sync_command(
+        "ug_net_query_status",
+        &json!({ "scope": scope, "nowMs": t0 + 1_000 }),
+    )
+    .unwrap();
+    assert_eq!(status["verifyAttentionNeeded"], json!(true));
+    assert!(status["cfBlockUntilMs"].as_i64().unwrap_or(0) > t0 + 1_000);
+    assert!(status["fgChallenge429CrossOpRemainingMs"].as_i64().unwrap_or(0) > 0);
+
+    // When: a genuine foreground healthy JSON 200 arrives (`allowClearChallengeGates = true`)
+    let fg_res = dispatch_sync_command(
+        "ug_net_on_healthy_2xx",
+        &json!({
+            "scope": scope,
+            "confirmedReadKey": null,
+            "wasManualRetry": false,
+            "dispatchedRateLimitEpoch": -1,
+            "nowMs": t0 + 2_000,
+            "allowClearChallengeGates": true
+        }),
+    )
+    .unwrap();
+    assert_eq!(fg_res["confirmedChallenge"], json!(true));
+    let cleared = dispatch_sync_command(
+        "ug_net_query_status",
+        &json!({ "scope": scope, "nowMs": t0 + 2_000 }),
+    )
+    .unwrap();
+    assert_eq!(cleared["verifyAttentionNeeded"], json!(false));
+    assert_eq!(cleared["cfBlockUntilMs"], json!(0));
+    assert_eq!(cleared["fgChallenge429CrossOpRemainingMs"], json!(0));
+}

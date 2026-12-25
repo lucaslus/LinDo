@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('fs'), crypto = require('crypto')
-const { ts, loadArkTsModule } = require('./harmony-ets-loader.cjs')
+const { ts, loadArkTsModule, loadFreshHostLindoCoreAddon } = require('./harmony-ets-loader.cjs')
 const root = process.argv[2] || path.join(__dirname,'../harmony-app/entry/src/main/ets/')
 const read = name => fs.readFileSync(root + name + '.ets','utf8')
 const noop = () => {}
@@ -31,7 +31,7 @@ function load(name) {
   }
   return exports
 }
-const hostLindoCoreAddon = require('../crates/lindo-core/target/host-napi/lindo_core_host.node')
+const hostLindoCoreAddon = loadFreshHostLindoCoreAddon()
 let liveRustSyncCalls = 0
 const hostRustInvoker = (cmd, argsJson) => {
   liveRustSyncCalls += 1
@@ -3236,6 +3236,18 @@ async function verifySessionStabilityAndCoreGovernance() {
       } finally {
         C.callDiscourse = origCall
       }
+
+      // Harmony onHealthy2xx(allowClearChallengeGates=false) must preserve verifyAttentionNeeded & cfBlock
+      N.resetForTest()
+      const tBg = 1_800_000_500_000
+      N.noteCfChallenge(tBg, 90_000)
+      N.setVerifyAttentionNeeded(true)
+      assert.equal(N.onHealthy2xx(null, false, -1, tBg + 1_000, false), false)
+      assert.equal(N.isVerifyAttentionNeeded(), true)
+      assert.ok(N.getCfBlockUntilMs(tBg + 1_000) > tBg + 1_000)
+      assert.equal(N.onHealthy2xx(null, false, -1, tBg + 2_000, true), true)
+      assert.equal(N.isVerifyAttentionNeeded(), false)
+      assert.equal(N.getCfBlockUntilMs(tBg + 2_000), 0)
     }
 
     Report('rust_core_behavioral_contracts', {

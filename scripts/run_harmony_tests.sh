@@ -109,7 +109,10 @@ run_local_tests() {
     node_bin=node
   fi
   ensure_host_core_napi
+  "$node_bin" "$ROOT_DIR/scripts/test-harmony-typecheck.cjs"
+  "$node_bin" "$ROOT_DIR/scripts/test-harmony-hypium-offline.cjs"
   "$node_bin" "$ROOT_DIR/scripts/test-harmony-regressions.cjs"
+  "$node_bin" "$ROOT_DIR/scripts/test-harmony-parity-probes.cjs"
   "$node_bin" "$ROOT_DIR/scripts/test-harmony-avatar.cjs"
   echo "OK: All Local ArkTS Unit Tests passed."
 }

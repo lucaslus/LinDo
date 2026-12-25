@@ -388,7 +388,7 @@ pub(crate) const DESKTOP_HTTP_BRIDGE_TEMPLATE_JS: &str = r#"(() => new Promise((
                         }
                         const onAbort = () => resCsrf({ cancelled: true });
                         csrfWaitCtrl.signal.addEventListener('abort', onAbort, { once: true });
-                        fetchFreshCsrf(false).then(
+                        fetchFreshCsrf(isOtp).then(
                             (v) => { csrfWaitCtrl.signal.removeEventListener('abort', onAbort); resCsrf(v); },
                             (e) => { csrfWaitCtrl.signal.removeEventListener('abort', onAbort); rejCsrf(e); }
                         );

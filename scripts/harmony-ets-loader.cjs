@@ -596,10 +596,72 @@ function loadArkTsModule({ rootDir, relPath, lib, appStorage, customSrc }) {
   return exportsObj;
 }
 
+function findNewestRustCoreSource(rootDir = ROOT_DIR) {
+  const candidates = [
+    path.join(rootDir, 'crates/lindo-core/Cargo.toml'),
+    path.join(rootDir, 'scripts/host_lindo_core_napi.cpp'),
+  ];
+  let newestPath = null;
+  let newestMtimeMs = 0;
+
+  function checkFile(filePath) {
+    try {
+      const st = fs.statSync(filePath);
+      if (st.isFile() && st.mtimeMs > newestMtimeMs) {
+        newestMtimeMs = st.mtimeMs;
+        newestPath = filePath;
+      }
+    } catch (_) {
+      // ignore missing optional paths
+    }
+  }
+
+  for (const c of candidates) checkFile(c);
+
+  const srcDir = path.join(rootDir, 'crates/lindo-core/src');
+  if (fs.existsSync(srcDir)) {
+    const stack = [srcDir];
+    while (stack.length > 0) {
+      const cur = stack.pop();
+      for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+        const full = path.join(cur, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.isFile() && entry.name.endsWith('.rs')) {
+          checkFile(full);
+        }
+      }
+    }
+  }
+
+  return { newestPath, newestMtimeMs };
+}
+
+function loadFreshHostLindoCoreAddon(rootDir = ROOT_DIR) {
+  const addonPath = path.join(rootDir, 'crates/lindo-core/target/host-napi/lindo_core_host.node');
+  if (!fs.existsSync(addonPath)) {
+    throw new Error(
+      `Missing ${path.relative(rootDir, addonPath)}; run ./scripts/build_host_core_napi.sh first.`
+    );
+  }
+  if (process.env.LINDO_SKIP_NAPI_FRESHNESS_CHECK !== '1') {
+    const addonMtimeMs = fs.statSync(addonPath).mtimeMs;
+    const { newestPath, newestMtimeMs } = findNewestRustCoreSource(rootDir);
+    if (newestPath && newestMtimeMs > addonMtimeMs + 1000) {
+      throw new Error(
+        `Stale ${path.relative(rootDir, addonPath)} is older than ${path.relative(rootDir, newestPath)}; ` +
+          `rebuild with ./scripts/build_host_core_napi.sh before running Harmony Node tests.`
+      );
+    }
+  }
+  return require(addonPath);
+}
+
 module.exports = {
   ts,
   preprocessArkTsToTs,
   createArkUiGlobals,
   createKitStubs,
   loadArkTsModule,
+  loadFreshHostLindoCoreAddon,
 };

@@ -898,6 +898,7 @@ private fun PostRichContentBody(
     }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
         nodes.forEachIndexed { nodeIdx, node ->
+            androidx.compose.runtime.key(nodeIdx) {
             val nodeTocStart = siblingTocStarts?.get(nodeIdx)
             when (node) {
             is PostBlockNode.Paragraph -> {
@@ -1202,7 +1203,7 @@ private fun PostRichContentBody(
                 }
             }
             is PostBlockNode.DetailsSpoilerBlock -> {
-                var expanded by remember(node) { mutableStateOf(false) }
+                var expanded by remember(postId, nodeIdx, node.title) { mutableStateOf(false) }
                 val innerTocCount = remember(node.children) { countTocHeadingsInNodes(node.children) }
                 val detailsRequester = remember(postId, nodeTocStart, innerTocCount) { BringIntoViewRequester() }
                 if (!expanded && nodeTocStart != null && tocController != null && innerTocCount > 0) {
@@ -1877,6 +1878,7 @@ private fun PostRichContentBody(
                 }
             }
             PostBlockNode.Divider -> HorizontalDivider(color = palette.hairline)
+            }
             }
         }
     }

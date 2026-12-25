@@ -557,6 +557,7 @@ object LinuxDoRepository {
             categories = defaultCategories
             subCategoriesByParentId = defaultSubCategories.groupBy { it.parentId ?: 0 }
             syncedCategoriesSessionGen = -1L
+            syncedCategoriesTrustLevel = -1
             categoriesLastSyncedAtMs = 0L
             runUiSafeStateWrite {
                 categoryCatalogVersion++
@@ -875,6 +876,7 @@ object LinuxDoRepository {
 
     @Volatile
     private var syncedCategoriesSessionGen: Long = -1L
+    private var syncedCategoriesTrustLevel: Int = -1
 
     @Volatile
     private var categoriesLastSyncedAtMs: Long = 0L
@@ -1198,6 +1200,7 @@ object LinuxDoRepository {
                     }
             }
             syncedCategoriesSessionGen = UserApiKeyAuthManager.sessionGeneration
+            syncedCategoriesTrustLevel = UserApiKeyAuthManager.currentUser?.trustLevel ?: -1
             runUiSafeStateWrite {
                 categoryCatalogVersion++
             }
@@ -6289,15 +6292,27 @@ object LinuxDoRepository {
         background: Boolean = !force
     ): List<LinuxDoCategoryMeta> = withContext(Dispatchers.IO) {
         val currentGen = UserApiKeyAuthManager.sessionGeneration
+        val currentTrustLevel = UserApiKeyAuthManager.currentUser?.trustLevel ?: -1
         val now = System.currentTimeMillis()
         val ttlMs = 24L * 60L * 60L * 1000L
-        if (!force && syncedCategoriesSessionGen == currentGen && now - categoriesLastSyncedAtMs in 0 until ttlMs) {
+        if (
+            !force &&
+            syncedCategoriesSessionGen == currentGen &&
+            syncedCategoriesTrustLevel == currentTrustLevel &&
+            now - categoriesLastSyncedAtMs in 0 until ttlMs
+        ) {
             return@withContext categories
         }
         siteCategoriesSyncMutex.withLock {
             val recheckGen = UserApiKeyAuthManager.sessionGeneration
+            val recheckTrustLevel = UserApiKeyAuthManager.currentUser?.trustLevel ?: -1
             val recheckNow = System.currentTimeMillis()
-            if (!force && syncedCategoriesSessionGen == recheckGen && recheckNow - categoriesLastSyncedAtMs in 0 until ttlMs) {
+            if (
+                !force &&
+                syncedCategoriesSessionGen == recheckGen &&
+                syncedCategoriesTrustLevel == recheckTrustLevel &&
+                recheckNow - categoriesLastSyncedAtMs in 0 until ttlMs
+            ) {
                 return@withLock categories
             }
             val data = runCatching {

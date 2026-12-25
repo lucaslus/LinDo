@@ -134,8 +134,8 @@ private fun ChatPerson(username: String, avatar: String?, reply: (() -> Unit)? =
         if (open) DropdownMenu(expanded = true, onDismissRequest = { open = false }, containerColor = p.elevatedCardSurface) {
             Row(Modifier.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                 ChatMark(username, false, avatar, 44.dp)
-                Text("@$username", Modifier.padding(start = 10.dp).widthIn(max = 154.dp), color = p.inkPrimary,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text("@$username", Modifier.padding(start = 10.dp).widthIn(min = 120.dp, max = 260.dp), color = p.inkPrimary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
             HorizontalDivider(color = p.hairline, thickness = .5.dp)
             if (reply != null) DropdownMenuItem(text = { Text("回复") },
@@ -690,7 +690,7 @@ private fun ColumnScope.ChatHistory(state: CommunityPanelState, id: Int, channel
                     if (incoming) perform(ChatTask.REFRESH)
                     else scope.launch { list.scrollToItem(0) }
                 },
-                enabled = enabled, modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp).floatingGlass(p, CircleShape),
+                enabled = enabled, modifier = Modifier.align(Alignment.BottomEnd).padding(end = 12.dp, bottom = 12.dp).floatingGlass(p, CircleShape),
                 colors = ButtonDefaults.textButtonColors(contentColor = p.inkPrimary)
             ) {
                 Text(if (incoming) "有新消息" else "回到最新")
@@ -1051,10 +1051,10 @@ private fun ChatComposer(timeline: ChatTimeline, onVerify: () -> Unit, send: () 
         timeline.uploadError == null && timeline.pendingUpload == null &&
         timeline.task == null && (draft.isNotBlank() || state.attachments[timeline.id] != null)
     timeline.tool?.let { tool ->
-        ChatToolSheet(timeline, tool, selected = value.text.substring(value.selection.min, value.selection.max), pick = {
+        ChatToolSheet(timeline, tool, selected = value.text.substring(value.selection.min, value.selection.max), pick = { mimeFilter ->
             val picker = PlatformMediaPicker.launchPicker
             if (picker == null) timeline.uploadError = "当前无法选择文件"
-            else picker("*/*") { name, mime, bytes -> scope.launch { timeline.attach(name, mime, bytes) } }
+            else picker(mimeFilter) { name, mime, bytes -> scope.launch { timeline.attach(name, mime, bytes) } }
         }, insert = {
             edit(value.chatInsert(it))
             timeline.tool = null

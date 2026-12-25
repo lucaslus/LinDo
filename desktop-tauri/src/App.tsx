@@ -2702,12 +2702,12 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!bootstrapped || !inMainApp || !homeReady || authCompleting || switchingBusy) return;
     const timer = setTimeout(() => {
-      fetchSiteCategories(false, currentUser?.username ?? "")
+      fetchSiteCategories(false, currentUser?.username ?? "", currentUser?.trustLevel ?? null)
         .then(rows => { if (accountOwner.current === (currentUser?.username ?? null)) setCategories(rows); })
         .catch(() => {});
     }, 900);
     return () => clearTimeout(timer);
-  }, [bootstrapped, inMainApp, homeReady, isAuthorized, currentUser?.username, authCompleting, switchingBusy]);
+  }, [bootstrapped, inMainApp, homeReady, isAuthorized, currentUser?.username, currentUser?.trustLevel, authCompleting, switchingBusy]);
 
   // The current username is part of the follow feed URL.
   useEffect(() => {

@@ -220,13 +220,14 @@ LindoDiscourseClient.setObserver({
         `${op} -> ${status} (${durationMs}ms)${isChallenge ? " [cf]" : ""}`
       );
     }
-    if (status === 429 || isChallenge || status >= 500 || status === 0) {
+    if (status === 429 || status === 403 || status === 401 || isChallenge || status >= 500 || status === 0) {
+      const level = status === 429 || status === 403 || status === 401 || isChallenge ? "WARN" : "ERROR";
       diagLog(
-        status === 429 || isChallenge ? "WARN" : "ERROR",
+        level,
         "NETWORK",
         "DiscourseCall",
         `${op} HTTP ${status}${isChallenge429 ? " (CF 429)" : isChallenge ? " (CF)" : ""}`,
-        `lane=${background ? "bg" : "fg"} ms=${durationMs} waitMs=${rateLimitedMs ?? 0} err=${errorMessage ?? ""}`
+        `lane=${background ? "bg" : "fg"} ms=${durationMs} waitMs=${rateLimitedMs ?? 0} unauth=${isUnauthenticated ? 1 : 0} err=${errorMessage ?? ""}`
       );
     }
   },
@@ -831,9 +832,32 @@ export function rethrowDiscourseAsSiteError(err: unknown, fallback = "操作失�
       localChallengeBackoff || (rawIsChallenge429 && waitMs === 0 && !isLocalCd && !detail.rawError)
     );
     const isPureLocalCd = isLocalCd && !rawIsChallenge429 && !detail.isChallenge;
+    const formatQuotaWaitZh = (ms: number, isChallengeLimit: boolean): string => {
+      const totalSecs = Math.max(1, Math.ceil(ms / 1000));
+      if (isChallengeLimit) {
+        return totalSecs >= 60
+          ? `站点安全检查返回 HTTP 429，请约 ${Math.ceil(totalSecs / 60)} 分钟后再试`
+          : `站点安全检查返回 HTTP 429，请在 ${totalSecs} 秒后再试`;
+      }
+      if (totalSecs >= 3600) {
+        const hours = Math.floor(totalSecs / 3600);
+        const mins = Math.floor((totalSecs % 3600) / 60);
+        return mins > 0
+          ? `操作已达到社区每日限额，请约 ${hours} 小时 ${mins} 分钟后再试`
+          : `操作已达到社区每日限额，请约 ${hours} 小时后再试`;
+      }
+      if (totalSecs >= 60) {
+        const mins = Math.floor(totalSecs / 60);
+        const secs = totalSecs % 60;
+        return secs > 0 && mins < 10
+          ? `请求过于频繁，请约 ${mins} 分 ${secs} 秒后再试`
+          : `请求过于频繁，请约 ${mins} 分钟后再试`;
+      }
+      return `请求过于频繁，请在 ${totalSecs} 秒后再试`;
+    };
     const rateLimitCountdownMsg =
-      is429 && !isChallenge429 && waitMs > 0 && !/\d+\s*秒/.test(detail.messageZh || "")
-        ? `${rawIsChallenge429 ? "站点安全检查返回 HTTP 429" : "请求过于频繁"}，请在 ${Math.ceil(waitMs / 1000)} 秒后再试`
+      is429 && !isChallenge429 && waitMs > 0 && !/(\d+\s*(秒|分钟|小时))/.test(detail.messageZh || "")
+        ? formatQuotaWaitZh(waitMs, rawIsChallenge429)
         : null;
     const message = isChallenge429
       ? "站点安全检查返回 HTTP 429，可直接重试"

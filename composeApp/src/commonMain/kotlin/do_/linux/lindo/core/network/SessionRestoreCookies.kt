@@ -9,12 +9,21 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** Only these cookies have a disk restore path. Keep live browser cookies in their original profile. */
-internal fun accountCookieSnapshot(raw: String): String =
-    NativeLindoCoreBridge.callSyncString(
+/**
+ * Only these cookies have a disk restore path. Keep live browser cookies in their original profile.
+ * Returns `null` if `lindo-core` JNI is unavailable or fails so callers preserve existing disk/memory
+ * `_t` snapshots instead of wiping persisted sessions.
+ */
+internal fun accountCookieSnapshotOrNull(raw: String): String? {
+    if (raw.isBlank()) return ""
+    return NativeLindoCoreBridge.callSyncStringOrNull(
         "ug_account_cookie_snapshot",
         buildJsonObject { put("raw", raw) }
     )
+}
+
+internal fun accountCookieSnapshot(raw: String): String =
+    accountCookieSnapshotOrNull(raw) ?: ""
 
 /** One attempt per process, shared by Activity recreation, the bridge and the login window. */
 internal class StartupClearance {
@@ -54,12 +63,18 @@ internal class StartupClearance {
 }
 
 /** Browser cookies win. Only missing account cookies may be restored from encrypted storage. */
-internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String =
-    NativeLindoCoreBridge.callSyncString(
+internal fun sessionCookiesForRestore(browserCookies: String, savedCookies: String): String {
+    val fromCore = NativeLindoCoreBridge.callSyncStringOrNull(
         "ug_session_cookies_for_restore",
         buildJsonObject {
             put("browserCookies", browserCookies)
             put("savedCookies", savedCookies)
-        },
-        default = browserCookies
+        }
     )
+    if (fromCore != null) return fromCore
+    // Fail-safe when JNI is unavailable: never drop persisted `_t` if browserCookies does not carry it.
+    if (!browserCookies.contains("_t=") && savedCookies.isNotBlank()) {
+        return if (browserCookies.isBlank()) savedCookies else "$browserCookies; $savedCookies"
+    }
+    return browserCookies
+}

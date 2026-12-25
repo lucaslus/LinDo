@@ -444,3 +444,210 @@ test("CSRF waiters label a shared rejection without mutating the owner's result"
   assert.equal(res.retryAfter, "17");
   assert.equal(failure.err.sharedCsrf, undefined);
 });
+
+test("OTP redemption bypasses active CSRF cooldown, uses redirect=manual, and maps opaqueredirect to 302", async () => {
+  const calls = [];
+  const { res } = await runBridgeInVm(
+    {
+      url: "https://linux.do/session/otp/one-time-token",
+      method: "POST",
+      csrfOwner: "",
+    },
+    {
+      domCsrf: "stale_dom_csrf",
+      windowProps: {
+        __lindoCsrfOwner: "alice",
+        __lindoCsrf: "stale_cached_csrf",
+        __lindoCsrfCooldownUntil: Date.now() + 25_000,
+      },
+      fetchImpl: async (url, init) => {
+        calls.push({
+          url,
+          method: init?.method ?? "GET",
+          redirect: init?.redirect,
+          csrf: init?.headers?.["X-CSRF-Token"],
+        });
+        if (url === "/session/csrf.json") {
+          return makeResponse(200, { csrf: "fresh_otp_csrf" });
+        }
+        return {
+          status: 0,
+          ok: false,
+          type: "opaqueredirect",
+          redirected: false,
+          headers: makeHeaders({}),
+          async text() {
+            throw new Error("opaqueredirect body must not be read");
+          },
+        };
+      },
+    }
+  );
+  assert.equal(res.status, 302);
+  assert.equal(res.body, "");
+  assert.equal(res.targetDispatched, true);
+  assert.deepEqual(calls, [
+    { url: "/session/csrf.json", method: "GET", redirect: undefined, csrf: undefined },
+    {
+      url: "https://linux.do/session/otp/one-time-token",
+      method: "POST",
+      redirect: "manual",
+      csrf: "fresh_otp_csrf",
+    },
+  ]);
+});
+
+test("__lindoCoreCancelHttp aborts shared-CSRF waiters with zero ghost POST and aborts in-flight fetch", async () => {
+  // Part A: cancel during shared-CSRF wait must never dispatch a ghost POST when shared CSRF resolves
+  let resolveSharedCsrf;
+  const sharedCsrf = new Promise((resolve) => {
+    resolveSharedCsrf = resolve;
+  });
+  const postedUrls = [];
+  const windowA = { __lindoCsrfPromise: sharedCsrf };
+  const sandboxA = {
+    window: windowA,
+    location: { origin: "https://linux.do" },
+    document: { querySelector: () => null },
+    AbortController,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    Object,
+    Set,
+    Array,
+    Promise,
+    Number,
+    String,
+    fetch: async (url) => {
+      postedUrls.push(url);
+      return makeResponse(200, { ok: true });
+    },
+  };
+  sandboxA.window.document = sandboxA.document;
+  sandboxA.window.location = sandboxA.location;
+  const cfgA = {
+    url: "https://linux.do/posts.json",
+    method: "POST",
+    headers: { Accept: "application/json" },
+    form: { raw: "cancel me" },
+    csrfOwner: "lucas",
+    reqKey: "cancel_csrf_key",
+    hardCapMs: 5000,
+  };
+  const promiseA = vm.runInNewContext(
+    TEMPLATE_JS.replace("__LINDO_CFG_JSON__", JSON.stringify(cfgA)),
+    sandboxA,
+    { timeout: 5000 }
+  );
+  await new Promise((r) => setImmediate(r));
+  windowA.__lindoCoreCancelHttp("cancel_csrf_key");
+  const resA = await promiseA;
+  assert.equal(resA.netErr, "aborted");
+  assert.equal(resA.phase, "csrf_cancelled");
+  assert.equal(resA.targetDispatched, false);
+  resolveSharedCsrf({ token: "late_csrf_token" });
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(postedUrls, []);
+
+  // Part B: cancel during in-flight fetch aborts the fetch AbortController immediately
+  let fetchAborted = false;
+  const windowB = {};
+  const sandboxB = {
+    window: windowB,
+    location: { origin: "https://linux.do" },
+    document: { querySelector: () => null },
+    AbortController,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    Date,
+    Math,
+    Object,
+    Set,
+    Array,
+    Promise,
+    Number,
+    String,
+    fetch: (_url, init) =>
+      new Promise((_resolve, reject) => {
+        init.signal.addEventListener("abort", () => {
+          fetchAborted = true;
+          reject(new Error("aborted by host"));
+        });
+        setImmediate(() => windowB.__lindoCoreCancelHttp("cancel_fetch_key"));
+      }),
+  };
+  sandboxB.window.document = sandboxB.document;
+  sandboxB.window.location = sandboxB.location;
+  const cfgB = {
+    url: "https://linux.do/latest.json",
+    method: "GET",
+    headers: { Accept: "application/json" },
+    csrfOwner: "lucas",
+    reqKey: "cancel_fetch_key",
+    hardCapMs: 5000,
+  };
+  const resB = await vm.runInNewContext(
+    TEMPLATE_JS.replace("__LINDO_CFG_JSON__", JSON.stringify(cfgB)),
+    sandboxB,
+    { timeout: 5000 }
+  );
+  assert.equal(fetchAborted, true);
+  assert.equal(resB.targetDispatched, true);
+  assert.match(String(resB.netErr || ""), /aborted/i);
+});
+
+test("guest empty csrfOwner transitioning to authenticated owner invalidates cached guest CSRF", async () => {
+  const calls = [];
+  // Step 1: guest request caches __anon__ owner and guest CSRF token
+  const guestRun = await runBridgeInVm(
+    {
+      url: "https://linux.do/session/forgot_password",
+      method: "POST",
+      csrfOwner: "",
+    },
+    {
+      domCsrf: "guest_dom_csrf",
+      fetchImpl: async (url, init) => {
+        calls.push({ step: "guest", url, csrf: init?.headers?.["X-CSRF-Token"] });
+        return makeResponse(200, { ok: true });
+      },
+    }
+  );
+  assert.equal(guestRun.res.status, 200);
+  assert.equal(guestRun.windowObj.__lindoCsrfOwner, "__anon__");
+
+  // Step 2: authenticated user logs in -> csrfOwner changes from __anon__ to lucas; must NOT reuse guest DOM/mem CSRF
+  guestRun.windowObj.__lindoCsrf = "guest_mem_csrf";
+  const authRun = await runBridgeInVm(
+    {
+      url: "https://linux.do/posts.json",
+      method: "POST",
+      csrfOwner: "lucas",
+    },
+    {
+      domCsrf: "guest_dom_csrf",
+      windowProps: guestRun.windowObj,
+      fetchImpl: async (url, init) => {
+        calls.push({ step: "auth", url, csrf: init?.headers?.["X-CSRF-Token"] });
+        if (url === "/session/csrf.json") {
+          return makeResponse(200, { csrf: "auth_lucas_csrf" });
+        }
+        return makeResponse(200, { id: 101 });
+      },
+    }
+  );
+  assert.equal(authRun.res.status, 200);
+  assert.equal(authRun.windowObj.__lindoCsrfOwner, "lucas");
+  assert.equal(authRun.windowObj.__lindoCsrf, "auth_lucas_csrf");
+  assert.deepEqual(
+    calls.filter((c) => c.step === "auth"),
+    [
+      { step: "auth", url: "/session/csrf.json", csrf: undefined },
+      { step: "auth", url: "https://linux.do/posts.json", csrf: "auth_lucas_csrf" },
+    ]
+  );
+});

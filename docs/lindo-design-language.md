@@ -187,7 +187,7 @@ build 53 已将单层承载面板实现为公共组件 `VerificationPageSurface`
 - `composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/VerificationInlineStatus.kt`、`EarlierRepliesControl.kt`：轻量状态与阅读辅助操作。
 - `composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LindoAboutPage.kt`、`LinDoBrand.kt`：品牌使用。
 - `composeApp/src/commonMain/kotlin/do_/linux/lindo/ui/LinDoInputDecoration.kt`：输入文字与提示文字基线对齐。
-- `docs/cloudflare-font-review-2026-11-15.md`：当前字号档位与验证恢复说明。
+- `docs/macos-in-app-verification.md`、`docs/STATE_OWNERSHIP.md`：站点验证恢复与状态权威说明。
 
 ### 交互行的边界（build 56）
 

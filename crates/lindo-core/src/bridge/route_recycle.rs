@@ -564,13 +564,16 @@ impl BridgeEngine {
         let snap = crate::ech_desktop::current_snapshot();
         if crate::ech_desktop::is_host_managed() {
             let phys_handle = lindo_ech::current_network_handle();
+            // Do NOT include `snap.sticky_ip` here: `sticky_ip` naturally transitions from
+            // `pending` to a live Anycast IP after the first request, and including it caused
+            // every foreground resume on Android/Harmony to emit a false `NetworkChanged`,
+            // flush H2 pools, clear CSRF, and thrash sticky IPs / CF colos continuously.
             let host_sig = format!(
-                "host|net={phys_handle}|mode={}|proxy_vpn={}|tun={}|http_proxy={}|sticky={}",
+                "host|net={phys_handle}|mode={}|proxy_vpn={}|tun={}|http_proxy={}",
                 snap.mode,
                 snap.proxy_or_vpn_active,
                 snap.tun_active,
-                snap.http_proxy,
-                snap.sticky_ip
+                snap.http_proxy
             );
             let canonical = crate::net_policy::build_api_webview_route_signature(
                 snap.active,

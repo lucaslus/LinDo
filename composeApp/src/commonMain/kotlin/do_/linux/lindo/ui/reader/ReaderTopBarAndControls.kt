@@ -27,6 +27,8 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -35,15 +37,19 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -351,6 +357,7 @@ internal fun TopicReaderFloatingBottomActions(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun TopicPmInviteDialog(
     query: String,
@@ -363,84 +370,170 @@ internal fun TopicPmInviteDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalPalette.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val cleanInput = query.trim().removePrefix("@")
+    ModalBottomSheet(
+        onDismissRequest = { if (!busy) onDismiss() },
+        sheetState = sheetState,
         containerColor = palette.cardSurface,
-        title = {
-            Text(
-                text = "邀请成员加入私信",
-                fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                color = palette.inkPrimary
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    enabled = !busy,
-                    placeholder = {
-                        Text("输入用户名搜索并邀请…", fontSize = 13.sp, color = palette.inkTertiary)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("pm_invite_search_input"),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = palette.activeChipText,
-                        unfocusedBorderColor = palette.hairline,
-                        focusedTextColor = palette.inkPrimary,
-                        unfocusedTextColor = palette.inkPrimary
-                    )
+        contentColor = palette.inkPrimary,
+        dragHandle = null
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .imePadding()
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 18.dp, end = 8.dp, top = 14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "邀请成员加入私信",
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkPrimary,
+                    modifier = Modifier.weight(1f)
                 )
-                error?.let { err ->
-                    Text(err, fontSize = 12.sp, color = Color(0xFFEF4444))
+                IconButton(enabled = !busy, onClick = onDismiss) {
+                    Icon(
+                        imageVector = LinDoIcons.Close,
+                        contentDescription = LinDoCommonCopy.CANCEL.text,
+                        modifier = Modifier.size(18.dp),
+                        tint = palette.inkSecondary
+                    )
                 }
-                if (searching) {
-                    Text("正在搜索用户…", fontSize = 12.sp, color = palette.inkTertiary)
-                } else if (candidates.isNotEmpty()) {
-                    Column(
+            }
+            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .heightIn(min = 42.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(palette.subtleSurface)
+                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = LinDoIcons.Search,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = palette.inkTertiary
+                )
+                Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "输入用户名搜索并邀请…",
+                            fontSize = 13.5.sp,
+                            color = palette.inkTertiary,
+                            maxLines = 1
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        singleLine = true,
+                        enabled = !busy,
+                        textStyle = TextStyle(color = palette.inkPrimary, fontSize = 14.sp),
+                        cursorBrush = SolidColor(palette.activeChipText),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 200.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                            .testTag("pm_invite_search_input")
+                    )
+                }
+                if (query.isNotEmpty() && !busy) {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .clip(CircleShape)
+                            .clickable { onQueryChange("") },
+                        contentAlignment = Alignment.Center
                     ) {
-                        candidates.forEach { candidate ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.subtleSurface)
-                                    .clickable(enabled = !busy) { onInvite(candidate.handle) }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                SmartAvatar(
-                                    username = candidate.handle,
-                                    avatarTemplate = candidate.avatarUrl,
-                                    animatedAvatar = null,
-                                    size = 24.dp,
-                                    enableAnimations = false
+                        Icon(
+                            imageVector = LinDoIcons.Close,
+                            contentDescription = "清除",
+                            modifier = Modifier.size(14.dp),
+                            tint = palette.inkTertiary
+                        )
+                    }
+                }
+            }
+
+            error?.let { err ->
+                Text(
+                    text = err,
+                    fontSize = 12.sp,
+                    color = Color(0xFFEF4444),
+                    modifier = Modifier.padding(horizontal = 18.dp)
+                )
+            }
+
+            if (searching) {
+                Text(
+                    text = "正在搜索用户…",
+                    fontSize = 12.5.sp,
+                    color = palette.inkTertiary,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
+                )
+            } else if (candidates.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 260.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    candidates.forEach { candidate ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(palette.subtleSurface)
+                                .clickable(enabled = !busy) { onInvite(candidate.handle) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            SmartAvatar(
+                                username = candidate.handle,
+                                avatarTemplate = candidate.avatarUrl,
+                                animatedAvatar = null,
+                                size = 30.dp,
+                                enableAnimations = false
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = candidate.displayName.ifBlank { candidate.handle },
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.inkPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        text = candidate.displayName.ifBlank { candidate.handle },
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.inkPrimary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "@${candidate.handle}",
-                                        fontSize = 11.5.sp,
-                                        color = palette.inkTertiary,
-                                        maxLines = 1
-                                    )
-                                }
+                                Text(
+                                    text = "@${candidate.handle}",
+                                    fontSize = 12.sp,
+                                    color = palette.inkTertiary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(palette.activeChipBg)
+                                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
                                 Text(
                                     text = if (busy) "邀请中…" else "邀请",
                                     fontSize = 12.sp,
@@ -450,33 +543,50 @@ internal fun TopicPmInviteDialog(
                             }
                         }
                     }
-                } else if (query.trim().removePrefix("@").isNotEmpty()) {
+                }
+            } else if (cleanInput.isNotEmpty()) {
+                Text(
+                    text = "未找到匹配建议，可直接点击下方按钮按用户名邀请",
+                    fontSize = 12.sp,
+                    color = palette.inkTertiary,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 4.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(enabled = !busy, onClick = onDismiss) {
+                    Text(LinDoCommonCopy.CANCEL.text, color = palette.inkSecondary)
+                }
+                Spacer(Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (cleanInput.isNotBlank() && !busy) palette.publishBtnBg
+                            else palette.subtleSurface
+                        )
+                        .clickable(enabled = cleanInput.isNotBlank() && !busy, role = Role.Button) {
+                            onInvite(cleanInput)
+                        }
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    contentAlignment = Alignment.Center
+                ) {
                     Text(
-                        text = "未找到匹配建议，可直接点击下方按钮按用户名邀请",
-                        fontSize = 11.8.sp,
-                        color = palette.inkTertiary
+                        text = if (busy) "邀请中…" else "发送邀请",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (cleanInput.isNotBlank() && !busy) palette.publishBtnContent else palette.inkTertiary
                     )
                 }
             }
-        },
-        confirmButton = {
-            val cleanInput = query.trim().removePrefix("@")
-            TextButton(
-                enabled = cleanInput.isNotBlank() && !busy,
-                onClick = { onInvite(cleanInput) }
-            ) {
-                Text(if (busy) "邀请中…" else "发送邀请", color = palette.activeChipText)
-            }
-        },
-        dismissButton = {
-            TextButton(
-                enabled = !busy,
-                onClick = onDismiss
-            ) {
-                Text(LinDoCommonCopy.CANCEL.text, color = palette.inkSecondary)
-            }
         }
-    )
+    }
 }
 
 @Composable

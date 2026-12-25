@@ -11,6 +11,8 @@ import {
   APP_STORAGE_BRIDGE_MODAL_LOGIN,
   APP_STORAGE_BRIDGE_MODAL_URL,
   APP_STORAGE_BRIDGE_MODAL_VISIBLE,
+  APP_STORAGE_BRIDGE_RESCUE_LABEL,
+  APP_STORAGE_BRIDGE_RESCUE_MODE,
   APP_STORAGE_BRIDGE_RESCUE_VISIBLE,
   HarmonyLindoWebViewHost,
 } from '../core/network/HarmonyLindoWebViewHost';
@@ -40,6 +42,8 @@ export struct HiddenApiWebHost {
   @StorageLink(APP_STORAGE_BRIDGE_MASK_MESSAGE) bridgeMaskMessage: string = '';
   @StorageLink(APP_STORAGE_BRIDGE_MASK_DARK) bridgeMaskDark: boolean = true;
   @StorageLink(APP_STORAGE_BRIDGE_RESCUE_VISIBLE) bridgeRescueVisible: boolean = false;
+  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_MODE) bridgeRescueMode: string = 'ech_force_direct';
+  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_LABEL) bridgeRescueLabel: string = '切换内置直连';
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_URL) bridgeModalUrl: string = '';
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_LOADING) bridgeModalLoading: boolean = false;
 
@@ -158,14 +162,19 @@ export struct HiddenApiWebHost {
     }
   }
 
-  private switchToForceDirectAndReload(): void {
-    EchGatewayBridge.setRoutingMode('ech_force_direct')
+  private switchNetworkModeAndReload(targetMode: string): void {
+    const normalized: string = (targetMode === 'smart_auto' || targetMode === 'system_default')
+      ? targetMode
+      : 'ech_force_direct';
+    EchGatewayBridge.setRoutingMode(normalized)
       .catch(() => {
         // ignore
       })
       .then(() => {
         if (HarmonyLindoWebViewHost.shared().isRegistered()) {
-          LindoDiscourseClient.invokeCoreAsync('switch_site_window_to_force_direct', {}).catch(() => {
+          const args: Record<string, Object> = {};
+          args['targetMode'] = normalized;
+          LindoDiscourseClient.invokeCoreAsync('switch_site_window_network_mode', args).catch(() => {
             this.reloadBridgeWeb();
           });
         } else {
@@ -204,7 +213,7 @@ export struct HiddenApiWebHost {
           .alignItems(HorizontalAlign.Start)
 
           if (this.bridgeRescueVisible) {
-            Text('切换内置直连')
+            Text(this.bridgeRescueLabel.length > 0 ? this.bridgeRescueLabel : '切换内置直连')
               .fontSize(12)
               .fontWeight(FontWeight.Medium)
               .fontColor('#FFFFFF')
@@ -212,7 +221,7 @@ export struct HiddenApiWebHost {
               .borderRadius(999)
               .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .onClick(() => {
-                this.switchToForceDirectAndReload();
+                this.switchNetworkModeAndReload(this.bridgeRescueMode);
               })
           }
 

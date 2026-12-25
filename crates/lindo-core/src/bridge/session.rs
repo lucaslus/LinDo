@@ -1180,12 +1180,21 @@ impl BridgeEngine {
                 .await
                 .is_none_or(|opt| opt.is_none_or(|v| v.is_empty()));
         if needs_seed {
-            // Preserve the browser cookie barrier while avoiding a replay of the background read.
-            if self.seed_session_verified(true).await.is_err() || !current() { return; }
-            // Match Android's confirmation interval, outside all locks.
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            if !current() || !self.passive_probe_allowed() {
-                return;
+            let saved_t_revoked = {
+                let raw_cookies = self.state.lock().unwrap().raw_cookies.clone();
+                let saved_t = Self::parse_cookie_map(&raw_cookies).remove("_t");
+                saved_t.as_deref().is_some_and(|t| {
+                    self.inner.lock().unwrap().session_auth.is_token_revoked(t)
+                })
+            };
+            if !saved_t_revoked {
+                // Preserve the browser cookie barrier while avoiding a replay of the background read.
+                if self.seed_session_verified(true).await.is_err() || !current() { return; }
+                // Match Android's confirmation interval, outside all locks.
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if !current() || !self.passive_probe_allowed() {
+                    return;
+                }
             }
         }
         let allow_expiry = self.inner.lock().unwrap().last_login_at
@@ -1203,8 +1212,27 @@ impl BridgeEngine {
         let _account = self.account_lock.write().await;
         let _nav = self.nav_lock.write().await;
         let _cookies = self.cookie_lock.lock().await;
-        if self.passive_identity(guest.generation, guest.navigation).as_ref() != Some(&guest.identity) ||
-            Self::browser_session_token().await != Some(Some(guest.browser_token)) { return; }
+        if self.passive_identity(guest.generation, guest.navigation).as_ref() != Some(&guest.identity) {
+            return;
+        }
+        let Some(live_browser_token) = Self::browser_session_token().await else {
+            return;
+        };
+        if !crate::domains::session_auth::SessionAuthStateMachine::should_commit_confirmed_expiry_digests(
+            live_browser_token.as_deref(),
+            &guest.browser_token,
+        ) {
+            return;
+        }
+        {
+            let mut rt = self.inner.lock().unwrap();
+            for digest in &guest.browser_token {
+                rt.session_auth.note_token_revoked_digest(digest);
+            }
+            if let Some(saved_t) = Self::parse_cookie_map(&self.state.lock().unwrap().raw_cookies).remove("_t") {
+                rt.session_auth.note_token_revoked(&saved_t);
+            }
+        }
         if let Err(error) = native_call("resetAccountBrowser", json!({}), 10).await {
             emit_diag(app, "ERROR", "AUTH", "SessionExpired", "关闭旧账号网页失败", Some(&error));
         }

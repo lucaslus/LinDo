@@ -356,13 +356,33 @@ pub async fn connect_tcp(addr: SocketAddr, timeout_dur: Duration) -> io::Result<
     Ok((stream, false))
 }
 
+/// Opens a TCP connection using an explicit optional physical interface handle WITHOUT reading or
+/// mutating global `BYPASS_VPN`, `PHYSICAL_NET_HANDLE`, `LAST_BOUND_PHYSICAL`, or `LAST_BIND_ERRNO`.
+/// Used by isolated network diagnostics (`net_probe`) so probing never perturbs live gateway traffic.
+pub(crate) async fn connect_tcp_explicit(
+    addr: SocketAddr,
+    timeout_dur: Duration,
+    bind_handle: Option<u64>,
+) -> io::Result<(TcpStream, bool)> {
+    connect_with_handle_inner(addr, timeout_dur, bind_handle, false).await
+}
+
 async fn connect_with_handle(
     addr: SocketAddr,
     timeout_dur: Duration,
+    net_handle: Option<u64>,
+) -> io::Result<(TcpStream, bool)> {
+    connect_with_handle_inner(addr, timeout_dur, net_handle, true).await
+}
+
+async fn connect_with_handle_inner(
+    addr: SocketAddr,
+    timeout_dur: Duration,
     #[allow(unused_variables)] net_handle: Option<u64>,
+    #[allow(unused_variables)] record_global_errno: bool,
 ) -> io::Result<(TcpStream, bool)> {
     #[cfg(test)]
-    if !addr.ip().is_loopback() {
+    if record_global_errno && !addr.ip().is_loopback() {
         if net_handle.is_some() {
             let forced_errno = TEST_FORCE_BIND_ERRNO.load(Ordering::SeqCst);
             if forced_errno != 0 {
@@ -396,18 +416,24 @@ async fn connect_with_handle(
     if let Some(handle) = net_handle {
         let rc = unsafe { android_setsocknetwork(handle, sock.as_raw_fd()) };
         if rc == 0 {
-            LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            }
             bound = true;
         } else {
             let os_err = io::Error::last_os_error();
-            LAST_BIND_ERRNO.store(os_err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(os_err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
+            }
             return Err(os_err);
         }
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     if let Some(handle) = net_handle {
         let if_idx = u32::try_from(handle).map_err(|_| {
-            LAST_BIND_ERRNO.store(22, Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(22, Ordering::Relaxed);
+            }
             io::Error::new(io::ErrorKind::InvalidInput, "invalid Darwin interface index")
         })?;
         let (level, opt) = if addr.is_ipv4() {
@@ -425,18 +451,24 @@ async fn connect_with_handle(
             )
         };
         if rc == 0 {
-            LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            }
             bound = true;
         } else {
             let os_err = io::Error::last_os_error();
-            LAST_BIND_ERRNO.store(os_err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(os_err.raw_os_error().unwrap_or(-1), Ordering::Relaxed);
+            }
             return Err(os_err);
         }
     }
     #[cfg(target_os = "windows")]
     if let Some(handle) = net_handle {
         let if_idx = u32::try_from(handle).map_err(|_| {
-            LAST_BIND_ERRNO.store(10022, Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(10022, Ordering::Relaxed);
+            }
             io::Error::new(io::ErrorKind::InvalidInput, "invalid Windows interface index")
         })?;
         // IP_UNICAST_IF (IPv4) takes network byte order; IPV6_UNICAST_IF takes host byte order.
@@ -455,12 +487,16 @@ async fn connect_with_handle(
             )
         };
         if rc == 0 {
-            LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+            }
             bound = true;
         } else {
             let err = unsafe { WSAGetLastError() };
             let code = if err != 0 { err } else { -1 };
-            LAST_BIND_ERRNO.store(code, Ordering::Relaxed);
+            if record_global_errno {
+                LAST_BIND_ERRNO.store(code, Ordering::Relaxed);
+            }
             return Err(io::Error::from_raw_os_error(code));
         }
     }
@@ -468,11 +504,15 @@ async fn connect_with_handle(
     if let Some(handle) = net_handle {
         match ohos_bind_socket(sock.as_raw_fd(), handle) {
             Ok(()) => {
-                LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+                if record_global_errno {
+                    LAST_BIND_ERRNO.store(0, Ordering::Relaxed);
+                }
                 bound = true;
             }
             Err(err) => {
-                LAST_BIND_ERRNO.store(err, Ordering::Relaxed);
+                if record_global_errno {
+                    LAST_BIND_ERRNO.store(err, Ordering::Relaxed);
+                }
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     format!("OH_NetConn_BindSocket failed: {err}"),
@@ -482,7 +522,9 @@ async fn connect_with_handle(
     }
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     if net_handle.is_some() {
-        LAST_BIND_ERRNO.store(1, Ordering::Relaxed);
+        if record_global_errno {
+            LAST_BIND_ERRNO.store(1, Ordering::Relaxed);
+        }
         return Err(io::Error::from_raw_os_error(1));
     }
 

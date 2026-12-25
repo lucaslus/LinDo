@@ -88,6 +88,21 @@ pub(super) fn on_native_bridge_reply_inner(request: i64, raw: *const c_char) {
                     }
                 });
             }
+        } else if let Some(target_mode) = parsed
+            .get("value")
+            .and_then(|v| v.get("switchNetworkMode"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+        {
+            if let Some(app) = global_core_host().cloned() {
+                spawn_async(async move {
+                    if let Some(engine) = app.bridge_engine() {
+                        let _ = engine
+                            .switch_site_window_network_mode(&app, &target_mode)
+                            .await;
+                    }
+                });
+            }
         } else if parsed
             .get("value")
             .and_then(|v| v.get("forceEchDirect"))
@@ -2456,26 +2471,70 @@ impl BridgeEngine {
                             form.append('files[]', new Blob([bytes], {{ type: c.mime }}), c.name);
                             return form;
                         }};
-                        const postUpload = async () => {{
-                            const upCtrl = new AbortController();
-                            activeCtrl = upCtrl;
-                            const upTimer = setTimeout(() => {{ try {{ upCtrl.abort(); }} catch (_) {{}} }}, 85000);
-                            try {{
-                                const resp = await fetch('/uploads.json', {{
-                                    method: 'POST',
-                                    credentials: 'include',
-                                    referrer: 'https://linux.do/',
-                                    referrerPolicy: 'strict-origin-when-cross-origin',
-                                    headers: uploadHeaders,
-                                    body: buildForm(),
-                                    signal: upCtrl.signal
-                                }});
-                                const text = await resp.text();
-                                return {{ r: resp, bodyText: text }};
-                            }} finally {{
+                        const postUpload = () => new Promise((resUp, rejUp) => {{
+                            const xhr = new XMLHttpRequest();
+                            let upDone = false;
+                            let stallTimer = null;
+                            const stallCapMs = 15000;
+                            const upTimer = setTimeout(() => {{
+                                try {{ xhr.abort(); }} catch (_) {{}}
+                                rejUp(new Error('upload_request_timeout:85000ms'));
+                            }}, 85000);
+                            const clearTimers = () => {{
                                 clearTimeout(upTimer);
+                                if (stallTimer) {{
+                                    clearTimeout(stallTimer);
+                                    stallTimer = null;
+                                }}
+                            }};
+                            const armStallTimer = () => {{
+                                if (upDone || settled) return;
+                                if (stallTimer) clearTimeout(stallTimer);
+                                stallTimer = setTimeout(() => {{
+                                    if (upDone || settled) return;
+                                    try {{ xhr.abort(); }} catch (_) {{}}
+                                    rejUp(new Error('upload_stalled_no_progress:15000ms'));
+                                }}, stallCapMs);
+                            }};
+                            activeCtrl = {{ abort: () => {{ clearTimers(); try {{ xhr.abort(); }} catch (_) {{}} }} }};
+                            xhr.open('POST', '/uploads.json', true);
+                            xhr.withCredentials = true;
+                            for (const [k, v] of Object.entries(uploadHeaders)) {{
+                                try {{ xhr.setRequestHeader(k, v); }} catch (_) {{}}
                             }}
-                        }};
+                            if (xhr.upload) {{
+                                xhr.upload.onprogress = () => {{ armStallTimer(); }};
+                                xhr.upload.onload = () => {{
+                                    upDone = true;
+                                    if (stallTimer) {{
+                                        clearTimeout(stallTimer);
+                                        stallTimer = null;
+                                    }}
+                                }};
+                            }}
+                            xhr.onload = () => {{
+                                clearTimers();
+                                const hdrs = {{
+                                    get: (name) => {{
+                                        try {{ return xhr.getResponseHeader(name); }} catch (_) {{ return null; }}
+                                    }}
+                                }};
+                                resUp({{
+                                    r: {{ status: xhr.status, headers: hdrs }},
+                                    bodyText: typeof xhr.responseText === 'string' ? xhr.responseText : ''
+                                }});
+                            }};
+                            xhr.onerror = () => {{
+                                clearTimers();
+                                rejUp(new Error('upload_network_error'));
+                            }};
+                            xhr.onabort = () => {{
+                                clearTimers();
+                                rejUp(new Error('upload_aborted'));
+                            }};
+                            armStallTimer();
+                            xhr.send(buildForm());
+                        }});
                         let {{ r, bodyText }} = await postUpload();
                         if (!c.userApiKey && !r.headers.get('cf-mitigated') && (r.status === 403 || r.status === 422) && /csrf|authenticity token/i.test(bodyText || '')) {{
                             window.__lindoCsrf = null;

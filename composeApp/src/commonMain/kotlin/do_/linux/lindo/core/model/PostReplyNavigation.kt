@@ -496,10 +496,12 @@ fun shouldHideInlinedChildFloor(
     parentPostByFloor: Map<Int, PostItemModel>,
     localChildCountByFloor: Map<Int, Int>,
     renderedInlineReplyIdsByParent: Map<Int, Set<Int>>,
-    activeJumpFloors: Set<Int>
+    activeJumpFloors: Set<Int>,
+    pinnedVisibleLeafIds: Set<Int> = emptySet()
 ): Boolean {
     if (flatPostStreamLayout || filtered) return false
     if (post.isSmallAction) return false
+    if (post.id in pinnedVisibleLeafIds) return false
     val parentFloor = post.replyToPostNumber ?: return false
     if (parentFloor <= 1) return false
     if (post.replyCount > 0 || (localChildCountByFloor[post.postNumber] ?: 0) > 0) return false

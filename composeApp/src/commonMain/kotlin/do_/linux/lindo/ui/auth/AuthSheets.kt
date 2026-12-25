@@ -157,7 +157,7 @@ internal fun SiteVerificationSheet(
     onOpenBrowserVerify: () -> Unit,
     onRetryVerified: (Int) -> Unit,
     onDismiss: () -> Unit,
-    onCloseQuietly: () -> Unit = {}
+    onCloseQuietly: () -> Unit
 ) {
     val getRestoreVersion by rememberUpdatedState(restoreVersionProvider)
     val verified by rememberUpdatedState(onRetryVerified)

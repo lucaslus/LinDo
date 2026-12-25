@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 /// Pure Light-DDD decision for reconciling browser CookieStore `_t` snapshots with persisted account state.
 ///
@@ -36,6 +37,8 @@ pub struct SessionAuthStateMachine {
     pub consecutive_post_login_unauth_hits: u32,
     #[serde(default)]
     pub last_post_login_unauth_at_ms: Option<i64>,
+    #[serde(default)]
+    pub revoked_token_digests: Vec<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +95,71 @@ impl SessionAuthStateMachine {
         self.login_confirmed_at_ms = None;
         self.consecutive_post_login_unauth_hits = 0;
         self.last_post_login_unauth_at_ms = None;
+    }
+
+    pub fn token_digest(token: &str) -> Option<[u8; 32]> {
+        let trimmed = token.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let digest = Sha256::digest(trimmed.as_bytes());
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(&digest);
+        Some(arr)
+    }
+
+    /// Records a server-confirmed revoked `_t` digest (bounded to 8 entries) so routine
+    /// reseed / `sync_cookies_from_webkit` never resurrects a dead disk `_t`.
+    pub fn note_token_revoked_digest(&mut self, digest: &[u8]) {
+        if digest.len() != 32 {
+            return;
+        }
+        let mut arr = [0u8; 32];
+        arr.copy_from_slice(digest);
+        if self.revoked_token_digests.iter().any(|d| d == &arr) {
+            return;
+        }
+        if self.revoked_token_digests.len() >= 8 {
+            self.revoked_token_digests.remove(0);
+        }
+        self.revoked_token_digests.push(arr);
+    }
+
+    pub fn note_token_revoked(&mut self, token: &str) {
+        if let Some(d) = Self::token_digest(token) {
+            self.note_token_revoked_digest(&d);
+        }
+    }
+
+    pub fn is_token_revoked(&self, token: &str) -> bool {
+        Self::token_digest(token)
+            .is_some_and(|d| self.revoked_token_digests.iter().any(|r| r == &d))
+    }
+
+    /// Authoritative guard for `expire_confirmed_session`:
+    /// - When Discourse `/session/current.json -> 404` clears `_t` via `Set-Cookie: _t; Max-Age=0`,
+    ///   `live_browser_token` becomes `None` — expiry MUST proceed instead of silently returning!
+    /// - When `live_browser_token` still equals `confirmed_guest_token`, expiry proceeds.
+    /// - Only when a NEW, distinct non-empty `_t` appeared in the browser (concurrent login /
+    ///   same-session rotation) MUST expiry abort to preserve the fresh session.
+    pub fn should_commit_confirmed_expiry(
+        live_browser_token: Option<&[u8]>,
+        confirmed_guest_token: &[u8],
+    ) -> bool {
+        match live_browser_token {
+            None => true,
+            Some(live) => live.is_empty() || live == confirmed_guest_token,
+        }
+    }
+
+    pub fn should_commit_confirmed_expiry_digests(
+        live_browser_tokens: Option<&[Vec<u8>]>,
+        confirmed_guest_tokens: &[Vec<u8>],
+    ) -> bool {
+        match live_browser_tokens {
+            None => true,
+            Some(live) => live.is_empty() || live == confirmed_guest_tokens,
+        }
     }
 
     pub fn evaluate_cookie_jar_t_sync(

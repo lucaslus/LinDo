@@ -39,6 +39,8 @@
 @property NSButton *browserAuthBtn;
 @property NSButton *forceDirectBtn;
 @property BOOL rescueBtnVisible;
+@property NSString *rescueTargetMode;
+@property NSMutableArray *oauthPopups;
 @property BOOL cancelled;
 @property BOOL processTerminated;
 @property BOOL pendingHiddenRecoveryNeutralize;
@@ -76,6 +78,8 @@
         // Scope App Nap suppression strictly to active bridge requests and visible verification/login panels
         // (with a 5s grace window) so backgrounded idle sessions allow macOS timer coalescing & App Nap.
         _activeBridgeRequests = [NSMutableSet new];
+        _oauthPopups = [NSMutableArray new];
+        _rescueTargetMode = @"ech_force_direct";
         _activityLeaseGen = 0;
         _activityToken = nil;
         WKWebsiteDataStore *store = WKWebsiteDataStore.defaultDataStore;
@@ -441,19 +445,34 @@
 - (void)forceDirectRetry:(id)sender {
     self.rescueBtnVisible = NO;
     _forceDirectBtn.hidden = YES;
+    NSString *target = (self.rescueTargetMode.length > 0) ? self.rescueTargetMode : @"ech_force_direct";
     if (gEventReply != NULL) {
-        sendReply(gEventReply, 0, @{@"forceEchDirect": @YES}, nil);
+        if ([target isEqualToString:@"ech_force_direct"]) {
+            sendReply(gEventReply, 0, @{@"forceEchDirect": @YES}, nil);
+        } else {
+            sendReply(gEventReply, 0, @{@"switchNetworkMode": target}, nil);
+        }
     }
 }
-- (void)setRescueButtonVisible:(BOOL)visible {
+- (void)setRescueButtonVisible:(BOOL)visible targetMode:(NSString *)targetMode label:(NSString *)label {
     self.rescueBtnVisible = visible;
+    self.rescueTargetMode = (targetMode.length > 0) ? [targetMode copy] : @"ech_force_direct";
     if (_forceDirectBtn) {
+        NSString *btnTitle = (label.length > 0) ? label : (
+            [self.rescueTargetMode isEqualToString:@"smart_auto"] ? @"切换代理优先重试" :
+            [self.rescueTargetMode isEqualToString:@"system_default"] ? @"跟随系统网络重试" :
+            @"切换内置直连重试"
+        );
+        _forceDirectBtn.title = btnTitle;
         _forceDirectBtn.hidden = !visible;
     }
     if (_browserAuthBtn) {
         BOOL showBrowser = self.loginModeState && !self.showingForumConnection && !visible;
         _browserAuthBtn.hidden = !showBrowser;
     }
+}
+- (void)setRescueButtonVisible:(BOOL)visible {
+    [self setRescueButtonVisible:visible targetMode:@"ech_force_direct" label:nil];
 }
 - (void)closePanel:(id)sender { [self windowShouldClose:_panel]; }
 - (void)applyMaskVisuals {
@@ -520,6 +539,7 @@
     _forceStatusMask = NO;
     _rescueBtnVisible = NO;
     if (_forceDirectBtn) _forceDirectBtn.hidden = YES;
+    [self closeAllOAuthPopups];
     _postChallengeNavs = 0;
     _lastPostChallengeNavAt = 0.0;
     _web.alphaValue = 1.0;
@@ -983,9 +1003,122 @@
     decisionHandler(WKNavigationResponsePolicyAllow);
 }
 
+- (void)closeAllOAuthPopups {
+    NSArray *popups = [_oauthPopups copy];
+    [_oauthPopups removeAllObjects];
+    for (id popupObj in popups) {
+        if ([popupObj isKindOfClass:NSWindow.class]) {
+            NSWindow *w = (NSWindow *)popupObj;
+            w.delegate = nil;
+            if ([w.contentView isKindOfClass:WKWebView.class]) {
+                WKWebView *pw = (WKWebView *)w.contentView;
+                pw.UIDelegate = nil;
+                pw.navigationDelegate = nil;
+                [pw stopLoading];
+            }
+            [w orderOut:nil];
+            [w close];
+        }
+    }
+}
+
+- (void)windowWillClose:(NSNotification *)notification {
+    NSWindow *closing = notification.object;
+    if (closing && closing != _panel && [_oauthPopups containsObject:closing]) {
+        closing.delegate = nil;
+        if ([closing.contentView isKindOfClass:WKWebView.class]) {
+            WKWebView *pw = (WKWebView *)closing.contentView;
+            pw.UIDelegate = nil;
+            pw.navigationDelegate = nil;
+            [pw stopLoading];
+        }
+        [_oauthPopups removeObject:closing];
+        if (gEventReply) {
+            sendReply(gEventReply, 0, @{
+                @"bridgeDiag": @{
+                    @"level": @"INFO",
+                    @"category": @"AUTH",
+                    @"tag": @"OAuthPopupClose",
+                    @"summary": @"macOS 登录/验证子弹窗已关闭",
+                    @"detail": [NSString stringWithFormat:@"remaining=%lu", (unsigned long)_oauthPopups.count]
+                }
+            }, nil);
+        }
+    }
+}
+
+- (void)webViewDidClose:(WKWebView *)webView {
+    if (webView == _web) return;
+    NSWindow *w = webView.window;
+    if (w && [_oauthPopups containsObject:w]) {
+        [w close];
+    }
+}
+
 - (WKWebView *)webView:(WKWebView *)webView createWebViewWithConfiguration:(WKWebViewConfiguration *)configuration forNavigationAction:(WKNavigationAction *)action windowFeatures:(WKWindowFeatures *)features {
-    if (!action.targetFrame && [action.request.URL.scheme.lowercaseString isEqualToString:@"https"]) {
-        [webView loadRequest:action.request];
+    NSURL *reqUrl = action.request.URL;
+    NSString *scheme = reqUrl.scheme.lowercaseString ?: @"";
+    NSString *host = reqUrl.host.lowercaseString ?: @"";
+    BOOL isBlankPopup = (reqUrl == nil || reqUrl.absoluteString.length == 0 ||
+        [reqUrl.absoluteString.lowercaseString hasPrefix:@"about:blank"]);
+    BOOL isHttpsPopup = [scheme isEqualToString:@"https"];
+
+    if (gEventReply) {
+        sendReply(gEventReply, 0, @{
+            @"bridgeDiag": @{
+                @"level": @"INFO",
+                @"category": @"AUTH",
+                @"tag": @"OAuthPopupOpen",
+                @"summary": @"macOS 登录/验证窗口请求打开弹窗",
+                @"detail": [NSString stringWithFormat:@"login=%@ scheme=%@ host=%@ blank=%@ hasTargetFrame=%@",
+                    self.loginModeState ? @"true" : @"false",
+                    scheme.length > 0 ? scheme : @"none",
+                    host.length > 0 ? host : @"none",
+                    isBlankPopup ? @"true" : @"false",
+                    action.targetFrame ? @"true" : @"false"]
+            }
+        }, nil);
+    }
+
+    // LD-214: Google One Tap (GIS), GitHub/Passkey OAuth, and Discourse external auth popups rely on
+    // `window.open('about:blank')` + `window.opener.postMessage(...)`. Returning `nil` breaks
+    // `window.opener` and produces a permanent blank page. Spawn a real child WKWebView bound to
+    // the caller-provided `configuration` so `window.opener` and session cookies stay intact!
+    if (!action.targetFrame && (isBlankPopup || isHttpsPopup)) {
+        // Guard against unbounded popup spam
+        if (_oauthPopups.count >= 3) {
+            [self closeAllOAuthPopups];
+        }
+        CGFloat w = (features.width && features.width.doubleValue >= 320.0) ? MIN(features.width.doubleValue, 920.0) : 500.0;
+        CGFloat h = (features.height && features.height.doubleValue >= 360.0) ? MIN(features.height.doubleValue, 820.0) : 640.0;
+        NSRect frame = NSMakeRect(0, 0, w, h);
+        WKWebView *popupWeb = [[WKWebView alloc] initWithFrame:frame configuration:configuration];
+        popupWeb.UIDelegate = self;
+        popupWeb.navigationDelegate = self;
+        if (self.maskDarkState) {
+            popupWeb.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        }
+        NSWindow *popupWin = [[NSWindow alloc]
+            initWithContentRect:frame
+                      styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable)
+                        backing:NSBackingStoreBuffered
+                          defer:NO];
+        popupWin.title = host.length > 0 ? host : @"第三方授权登录";
+        popupWin.releasedWhenClosed = NO;
+        popupWin.delegate = self;
+        popupWin.contentView = popupWeb;
+        if (self.panel && self.panel.isVisible) {
+            popupWin.level = self.panel.level + 1;
+            NSRect pf = self.panel.frame;
+            CGFloat px = pf.origin.x + (pf.size.width - w) * 0.5;
+            CGFloat py = pf.origin.y + (pf.size.height - h) * 0.5;
+            [popupWin setFrameOrigin:NSMakePoint(px, py)];
+        } else {
+            [popupWin center];
+        }
+        [_oauthPopups addObject:popupWin];
+        [popupWin makeKeyAndOrderFront:nil];
+        return popupWeb;
     }
     return nil;
 }

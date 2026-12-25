@@ -135,7 +135,10 @@ internal object SavedAccounts {
             stored.sessions.forEach {
                 if (it.profile.username.isNotBlank() && it.profile.username != "linuxdo_user") {
                     val cleanProfile = it.profile.sanitized()
-                    sessions[key(cleanProfile)] = it.copy(profile = cleanProfile, cookies = accountCookieSnapshot(it.cookies))
+                    sessions[key(cleanProfile)] = it.copy(
+                        profile = cleanProfile,
+                        cookies = accountCookieSnapshotOrNull(it.cookies) ?: it.cookies
+                    )
                 }
             }
             enabled = true; persist = save; publish()

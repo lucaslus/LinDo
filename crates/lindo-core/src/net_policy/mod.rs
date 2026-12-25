@@ -1,6 +1,6 @@
 // DO NOT ADD LOGIC: pure re-export facade for net_policy/* submodules.
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicU8, Ordering};
 use crate::sync::SafeMutex as StdMutex;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,12 +10,27 @@ use tokio::sync::{oneshot, watch, Notify};
 /// that delegate to canonical `i64`-millisecond state machines in `crate::net`.
 ///
 /// - `Default::default()` anchors at a fixed positive base (`1_000_000_000` ms) for deterministic tests.
-/// - `anchored_to_epoch()` anchors at `now_epoch_ms()` so `BridgeEngine::new_for_app` and
-///   canonical `unified_net_guard` FFI scopes share the exact same monotonic epoch-ms clock domain.
-#[derive(Debug, Clone)]
+/// - `anchored_to_epoch()` ratchets `max(mono_ms, now_epoch_ms())` via `AtomicI64::fetch_max` so
+///   `BridgeEngine::new_for_app` and canonical `unified_net_guard` FFI scopes stay in the exact
+///   same Unix epoch-ms domain even across OS sleep/Doze (when `Instant` pauses) while remaining
+///   strictly monotonic against backward NTP wall-clock steps.
+#[derive(Debug)]
 pub(crate) struct MonotonicMsClock {
     origin: std::sync::OnceLock<Instant>,
     base_ms: i64,
+    is_epoch_anchored: bool,
+    last_ms: AtomicI64,
+}
+
+impl Clone for MonotonicMsClock {
+    fn clone(&self) -> Self {
+        Self {
+            origin: self.origin.clone(),
+            base_ms: self.base_ms,
+            is_epoch_anchored: self.is_epoch_anchored,
+            last_ms: AtomicI64::new(self.last_ms.load(Ordering::Relaxed)),
+        }
+    }
 }
 
 impl Default for MonotonicMsClock {
@@ -23,6 +38,8 @@ impl Default for MonotonicMsClock {
         Self {
             origin: std::sync::OnceLock::new(),
             base_ms: Self::BASE_MS,
+            is_epoch_anchored: false,
+            last_ms: AtomicI64::new(Self::BASE_MS),
         }
     }
 }
@@ -33,15 +50,18 @@ impl MonotonicMsClock {
     pub(crate) fn anchored_to_epoch() -> Self {
         let origin = std::sync::OnceLock::new();
         let _ = origin.set(Instant::now());
+        let base_ms = (crate::bridge::now_epoch_ms() as i64).max(Self::BASE_MS);
         Self {
             origin,
-            base_ms: (crate::bridge::now_epoch_ms() as i64).max(Self::BASE_MS),
+            base_ms,
+            is_epoch_anchored: true,
+            last_ms: AtomicI64::new(base_ms),
         }
     }
 
     pub(crate) fn to_ms(&self, now: Instant) -> i64 {
         let origin = *self.origin.get_or_init(|| now);
-        if now < origin {
+        let mono_ms = if now < origin {
             let delta = origin
                 .saturating_duration_since(now)
                 .as_millis()
@@ -53,12 +73,19 @@ impl MonotonicMsClock {
                 .as_millis()
                 .min((i64::MAX - self.base_ms).max(0) as u128) as i64;
             self.base_ms + delta
+        };
+        if !self.is_epoch_anchored {
+            return mono_ms;
         }
+        let wall_ms = (crate::bridge::now_epoch_ms() as i64).max(Self::BASE_MS);
+        let candidate = mono_ms.max(wall_ms);
+        self.last_ms.fetch_max(candidate, Ordering::Relaxed).max(candidate)
     }
 
     pub(crate) fn reset(&mut self) {
-        if self.base_ms == Self::BASE_MS {
+        if !self.is_epoch_anchored {
             self.origin = std::sync::OnceLock::new();
+            self.last_ms.store(self.base_ms, Ordering::Relaxed);
         }
     }
 }

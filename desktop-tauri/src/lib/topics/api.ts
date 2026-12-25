@@ -1071,7 +1071,7 @@ export async function fetchUserBookmarksPage(
       linked_post_number: bm.linkedPostNumber != null ? Number(bm.linkedPostNumber) : Number(bm.postNumber || 1),
       title: String(bm.title || ""),
       fancy_title: bm.fancyTitle ? String(bm.fancyTitle) : undefined,
-      excerpt: String(bm.excerptHtml ?? bm.excerpt ?? ""),
+      excerpt: String(bm.excerpt || bm.excerptHtml || ""),
       created_at: String(bm.createdAt || ""),
       updated_at: String(bm.updatedAt || bm.createdAt || ""),
       category_id: bm.categoryId != null ? Number(bm.categoryId) : undefined,

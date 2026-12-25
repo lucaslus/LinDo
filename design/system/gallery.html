@@ -1,0 +1,1291 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Lindo 物料中心 v1 · Cross-Platform Design System</title>
+  <style>
+    :root {
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+      --scale: 1;
+      --radius-xs: 6px;
+      --radius-sm: 10px;
+      --radius-md: 14px;
+      --radius-pill: 9999px;
+      --hit-h: 34px;
+      --row-min-h: 44px;
+      --canvas: #161A23;
+      --card: #161A23;
+      --elevated: #1B202B;
+      --feed: #11141B;
+      --selected: #1C212E;
+      --subtle: #1B202B;
+      --nav: #0C0E13;
+      --tonal: #212735;
+      --on-tonal: #DADBDF;
+      --ink-1: #DADBDF;
+      --ink-body: #C9CBCF;
+      --ink-2: #9297A3;
+      --ink-3: #6F7582;
+      --hairline: rgba(255, 255, 255, 0.068);
+      --hairline-soft: rgba(255, 255, 255, 0.045);
+      --hover: rgba(218, 219, 223, 0.05);
+      --press: rgba(218, 219, 223, 0.088);
+      --accent: #FDBA74;
+      --accent-bg: rgba(253, 186, 116, 0.13);
+      --publish-bg: #FDBA74;
+      --publish-fg: #111827;
+      --danger: #F87171;
+      --danger-bg: rgba(248, 113, 113, 0.11);
+      --danger-border: rgba(248, 113, 113, 0.42);
+      --warning: #FBBF24;
+      --warning-bg: rgba(251, 191, 36, 0.11);
+      --success: #34D399;
+      --success-bg: rgba(52, 211, 153, 0.13);
+      --like: #FB7185;
+      --unread-row: rgba(253, 186, 116, 0.075);
+      --unread-badge-bg: #FDBA74;
+      --unread-badge-fg: #111827;
+      --scrim: rgba(0, 0, 0, 0.56);
+      --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.36);
+      --shadow-modal: 0 24px 56px rgba(0, 0, 0, 0.52);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0; padding: 0;
+      background: var(--feed);
+      color: var(--ink-1);
+      font-family: var(--font-sans);
+      font-size: calc(14px * var(--scale));
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    button, input { font-family: inherit; color: inherit; }
+    button { border: 0; background: transparent; cursor: pointer; }
+    button:focus-visible, input:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 1.5px var(--accent);
+    }
+
+    /* Sticky Top Control Bar */
+    .topbar {
+      position: sticky; top: 0; z-index: 40;
+      background: var(--nav);
+      border-bottom: 0.5px solid var(--hairline);
+      padding: 10px 20px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px;
+    }
+    .brand-lockup { display: flex; align-items: center; gap: 10px; }
+    .brand-title { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+    .brand-sub { font-size: 11.5px; color: var(--ink-3); }
+    .ctrl-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .ctrl-group {
+      display: inline-flex; align-items: center; gap: 2px;
+      background: var(--subtle); border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-xs); padding: 2px;
+    }
+    .ctrl-btn {
+      height: 26px; padding: 0 9px; border-radius: calc(var(--radius-xs) - 2px);
+      font-size: 12px; font-weight: 500; color: var(--ink-2);
+      transition: background 120ms, color 120ms;
+      white-space: nowrap;
+    }
+    .ctrl-btn:hover { color: var(--ink-1); background: var(--hover); }
+    .ctrl-btn.active { background: var(--accent-bg); color: var(--accent); font-weight: 600; }
+
+    .swatch-row { display: inline-flex; align-items: center; gap: 5px; padding: 2px 6px; }
+    .swatch {
+      width: 18px; height: 18px; border-radius: 9999px; position: relative;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: transform 120ms;
+    }
+    .swatch.active { box-shadow: 0 0 0 2px var(--nav), 0 0 0 3.5px var(--swatch-c); }
+
+    /* Shell Layout */
+    .shell {
+      max-width: 1340px; margin: 0 auto;
+      display: grid; grid-template-columns: 228px minmax(0, 1fr);
+      min-height: calc(100vh - 54px);
+    }
+    @media (max-width: 920px) {
+      .shell { grid-template-columns: 1fr; }
+      .sidenav { display: none; }
+    }
+    .sidenav {
+      position: sticky; top: 54px; align-self: start;
+      padding: 18px 10px;
+      border-right: 0.5px solid var(--hairline);
+      height: calc(100vh - 54px); overflow-y: auto;
+    }
+    .nav-cat { font-size: 11px; font-weight: 600; color: var(--ink-3); padding: 10px 10px 4px; letter-spacing: 0.06em; text-transform: uppercase; }
+    .nav-link {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 7px 10px; border-radius: var(--radius-xs);
+      font-size: 13px; color: var(--ink-2); text-decoration: none;
+      white-space: nowrap;
+      transition: background 120ms, color 120ms;
+    }
+    .nav-link:hover { background: var(--hover); color: var(--ink-1); }
+    .nav-count { font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+
+    .main { padding: 24px 28px 80px; min-width: 0; }
+    @media (max-width: 640px) { .main { padding: 16px 14px 64px; } }
+
+    .sec { padding: 28px 0; border-bottom: 0.5px solid var(--hairline); }
+    .sec:first-child { padding-top: 4px; }
+    .sec-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 18px; }
+    .sec-title { font-size: calc(17px * var(--scale)); font-weight: 600; margin: 0; }
+    .sec-sub { font-size: calc(12.5px * var(--scale)); color: var(--ink-2); margin: 4px 0 0; }
+    .spec-tag {
+      font-family: var(--font-mono); font-size: 11px; color: var(--ink-3);
+      background: var(--subtle); border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-xs); padding: 2px 7px;
+    }
+
+    .grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+    @media (max-width: 860px) { .grid-2, .grid-3 { grid-template-columns: 1fr; } }
+
+    /* Showcase Canvas Container (quiet, not card-in-card!) */
+    .stage {
+      background: var(--canvas);
+      border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-sm);
+      overflow: hidden;
+    }
+    .stage-bar {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      padding: 9px 14px;
+      border-bottom: 0.5px solid var(--hairline);
+      background: var(--subtle);
+      font-size: 12px; color: var(--ink-2); font-weight: 500;
+    }
+    .stage-body { padding: 16px; }
+    .stage-flush { padding: 0; }
+
+    /* ==================== CANONICAL LINDO COMPONENTS ==================== */
+
+    /* LD-BTN */
+    .ld-btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      min-height: var(--hit-h); padding: 0 13px;
+      border-radius: var(--radius-xs);
+      font-size: calc(13.5px * var(--scale)); font-weight: 600;
+      white-space: nowrap; transition: opacity 120ms, background 120ms;
+    }
+    .ld-btn:disabled { opacity: 0.45; cursor: default; }
+    .ld-btn-primary { background: var(--publish-bg); color: var(--publish-fg); }
+    .ld-btn-primary:hover:not(:disabled) { opacity: 0.9; }
+    .ld-btn-tonal { background: var(--subtle); color: var(--ink-1); border: 0.5px solid var(--hairline); }
+    .ld-btn-tonal:hover:not(:disabled) { background: var(--tonal); }
+    .ld-btn-ghost { background: transparent; color: var(--ink-2); }
+    .ld-btn-ghost:hover:not(:disabled) { background: var(--hover); color: var(--ink-1); }
+    .ld-btn-danger { background: var(--danger-bg); color: var(--danger); border: 0.5px solid var(--danger-border); }
+    .ld-btn-danger-text { background: transparent; color: var(--danger); }
+    .ld-btn-danger-text:hover:not(:disabled) { background: var(--danger-bg); }
+    .ld-icon-btn {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: var(--hit-h); height: var(--hit-h);
+      border-radius: var(--radius-xs); color: var(--ink-2);
+    }
+    .ld-icon-btn:hover { background: var(--hover); color: var(--ink-1); }
+
+    @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+    .ld-spin { width: 14px; height: 14px; border-radius: 9999px; border: 1.8px solid currentColor; border-right-color: transparent; animation: spin 0.75s linear infinite; }
+
+    /* LD-INPUT & LD-DATE */
+    .ld-field {
+      display: flex; align-items: center; gap: 8px;
+      min-height: calc(var(--hit-h) + 2px); padding: 0 11px;
+      background: var(--subtle); border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-sm); transition: border-color 120ms, box-shadow 120ms;
+    }
+    .ld-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .ld-field.is-error { border-color: var(--danger); }
+    .ld-field input {
+      flex: 1; min-width: 0; border: 0; background: transparent; outline: none; box-shadow: none !important;
+      font-size: calc(14px * var(--scale)); color: var(--ink-1); padding: 6px 0;
+    }
+    .ld-field input::placeholder { color: var(--ink-3); }
+
+    /* LD-SWITCH & LD-CHECKBOX */
+    .ld-switch {
+      width: 40px; height: 22px; border-radius: var(--radius-pill);
+      background: var(--tonal); padding: 2px; position: relative; flex-shrink: 0;
+      transition: background 160ms;
+    }
+    .ld-switch[aria-checked="true"] { background: var(--accent); }
+    .ld-switch-knob {
+      display: block; width: 18px; height: 18px; border-radius: 9999px;
+      background: #FFFFFF; box-shadow: 0 1px 3px rgba(0,0,0,0.28);
+      transform: translateX(0); transition: transform 160ms cubic-bezier(0.2,0,0,1);
+    }
+    .ld-switch[aria-checked="true"] .ld-switch-knob { transform: translateX(18px); }
+
+    .ld-check {
+      display: inline-flex; align-items: center; gap: 8px; min-height: var(--hit-h);
+      font-size: calc(13.5px * var(--scale)); color: var(--ink-1);
+    }
+    .ld-check-box {
+      width: 17px; height: 17px; border-radius: calc(var(--radius-xs) - 1px);
+      border: 1.5px solid var(--ink-3); display: inline-flex; align-items: center; justify-content: center;
+      transition: background 120ms, border-color 120ms; flex-shrink: 0;
+    }
+    .ld-check[aria-checked="true"] .ld-check-box {
+      background: var(--accent); border-color: var(--accent); color: var(--publish-fg);
+    }
+
+    /* LD-SEGMENT */
+    .ld-seg {
+      display: inline-flex; align-items: center; gap: 2px;
+      background: var(--subtle); border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-xs); padding: 2px;
+    }
+    .ld-seg-item {
+      min-height: calc(var(--hit-h) - 6px); padding: 0 11px;
+      border-radius: calc(var(--radius-xs) - 2px);
+      font-size: calc(12.5px * var(--scale)); font-weight: 500; color: var(--ink-2);
+      transition: background 120ms, color 120ms; white-space: nowrap;
+    }
+    .ld-seg-item[aria-selected="true"] {
+      background: var(--accent-bg); color: var(--accent); font-weight: 600;
+    }
+
+    /* LD-CHIP & BADGE */
+    .ld-chip {
+      display: inline-flex; align-items: center; gap: 5px;
+      min-height: 26px; padding: 2px 9px;
+      border-radius: var(--radius-xs);
+      background: var(--subtle); border: 0.5px solid var(--hairline);
+      font-size: calc(12px * var(--scale)); font-weight: 500; color: var(--ink-2);
+      transition: background 120ms, color 120ms;
+    }
+    .ld-chip:hover { background: var(--hover); color: var(--ink-1); }
+    .ld-chip.active { background: var(--accent-bg); border-color: transparent; color: var(--accent); font-weight: 600; }
+    .ld-unread-pill {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 18px; height: 18px; padding: 0 5px;
+      border-radius: var(--radius-pill);
+      background: var(--unread-badge-bg); color: var(--unread-badge-fg);
+      font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+
+    /* LD-ROW (Editorial Hairline) */
+    .ld-list { display: flex; flex-direction: column; }
+    .ld-row {
+      display: flex; align-items: center; gap: 12px;
+      min-height: var(--row-min-h); padding: 11px 18px;
+      border-bottom: 0.5px solid var(--hairline);
+      text-align: left; width: 100%; position: relative;
+      transition: background 120ms;
+    }
+    .ld-row:last-child { border-bottom: 0; }
+    .ld-row:hover { background: var(--hover); }
+    .ld-row.is-selected { background: var(--selected); }
+    .ld-row.is-selected::before {
+      content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 2.5px;
+      background: var(--accent); border-radius: 0 2px 2px 0;
+    }
+    .ld-row.is-unread { background: var(--unread-row); }
+
+    /* LD-RADIO-GROUP */
+    .ld-radio-dot {
+      width: 16px; height: 16px; border-radius: 9999px; flex-shrink: 0;
+      border: 1.5px solid var(--ink-3); position: relative; margin-top: 2px;
+    }
+    .ld-row[aria-checked="true"] .ld-radio-dot {
+      border: 4.5px solid var(--accent);
+    }
+
+    /* LD-FEEDBACK */
+    .ld-banner {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 10px 14px; border-radius: var(--radius-sm);
+      font-size: calc(12.5px * var(--scale));
+    }
+    .ld-banner-verify { background: var(--subtle); border: 0.5px solid var(--hairline); color: var(--ink-2); }
+    .ld-banner-error { background: var(--danger-bg); border: 0.5px solid var(--danger-border); color: var(--danger); }
+
+    /* LD-MODAL */
+    .ld-modal-scrim {
+      position: fixed; inset: 0; z-index: 80;
+      background: var(--scrim);
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .ld-modal-scrim.hidden { display: none; }
+    .ld-modal {
+      width: 452px; max-width: 100%; max-height: min(620px, 84vh);
+      background: var(--elevated);
+      border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-md);
+      box-shadow: var(--shadow-modal);
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .ld-modal-head {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      min-height: 46px; padding: 10px 16px;
+      border-bottom: 0.5px solid var(--hairline);
+    }
+    .ld-modal-title { font-size: calc(15.5px * var(--scale)); font-weight: 600; margin: 0; }
+    .ld-modal-body { overflow-y: auto; }
+    .ld-modal-foot {
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px;
+      padding: 12px 16px; border-top: 0.5px solid var(--hairline);
+    }
+
+    /* LD-SHEET */
+    .ld-sheet-frame {
+      background: var(--elevated);
+      border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-md) var(--radius-md) 0 0;
+      overflow: hidden; max-width: 420px; width: 100%;
+    }
+    .ld-sheet-handle {
+      width: 34px; height: 3.5px; border-radius: 999px;
+      background: var(--hairline); margin: 8px auto 4px;
+    }
+
+    /* LD-POPOVER */
+    .ld-popover {
+      min-width: 186px; background: var(--elevated);
+      border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-pop);
+      padding: 4px;
+    }
+    .ld-pop-item {
+      display: flex; align-items: center; gap: 9px; width: 100%;
+      min-height: var(--hit-h); padding: 0 10px;
+      border-radius: calc(var(--radius-xs) - 1px);
+      font-size: calc(13px * var(--scale)); color: var(--ink-1); text-align: left;
+    }
+    .ld-pop-item:hover { background: var(--hover); }
+    .ld-pop-item.danger { color: var(--danger); }
+
+    /* LD-TOAST */
+    .ld-toast {
+      position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+      z-index: 90; white-space: nowrap; width: max-content;
+      padding: 8px 16px; border-radius: var(--radius-pill);
+      background: var(--elevated); border: 0.5px solid var(--hairline);
+      box-shadow: var(--shadow-pop);
+      font-size: calc(13px * var(--scale)); color: var(--ink-1);
+      display: none; align-items: center; gap: 8px;
+    }
+    .ld-toast.show { display: inline-flex; }
+
+    /* Anti-pattern visual badge */
+    .badge-ok { color: var(--success); background: var(--success-bg); border-radius: var(--radius-xs); padding: 1px 6px; font-size: 11px; font-weight: 600; }
+    .badge-no { color: var(--danger); background: var(--danger-bg); border-radius: var(--radius-xs); padding: 1px 6px; font-size: 11px; font-weight: 600; }
+
+    /* Content Blocks */
+    .ld-quote {
+      border-left: 2.5px solid var(--accent);
+      background: var(--subtle);
+      border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+      padding: 10px 14px; font-size: calc(13.5px * var(--scale)); color: var(--ink-2);
+    }
+    .ld-code {
+      background: var(--subtle); border: 0.5px solid var(--hairline);
+      border-radius: var(--radius-sm); padding: 10px 14px;
+      font-family: var(--font-mono); font-size: calc(12.5px * var(--scale)); color: var(--ink-body);
+    }
+
+    /* Token Swatch Card */
+    .tok-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+    .tok-item {
+      border: 0.5px solid var(--hairline); border-radius: var(--radius-xs);
+      overflow: hidden; background: var(--card);
+    }
+    .tok-swatch { height: 34px; border-bottom: 0.5px solid var(--hairline); }
+    .tok-meta { padding: 6px 8px; font-size: 11px; }
+    .tok-name { font-weight: 600; color: var(--ink-1); }
+    .tok-val { font-family: var(--font-mono); color: var(--ink-3); font-size: 10.5px; }
+
+    /* Lightweight override */
+    html.is-lightweight {
+      --radius-xs: 0px;
+      --radius-sm: 0px;
+      --radius-md: 6px;
+      --shadow-pop: none;
+      --shadow-modal: 0 8px 24px rgba(0, 0, 0, 0.24);
+    }
+    html.is-mobile {
+      --hit-h: 44px;
+      --row-min-h: 50px;
+    }
+
+    /* Date Calendar Grid */
+    .cal-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; text-align: center; }
+    .cal-day {
+      height: 30px; border-radius: var(--radius-xs); font-size: 12px; color: var(--ink-1);
+      display: flex; align-items: center; justify-content: center;
+    }
+    .cal-day:hover { background: var(--hover); }
+    .cal-day.sel { background: var(--publish-bg); color: var(--publish-fg); font-weight: 700; }
+    .cal-day.muted { color: var(--ink-3); opacity: 0.55; }
+  </style>
+</head>
+<body>
+
+  <!-- ==================== STICKY THEME CONTROL BAR ==================== -->
+  <header class="topbar">
+    <div class="brand-lockup">
+      <div id="top-logo" style="width:28px;height:28px;flex-shrink:0;"></div>
+      <div>
+        <div class="brand-title">Lindo 物料中心 v1</div>
+        <div class="brand-sub">Desktop · Android · HarmonyOS · iOS 统一组件与 Token 画廊</div>
+      </div>
+    </div>
+
+    <div class="ctrl-bar">
+      <div class="ctrl-group" role="group" aria-label="深浅模式">
+        <button class="ctrl-btn active" data-mode="dark">深色</button>
+        <button class="ctrl-btn" data-mode="light">浅色</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="画布预设">
+        <button class="ctrl-btn active" data-preset="lindo_default">Lindo 默认</button>
+        <button class="ctrl-btn" data-preset="linuxdo_web">官方网页</button>
+        <button class="ctrl-btn" data-preset="soft_charcoal">柔和深灰</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="视觉风格">
+        <button class="ctrl-btn active" data-style="standard">标准</button>
+        <button class="ctrl-btn" data-style="lightweight">极简轻量</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="平台热区">
+        <button class="ctrl-btn active" data-platform="desktop">桌面 34px</button>
+        <button class="ctrl-btn" data-platform="mobile">移动 44dp</button>
+      </div>
+      <div class="ctrl-group" role="group" aria-label="五档字号">
+        <button class="ctrl-btn" data-scale="0.8">80%</button>
+        <button class="ctrl-btn" data-scale="0.9">90%</button>
+        <button class="ctrl-btn active" data-scale="1">100%</button>
+        <button class="ctrl-btn" data-scale="1.1">110%</button>
+        <button class="ctrl-btn" data-scale="1.2">120%</button>
+      </div>
+      <div class="ctrl-group swatch-row" id="swatch-bar" aria-label="7 套主题色"></div>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- Left Navigation -->
+    <nav class="sidenav">
+      <div class="nav-cat">基础规范</div>
+      <a class="nav-link" href="#s-tokens"><span>01 · Token 字典</span><span class="nav-count">基础</span></a>
+      <a class="nav-link" href="#s-brand"><span>02 · Brand v4 标识</span><span class="nav-count">v4</span></a>
+
+      <div class="nav-cat">组件原语（20）</div>
+      <a class="nav-link" href="#s-controls"><span>03 · 按钮 / 输入 / 日期</span><span class="nav-count">6 件</span></a>
+      <a class="nav-link" href="#s-lists"><span>04 · 列表 / 折叠 / 单选</span><span class="nav-count">4 件</span></a>
+      <a class="nav-link" href="#s-overlays"><span>05 · 弹窗 / 抽屉 / 搜索</span><span class="nav-count">5 件</span></a>
+      <a class="nav-link" href="#s-reading"><span>06 · 榜单 / 阅读 / 划词</span><span class="nav-count">4 件</span></a>
+
+      <div class="nav-cat">四端映射</div>
+      <div style="padding:8px 10px;font-size:11.5px;color:var(--ink-3);line-height:1.6;">
+        • <b>Desktop</b>: CSS Vars + Portal<br/>
+        • <b>Android</b>: Compose + 44dp<br/>
+        • <b>Harmony</b>: ArkTS + bindSheet<br/>
+        • <b>iOS</b>: SwiftUI + native .sheet
+      </div>
+    </nav>
+
+    <main class="main">
+
+      <!-- ==================== 01. TOKENS ==================== -->
+      <section class="sec" id="s-tokens">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">01 · Design Tokens（单一数据源）</h2>
+            <p class="sec-sub">切顶部深/浅色、预设、极简模式、主题色和字号，下方所有色块、圆角与字阶会实时联动。</p>
+          </div>
+          <span class="spec-tag">design/system/tokens.json</span>
+        </div>
+
+        <div class="tok-grid" id="token-swatches"></div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <!-- Radius Scale -->
+          <div class="stage">
+            <div class="stage-bar"><span>圆角 3+1 档（切「极简轻量」自动收敛为 0/0/6px）</span><span class="spec-tag">6 / 10 / 14 / pill</span></div>
+            <div class="stage-body" style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;">
+              <div style="text-align:center;">
+                <div style="width:68px;height:44px;background:var(--subtle);border:1px solid var(--accent);border-radius:var(--radius-xs);display:flex;align-items:center;justify-content:center;font-size:11.5px;font-family:var(--font-mono);">XS</div>
+                <div style="font-size:11px;color:var(--ink-3);margin-top:5px;">按钮/芯片/分段</div>
+              </div>
+              <div style="text-align:center;">
+                <div style="width:68px;height:44px;background:var(--subtle);border:1px solid var(--accent);border-radius:var(--radius-sm);display:flex;align-items:center;justify-content:center;font-size:11.5px;font-family:var(--font-mono);">SM</div>
+                <div style="font-size:11px;color:var(--ink-3);margin-top:5px;">输入/菜单/代码块</div>
+              </div>
+              <div style="text-align:center;">
+                <div style="width:68px;height:44px;background:var(--subtle);border:1px solid var(--accent);border-radius:var(--radius-md);display:flex;align-items:center;justify-content:center;font-size:11.5px;font-family:var(--font-mono);">MD</div>
+                <div style="font-size:11px;color:var(--ink-3);margin-top:5px;">弹窗壳/抽屉顶角</div>
+              </div>
+              <div style="text-align:center;">
+                <div style="width:68px;height:44px;background:var(--subtle);border:1px solid var(--hairline);border-radius:var(--radius-pill);display:flex;align-items:center;justify-content:center;font-size:11.5px;font-family:var(--font-mono);">PILL</div>
+                <div style="font-size:11px;color:var(--ink-3);margin-top:5px;">仅头像/Toast/悬浮</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Typography Scale -->
+          <div class="stage">
+            <div class="stage-bar"><span>7 档规范字阶（取代 app.css 31 档碎片字号）</span><span class="spec-tag">12 ~ 22 × scale</span></div>
+            <div class="stage-body" style="display:flex;flex-direction:column;gap:6px;">
+              <div style="display:flex;align-items:baseline;justify-content:space-between;"><span style="font-size:calc(22px * var(--scale));font-weight:700;">Display 品牌主标题</span><span class="spec-tag">22 / 700</span></div>
+              <div style="display:flex;align-items:baseline;justify-content:space-between;"><span style="font-size:calc(17px * var(--scale));font-weight:600;">Title 弹窗与分区标题</span><span class="spec-tag">17 / 600</span></div>
+              <div style="display:flex;align-items:baseline;justify-content:space-between;"><span style="font-size:calc(16px * var(--scale));font-weight:600;">Heading 帖子列表标题</span><span class="spec-tag">16 / 600</span></div>
+              <div style="display:flex;align-items:baseline;justify-content:space-between;"><span style="font-size:calc(15px * var(--scale));color:var(--ink-body);">Body 正文与设置项主文</span><span class="spec-tag">15 / 400</span></div>
+              <div style="display:flex;align-items:baseline;justify-content:space-between;"><span style="font-size:calc(14px * var(--scale));color:var(--ink-2);">Sub 按钮、输入框与副文</span><span class="spec-tag">14 / 400</span></div>
+              <div style="display:flex;align-items:baseline;justify-content:space-between;"><span style="font-size:calc(12.5px * var(--scale));color:var(--ink-2);">Meta 作者 · 时间 · 浏览统计</span><span class="spec-tag">12.5 / 400</span></div>
+              <div style="display:flex;align-items:baseline;justify-content:space-between;"><span style="font-size:calc(12px * var(--scale));color:var(--ink-3);">Caption 标签 / 徽章 / 最低可读底线</span><span class="spec-tag">12 / 500</span></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 02. BRAND V4 ==================== -->
+      <section class="sec" id="s-brand">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">02 · Brand v4「Lin · 双叶 Pro」与首屏去重</h2>
+            <p class="sec-sub">深色默认 <b>朝阳琥珀</b>、浅色默认 <b>曦白琉璃</b>；4 款置顶且 <code>isMascot = false</code>；导航「首页」Tab 回归线性图标，消除双零度娘同屏。</p>
+          </div>
+          <span class="spec-tag">LD-BRAND-ICON · design/brand-v4/</span>
+        </div>
+        <div class="stage">
+          <div class="stage-body" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:18px;">
+            <div id="brand-four" style="display:flex;flex-wrap:wrap;gap:18px;align-items:center;"></div>
+            <div style="padding:12px 16px;border-left:0.5px solid var(--hairline);display:flex;flex-direction:column;gap:6px;max-width:340px;">
+              <div style="font-size:12.5px;font-weight:600;">首屏品牌位规则</div>
+              <div style="font-size:12px;color:var(--ink-2);line-height:1.55;">
+                • <b>左上角顶栏</b>：展示唯一 Brand v4 <code>Lin</code> 标志 + <code>Lindo</code> 字标<br/>
+                • <b>底栏/侧栏「首页」Tab</b>：统一用纯净线性房子图标，绝不重复放头像<br/>
+                • <b>毛玻璃白名单</b>：仅允许悬浮导航与悬浮阅读胶囊，弹窗/列表/验证条禁用
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 03. BASE CONTROLS (6) ==================== -->
+      <section class="sec" id="s-controls">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">03 · 基础交互件（6 件核心原语）</h2>
+            <p class="sec-sub">所有控件点击高度随「桌面 34px / 移动 44dp」自动切换，均采用 <code>min-height</code> 防止 120% 大字号裁切。</p>
+          </div>
+          <span class="spec-tag">LD-BTN · INPUT · DATE · SWITCH · SEGMENT · CHIP</span>
+        </div>
+
+        <div class="grid-2">
+          <!-- LD-BTN -->
+          <div class="stage">
+            <div class="stage-bar"><span>LD-BTN · 按钮家族（6px 圆角，无胶囊弹窗按钮）</span><span class="spec-tag">4 变体 + 加载无吉祥物</span></div>
+            <div class="stage-body" style="display:flex;flex-direction:column;gap:12px;">
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <button class="ld-btn ld-btn-primary">主提交 Primary</button>
+                <button class="ld-btn ld-btn-tonal">常规 Tonal</button>
+                <button class="ld-btn ld-btn-ghost">轻操作 Ghost</button>
+                <button class="ld-btn ld-btn-danger">危险 Danger</button>
+              </div>
+              <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                <button class="ld-btn ld-btn-primary" disabled><span class="ld-spin"></span>提交中…</button>
+                <button class="ld-btn ld-btn-tonal" disabled>禁用态 (default 光标)</button>
+                <button class="ld-btn ld-btn-danger-text">移除书签</button>
+              </div>
+              <div style="font-size:11.5px;color:var(--ink-3);">规则：实心 <code>Primary</code> 仅留给明确提交/登录主动作；普通筛选“应用”用 <code>Tonal</code> 或轻强调芯片。</div>
+            </div>
+          </div>
+
+          <!-- LD-INPUT & LD-DATE -->
+          <div class="stage">
+            <div class="stage-bar"><span>LD-INPUT &amp; LD-DATE · 输入框与日期选择器</span><span class="spec-tag">取代 18dp 微小 ± 按钮</span></div>
+            <div class="stage-body" style="display:flex;flex-direction:column;gap:10px;">
+              <div class="ld-field">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                <input id="demo-search-in" type="text" placeholder="搜索话题、#标签、@用户或粘贴链接…" />
+              </div>
+
+              <!-- Interactive Date Picker -->
+              <div style="position:relative;">
+                <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+                  <button id="btn-date-trigger" type="button" class="ld-field" style="cursor:pointer;min-width:168px;justify-content:space-between;">
+                    <span style="display:inline-flex;align-items:center;gap:7px;font-size:calc(13.5px * var(--scale));">
+                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/></svg>
+                      <span id="date-val" style="font-variant-numeric:tabular-nums;">2026-12-22</span>
+                    </span>
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                  <button type="button" class="ld-chip" onclick="setDateVal('2026-12-22')">今天</button>
+                  <button type="button" class="ld-chip" onclick="setDateVal('2026-12-23')">明天</button>
+                  <button type="button" class="ld-chip" onclick="setDateVal('2026-12-29')">下周</button>
+                </div>
+
+                <!-- Popover Calendar -->
+                <div id="date-popover" class="ld-popover" style="display:none;position:absolute;top:calc(100% + 6px);left:0;z-index:20;width:244px;padding:10px;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;font-size:12.5px;font-weight:600;">
+                    <span>2026 年 12 月</span>
+                    <span style="font-size:11px;color:var(--ink-3);">iOS 端自动用原生 DatePicker</span>
+                  </div>
+                  <div class="cal-grid" style="margin-bottom:4px;font-size:11px;color:var(--ink-3);">
+                    <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+                  </div>
+                  <div class="cal-grid" id="cal-days"></div>
+                </div>
+              </div>
+
+              <div class="ld-field is-error" style="max-width:260px;">
+                <input type="text" value="2026-99-99" aria-label="错误示例" />
+              </div>
+              <div style="font-size:calc(12px * var(--scale));color:var(--danger);margin-top:-4px;">请输入有效日期（校验错误统一走 danger 语义色，不用 brandGold）</div>
+            </div>
+          </div>
+
+          <!-- LD-SWITCH & LD-CHECKBOX & LD-SEGMENT -->
+          <div class="stage">
+            <div class="stage-bar"><span>LD-SWITCH / CHECKBOX / SEGMENT · 状态与互斥切换</span><span class="spec-tag">全端唯一分段轨</span></div>
+            <div class="stage-body" style="display:flex;flex-direction:column;gap:14px;">
+              <div style="display:flex;flex-wrap:wrap;align-items:center;gap:18px;">
+                <label style="display:inline-flex;align-items:center;gap:10px;cursor:pointer;">
+                  <button type="button" role="switch" aria-checked="true" class="ld-switch" onclick="toggleChecked(this)"><span class="ld-switch-knob"></span></button>
+                  <span style="font-size:calc(13.5px * var(--scale));">启用沉浸阅读</span>
+                </label>
+                <label style="display:inline-flex;align-items:center;gap:10px;cursor:pointer;">
+                  <button type="button" role="switch" aria-checked="false" class="ld-switch" onclick="toggleChecked(this)"><span class="ld-switch-knob"></span></button>
+                  <span style="font-size:calc(13.5px * var(--scale));">减少动效</span>
+                </label>
+                <button type="button" role="checkbox" aria-checked="true" class="ld-check" onclick="toggleChecked(this)">
+                  <span class="ld-check-box"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M5 13l4 4L19 7"/></svg></span>
+                  <span>以后不再提示此域名</span>
+                </button>
+              </div>
+
+              <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;">
+                <div class="ld-seg" role="tablist">
+                  <button class="ld-seg-item" role="tab" aria-selected="true" onclick="pickSeg(this)">综合</button>
+                  <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this)">用户</button>
+                </div>
+                <div class="ld-seg" role="tablist">
+                  <button class="ld-seg-item" role="tab" aria-selected="true" onclick="pickSeg(this)">相关性</button>
+                  <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this)">最新发帖</button>
+                  <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this)">最多获赞</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- LD-CHIP & BADGE -->
+          <div class="stage">
+            <div class="stage-bar"><span>LD-CHIP &amp; BADGE · 芯片、等级与语义未读角标</span><span class="spec-tag">去天青/去三套杂红</span></div>
+            <div class="stage-body" style="display:flex;flex-direction:column;gap:12px;">
+              <div style="display:flex;flex-wrap:wrap;gap:7px;align-items:center;">
+                <button class="ld-chip active">开发调优</button>
+                <button class="ld-chip">#人工智能</button>
+                <button class="ld-chip">#开源推广</button>
+                <span class="ld-chip" style="font-family:var(--font-mono);">Lv.3</span>
+                <span class="ld-chip" style="color:var(--success);background:var(--success-bg);border-color:transparent;">已解答</span>
+                <span class="ld-unread-pill">12</span>
+                <span class="ld-unread-pill">99+</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--ink-3);">统一规范：标签与徽章全用 <code>XS (6px)</code>；信任等级统一写 <code>Lv.3</code>（带点）；未读角标跟随当前主题语义色。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 04. LISTS & FORMS (4) ==================== -->
+      <section class="sec" id="s-lists">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">04 · 列表与表单容器（去卡片套娃核心）</h2>
+            <p class="sec-sub">所有列表与设置项采用平铺 <code>0.5px hairline</code> 轻分隔；互斥单选彻底告别大卡片堆叠。</p>
+          </div>
+          <span class="spec-tag">LD-ROW · SETTING · RADIO-GROUP · FEEDBACK</span>
+        </div>
+
+        <div class="grid-2">
+          <!-- LD-ROW & LD-SETTING -->
+          <div class="stage">
+            <div class="stage-bar"><span>LD-ROW &amp; LD-SETTING · 平铺交互行 + 折叠设置行</span><span class="spec-tag">点击可展开</span></div>
+            <div class="stage-flush ld-list">
+              <button class="ld-row is-unread" type="button">
+                <span style="width:8px;height:8px;border-radius:999px;background:var(--accent);flex-shrink:0;"></span>
+                <div style="flex:1;min-width:0;">
+                  <div style="font-size:calc(14px * var(--scale));font-weight:500;">@lucas 回复了你的话题 · Lindo Brand v4</div>
+                  <div style="font-size:calc(12.5px * var(--scale));color:var(--ink-2);margin-top:2px;">未读底色自动由主题色派生，告别硬编码天青色</div>
+                </div>
+                <span style="font-size:12px;color:var(--ink-3);">2m</span>
+              </button>
+              <button class="ld-row is-selected" type="button">
+                <div style="flex:1;min-width:0;">
+                  <div style="font-size:calc(14px * var(--scale));font-weight:600;">选中态列表行（低对比底色 + 左侧 2.5px 细线）</div>
+                  <div style="font-size:calc(12.5px * var(--scale));color:var(--ink-2);margin-top:2px;">鼠标悬停全宽平直反馈，不再缩进浮起圆角卡片</div>
+                </div>
+                <span style="font-size:12px;color:var(--ink-3);">18m</span>
+              </button>
+
+              <!-- Collapsible Setting Row -->
+              <div style="border-bottom:0.5px solid var(--hairline);">
+                <button id="exp-setting-btn" class="ld-row" type="button" style="border-bottom:0;" onclick="toggleSetting()">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--ink-2)" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><path d="M2 12h20M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></svg>
+                  <span style="flex:1;font-size:calc(15px * var(--scale));font-weight:500;">网络路由与直连策略</span>
+                  <span id="exp-setting-val" style="font-size:calc(12.5px * var(--scale));color:var(--ink-2);">智能直连</span>
+                  <svg id="exp-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--ink-3)" stroke-width="2" style="transition:transform 160ms;"><path d="m6 9 6 6 6-6"/></svg>
+                </button>
+                <div id="exp-setting-panel" style="display:none;padding:0 18px 14px 46px;">
+                  <div class="ld-seg" role="tablist">
+                    <button class="ld-seg-item" role="tab" aria-selected="true" onclick="pickSeg(this);document.getElementById('exp-setting-val').textContent=this.textContent">智能直连</button>
+                    <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this);document.getElementById('exp-setting-val').textContent=this.textContent">系统代理</button>
+                    <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this);document.getElementById('exp-setting-val').textContent=this.textContent">仅直连</button>
+                  </div>
+                  <div style="font-size:12px;color:var(--ink-3);margin-top:8px;">展开内容严格对齐文字起始轴，不套二层边框卡片。</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- LD-RADIO-GROUP + LD-FEEDBACK -->
+          <div style="display:flex;flex-direction:column;gap:14px;">
+            <div class="stage">
+              <div class="stage-bar"><span>LD-RADIO-GROUP · 平铺单选组</span><span class="badge-ok">✅ 取代堆叠大卡片</span></div>
+              <div class="stage-flush ld-list" role="radiogroup" id="demo-radios">
+                <button class="ld-row is-selected" role="radio" aria-checked="true" onclick="pickRadio(this)">
+                  <span class="ld-radio-dot"></span>
+                  <div><div style="font-size:calc(14px * var(--scale));font-weight:600;">仅主帖 (#1)</div><div style="font-size:calc(12px * var(--scale));color:var(--ink-3);">适合归档长文教程或笔记</div></div>
+                </button>
+                <button class="ld-row" role="radio" aria-checked="false" onclick="pickRadio(this)">
+                  <span class="ld-radio-dot"></span>
+                  <div><div style="font-size:calc(14px * var(--scale));font-weight:500;">当前已加载的楼主楼层 (5 层)</div><div style="font-size:calc(12px * var(--scale));color:var(--ink-3);">仅包含当前页面已浏览的楼主发言</div></div>
+                </button>
+                <button class="ld-row" role="radio" aria-checked="false" onclick="pickRadio(this)">
+                  <span class="ld-radio-dot"></span>
+                  <div><div style="font-size:calc(14px * var(--scale));font-weight:500;">当前已加载的全部楼层 (19 层)</div><div style="font-size:calc(12px * var(--scale));color:var(--ink-3);">导出现有已浏览的全部讨论</div></div>
+                </button>
+              </div>
+            </div>
+
+            <div class="stage">
+              <div class="stage-bar"><span>LD-FEEDBACK · 站点验证（永不标红）vs 真实错误</span><span class="spec-tag">无迷你吉祥物</span></div>
+              <div class="stage-body" style="display:flex;flex-direction:column;gap:10px;">
+                <div class="ld-banner ld-banner-verify" role="status">
+                  <span style="display:inline-flex;align-items:center;gap:8px;">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><path d="M12 3 5 6v6c0 5 3.5 8.5 7 9 3.5-.5 7-4 7-9V6l-7-3Z"/></svg>
+                    <span>需要完成一次站点安全确认以刷新最新内容</span>
+                  </span>
+                  <button class="ld-btn ld-btn-tonal" style="min-height:28px;padding:0 10px;font-size:12px;">去确认</button>
+                </div>
+                <div class="ld-banner ld-banner-error" role="alert">
+                  <span>网络连接中断，未能拉取最新楼层</span>
+                  <button class="ld-btn ld-btn-danger-text" style="min-height:28px;padding:0 10px;font-size:12px;">重试</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 05. OVERLAYS (5) ==================== -->
+      <section class="sec" id="s-overlays">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">05 · 弹层与浮层原语（对比走查截图重构方案）</h2>
+            <p class="sec-sub">全端弹窗统一 <code>14px/dp</code> 单层外框 + 右置关闭 + 右对齐 <code>6px</code> 底栏操作；点击下方按钮可直接体验真实弹窗与 Toast。</p>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <button class="ld-btn ld-btn-primary" onclick="openModal('modal-export')">体验重构版「导出帖子」</button>
+            <button class="ld-btn ld-btn-tonal" onclick="openModal('modal-search')">体验重构版「全站搜索」</button>
+            <button class="ld-btn ld-btn-tonal" onclick="showToast('已复制到剪贴板 · 单行防折行')">触发 Toast</button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <!-- Export Modal Before vs After Summary -->
+          <div class="stage">
+            <div class="stage-bar"><span>LD-MODAL · 导出帖子重构对照（原位静态预览）</span><span class="badge-ok">✅ 去 4 层套娃</span></div>
+            <div class="stage-body" style="display:flex;flex-direction:column;gap:14px;">
+              <!-- Live inline miniature of canonical modal -->
+              <div class="ld-modal" style="width:100%;max-height:none;box-shadow:none;">
+                <div class="ld-modal-head">
+                  <div>
+                    <div class="ld-modal-title">导出帖子</div>
+                    <div style="font-size:12px;color:var(--ink-3);margin-top:1px;">【Lindo】Linux Do 鸿蒙Next客户端（直连无需梯子）…</div>
+                  </div>
+                  <button class="ld-icon-btn" aria-label="关闭" onclick="openModal('modal-export')">
+                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+                  </button>
+                </div>
+                <div class="ld-list" role="radiogroup">
+                  <button class="ld-row is-selected" role="radio" aria-checked="true" onclick="pickRadio(this)">
+                    <span class="ld-radio-dot"></span>
+                    <div><div style="font-size:calc(13.5px * var(--scale));font-weight:600;">仅主帖 (#1)</div><div style="font-size:12px;color:var(--ink-3);">归档长文教程或技术笔记</div></div>
+                  </button>
+                  <button class="ld-row" role="radio" aria-checked="false" onclick="pickRadio(this)">
+                    <span class="ld-radio-dot"></span>
+                    <div><div style="font-size:calc(13.5px * var(--scale));font-weight:500;">当前已加载的楼主楼层 (5 层)</div></div>
+                  </button>
+                  <button class="ld-row" role="radio" aria-checked="false" onclick="pickRadio(this)">
+                    <span class="ld-radio-dot"></span>
+                    <div><div style="font-size:calc(13.5px * var(--scale));font-weight:500;">当前已加载的全部楼层 (19 层)</div></div>
+                  </button>
+                </div>
+                <div style="padding:10px 16px;font-size:12px;color:var(--ink-2);border-top:0.5px solid var(--hairline);">
+                  将导出 <b>#1</b>（当前已加载 19 / 共 319 层，仅含已浏览内容）
+                </div>
+                <div class="ld-modal-foot">
+                  <button class="ld-btn ld-btn-ghost">取消</button>
+                  <button class="ld-btn ld-btn-tonal">打印 / PDF</button>
+                  <button class="ld-btn ld-btn-primary">导出 Markdown</button>
+                </div>
+              </div>
+
+              <div style="font-size:12px;color:var(--ink-2);line-height:1.6;">
+                <span class="badge-no">❌ 旧版问题</span> 3 张带框圆角单选卡 + 第 4 张边框提示卡 + 全宽刺眼亮黄按钮 + 未导出写「已导出楼层」+ 暴露「429 限流」且孤字折行。
+              </div>
+            </div>
+          </div>
+
+          <!-- Sheet + Popover -->
+          <div style="display:flex;flex-direction:column;gap:16px;">
+            <div class="stage">
+              <div class="stage-bar"><span>LD-SHEET · 底部抽屉（Android / iOS .sheet / 鸿蒙）</span><span class="spec-tag">14dp 顶圆角 · 自适应高</span></div>
+              <div class="stage-body" style="display:flex;justify-content:center;background:var(--feed);padding-bottom:0;">
+                <div class="ld-sheet-frame">
+                  <div class="ld-sheet-handle"></div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;padding:4px 16px 10px;border-bottom:0.5px solid var(--hairline);">
+                    <span style="font-size:14.5px;font-weight:600;">固定帖子（2）</span>
+                    <button class="ld-icon-btn" aria-label="关闭"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                  </div>
+                  <div class="ld-list">
+                    <div class="ld-row"><span style="flex:1;font-size:13.5px;">【Lindo】鸿蒙 Next 预览版进度帖</span><button class="ld-btn ld-btn-ghost" style="min-height:28px;padding:0 8px;font-size:12px;">取消固定</button></div>
+                    <div class="ld-row"><span style="flex:1;font-size:13.5px;">Lindo v1.1.75 更新日志与反馈</span><button class="ld-btn ld-btn-ghost" style="min-height:28px;padding:0 8px;font-size:12px;">取消固定</button></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="stage">
+              <div class="stage-bar"><span>LD-POPOVER · 轻量锚定菜单（替代全屏模态与无 shape 下拉）</span><span class="spec-tag">10px · Portal</span></div>
+              <div class="stage-body" style="display:flex;flex-wrap:wrap;gap:16px;align-items:flex-start;">
+                <div class="ld-popover">
+                  <button class="ld-pop-item" onclick="showToast('已复制 Markdown 原文')">复制楼层（Markdown）</button>
+                  <button class="ld-pop-item" onclick="showToast('已复制楼层链接')">复制楼层链接</button>
+                  <div style="height:0.5px;background:var(--hairline);margin:4px 6px;"></div>
+                  <button class="ld-pop-item danger" onclick="showToast('进入平铺单选举报弹窗')">举报此楼层</button>
+                </div>
+                <div style="flex:1;min-width:180px;font-size:12px;color:var(--ink-2);line-height:1.6;">
+                  • 2–5 项轻操作优先用 <code>LD-POPOVER</code>，不弹全屏黑幕<br/>
+                  • 全部 Portal 锚定，不写死 <code>top-[52px]</code><br/>
+                  • Compose 统一 <code>LinDoDropdownMenu</code>，自动带五档字号缩放
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== 06. READING & RANKING (4) ==================== -->
+      <section class="sec" id="s-reading" style="border-bottom:0;">
+        <div class="sec-head">
+          <div>
+            <h2 class="sec-title">06 · 榜单、正文内容块与自适应划词条</h2>
+            <p class="sec-sub">对照截图 2 重构「发现页热门话题榜」，并统一正文引用/代码块/特型卡与浅深自适应划词引用条。</p>
+          </div>
+          <span class="spec-tag">LD-RANK-LIST · CONTENT-BLOCK · SELECTION-BAR</span>
+        </div>
+
+        <div class="grid-2">
+          <!-- LD-RANK-LIST (Refactored Screenshot 2!) -->
+          <div class="stage">
+            <div class="stage-bar">
+              <span style="display:inline-flex;align-items:center;gap:8px;">
+                <span style="font-weight:600;color:var(--ink-1);">热门话题</span>
+                <span class="ld-seg" role="tablist">
+                  <button class="ld-seg-item" role="tab" aria-selected="true" style="min-height:22px;padding:0 8px;font-size:11.5px;" onclick="pickSeg(this)">今日</button>
+                  <button class="ld-seg-item" role="tab" aria-selected="false" style="min-height:22px;padding:0 8px;font-size:11.5px;" onclick="pickSeg(this)">本周</button>
+                </span>
+              </span>
+              <span class="badge-ok">✅ 去灰卡 · 限宽 · 有 Hover</span>
+            </div>
+            <div class="stage-flush ld-list">
+              <button class="ld-row" type="button">
+                <span style="width:18px;font-weight:700;color:var(--accent);font-variant-numeric:tabular-nums;">1</span>
+                <div style="flex:1;min-width:0;">
+                  <div style="font-size:calc(14.5px * var(--scale));font-weight:500;">（西红柿炒番茄）错选媳妇，损失七位数。</div>
+                  <div style="font-size:calc(12px * var(--scale));color:var(--ink-3);margin-top:2px;">搞七捻三 · 155 回复 · 6k 浏览</div>
+                </div>
+              </button>
+              <button class="ld-row" type="button">
+                <span style="width:18px;font-weight:600;color:var(--ink-2);font-variant-numeric:tabular-nums;">2</span>
+                <div style="flex:1;min-width:0;">
+                  <div style="font-size:calc(14.5px * var(--scale));font-weight:500;">【反重力公益】自己搭的反重力反代，完全免费</div>
+                  <div style="font-size:calc(12px * var(--scale));color:var(--ink-3);margin-top:2px;">开发调优 · 54 回复 · 2.6k 浏览</div>
+                </div>
+              </button>
+              <button class="ld-row" type="button">
+                <span style="width:18px;font-weight:600;color:var(--ink-3);font-variant-numeric:tabular-nums;">3</span>
+                <div style="flex:1;min-width:0;">
+                  <div style="font-size:calc(14.5px * var(--scale));font-weight:500;">如何免费申请到芬兰大学教育邮箱在读证明！</div>
+                  <div style="font-size:calc(12px * var(--scale));color:var(--ink-3);margin-top:2px;">羊毛福利 · 47 回复 · 2.9k 浏览</div>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- LD-CONTENT-BLOCK & LD-SELECTION-BAR -->
+          <div class="stage">
+            <div class="stage-bar"><span>正文内容块 + 深浅自适应划词条</span><span class="spec-tag">去渐变广告卡 · 去纯黑写死</span></div>
+            <div class="stage-body" style="display:flex;flex-direction:column;gap:12px;">
+              <div class="ld-quote">
+                <div style="font-size:12px;font-weight:600;color:var(--ink-1);margin-bottom:3px;">@jedilus · #12</div>
+                全站引用、父楼层预览与正文 Quote 收敛为同一套左竖线 + 轻底色，不再出现 3 套不同边框卡。
+              </div>
+              <div class="ld-code">python3 scripts/generate-brand-vectors.py  # 统一 10px / 轻量 0px</div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-top:4px;">
+                <span style="font-size:12px;color:var(--ink-3);">划词引用浮条（切浅色试试！）：</span>
+                <div style="display:inline-flex;align-items:center;gap:4px;padding:4px 6px;border-radius:var(--radius-sm);background:var(--elevated);border:0.5px solid var(--hairline);box-shadow:var(--shadow-pop);">
+                  <button class="ld-btn ld-btn-ghost" style="min-height:28px;padding:0 10px;font-size:12.5px;color:var(--accent);" onclick="showToast('已引用选中文本')">引用并回复</button>
+                  <button class="ld-btn ld-btn-ghost" style="min-height:28px;padding:0 8px;font-size:12.5px;" onclick="showToast('已复制选中文本')">复制</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ==================== LIVE INTERACTIVE MODAL 1: EXPORT ==================== -->
+  <div id="modal-export" class="ld-modal-scrim hidden" onmousedown="if(event.target===this)closeModals()">
+    <div class="ld-modal" role="dialog" aria-modal="true" aria-label="导出帖子">
+      <div class="ld-modal-head">
+        <div>
+          <h3 class="ld-modal-title">导出帖子</h3>
+          <div style="font-size:12px;color:var(--ink-3);margin-top:2px;">【Lindo】Linux Do 鸿蒙Next客户端（直连无需梯子）</div>
+        </div>
+        <button class="ld-icon-btn" aria-label="关闭导出弹窗" onclick="closeModals()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <div class="ld-modal-body">
+        <div class="ld-list" role="radiogroup">
+          <button class="ld-row is-selected" role="radio" aria-checked="true" onclick="pickRadio(this);updateExportNote('#1')">
+            <span class="ld-radio-dot"></span>
+            <div><div style="font-size:calc(14px * var(--scale));font-weight:600;">仅主帖 (#1)</div><div style="font-size:12px;color:var(--ink-3);">适合归档长文教程、技术笔记或分享主帖</div></div>
+          </button>
+          <button class="ld-row" role="radio" aria-checked="false" onclick="pickRadio(this);updateExportNote('楼主 5 层')">
+            <span class="ld-radio-dot"></span>
+            <div><div style="font-size:calc(14px * var(--scale));font-weight:500;">当前已加载的楼主楼层 (5 层)</div><div style="font-size:12px;color:var(--ink-3);">仅包含当前页面已浏览的楼主发言</div></div>
+          </button>
+          <button class="ld-row" role="radio" aria-checked="false" onclick="pickRadio(this);updateExportNote('#1–#19（19 层）')">
+            <span class="ld-radio-dot"></span>
+            <div><div style="font-size:calc(14px * var(--scale));font-weight:500;">当前已加载的全部楼层 (19 层)</div><div style="font-size:12px;color:var(--ink-3);">导出当前已浏览加载的全部楼层讨论</div></div>
+          </button>
+        </div>
+        <div id="export-note" style="padding:11px 18px;font-size:12px;color:var(--ink-2);border-top:0.5px solid var(--hairline);">
+          将导出 <b>#1</b>（当前已加载 19 / 共 319 层，仅含已浏览内容）
+        </div>
+      </div>
+      <div class="ld-modal-foot">
+        <button class="ld-btn ld-btn-ghost" onclick="closeModals()">取消</button>
+        <button class="ld-btn ld-btn-tonal" onclick="closeModals();showToast('已调起系统打印 / PDF')">打印 / PDF</button>
+        <button class="ld-btn ld-btn-primary" onclick="closeModals();showToast('已导出 Markdown (.md)')">导出 Markdown</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== LIVE INTERACTIVE MODAL 2: COMMAND SEARCH ==================== -->
+  <div id="modal-search" class="ld-modal-scrim hidden" onmousedown="if(event.target===this)closeModals()" style="align-items:flex-start;padding-top:56px;">
+    <div class="ld-modal" style="width:640px;" role="dialog" aria-modal="true" aria-label="全站搜索">
+      <div style="display:flex;align-items:center;gap:10px;padding:11px 14px;border-bottom:0.5px solid var(--hairline);">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--accent)" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="modal-search-in" type="text" placeholder="搜索话题、#标签、@用户 或粘贴帖子链接…" style="flex:1;border:0;background:transparent;outline:none;box-shadow:none;font-size:calc(14.5px * var(--scale));" />
+        <button class="ld-btn ld-btn-primary" style="min-height:28px;padding:0 11px;font-size:12.5px;" onclick="showToast('执行搜索')">搜索</button>
+        <button class="ld-icon-btn" style="width:28px;height:28px;" aria-label="关闭搜索" onclick="closeModals()">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+      <!-- Unified 6px Toolbar (no 4 competing pill languages!) -->
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;border-bottom:0.5px solid var(--hairline);">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+          <div class="ld-seg" role="tablist">
+            <button class="ld-seg-item" role="tab" aria-selected="true" onclick="pickSeg(this)">综合</button>
+            <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this)">用户</button>
+          </div>
+          <div class="ld-seg" role="tablist">
+            <button class="ld-seg-item" role="tab" aria-selected="true" onclick="pickSeg(this)">相关性</button>
+            <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this)">最新</button>
+            <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this)">获赞</button>
+            <button class="ld-seg-item" role="tab" aria-selected="false" onclick="pickSeg(this)">浏览</button>
+          </div>
+        </div>
+        <button class="ld-chip" onclick="showToast('展开紧凑高级筛选')">高级筛选 ⌄</button>
+      </div>
+      <!-- Elastic body: ZERO 350px dead void! -->
+      <div class="ld-modal-body" style="padding:14px 16px 16px;display:flex;flex-direction:column;gap:14px;">
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--ink-3);margin-bottom:8px;">
+            <span>最近搜索（默认折叠至 6 条）</span>
+            <button class="ld-btn ld-btn-ghost" style="min-height:24px;padding:0 6px;font-size:11.5px;" onclick="showToast('已清空搜索记录')">清空</button>
+          </div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button class="ld-chip" onclick="fillSearch('鸿蒙')">鸿蒙</button>
+            <button class="ld-chip" onclick="fillSearch('lindo')">lindo</button>
+            <button class="ld-chip" onclick="fillSearch('claude')">claude</button>
+            <button class="ld-chip" onclick="fillSearch('华为 in:personal')">华为 in:personal</button>
+            <button class="ld-chip" onclick="fillSearch('三级邀请')">三级邀请</button>
+            <button class="ld-chip" onclick="fillSearch('黑胶')">黑胶</button>
+          </div>
+        </div>
+        <div style="border-top:0.5px solid var(--hairline);padding-top:12px;">
+          <div style="font-size:12px;color:var(--ink-3);margin-bottom:8px;">热门搜索</div>
+          <div style="display:flex;flex-wrap:wrap;gap:6px;">
+            <button class="ld-chip" onclick="fillSearch('Claude')">Claude</button>
+            <button class="ld-chip" onclick="fillSearch('Cursor')">Cursor</button>
+            <button class="ld-chip" onclick="fillSearch('公益站')">公益站</button>
+            <button class="ld-chip" onclick="fillSearch('Linux')">Linux</button>
+            <button class="ld-chip" onclick="fillSearch('Docker')">Docker</button>
+            <button class="ld-chip" onclick="fillSearch('API')">API</button>
+          </div>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 14px;border-top:0.5px solid var(--hairline);background:var(--subtle);font-size:11.5px;color:var(--ink-3);">
+        <span>弹性高度 · 无底部死空白</span>
+        <span>Enter 搜索 · Esc 关闭</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Host -->
+  <div id="toast" class="ld-toast" role="status"></div>
+
+  <script>
+    const THEMES = [
+      { key: "WARM_ORANGE", label: "橙", swatch: "#F97316", lightA: "#9A3412", lightBg: "#FFEDD5", lightPub: "#9A3412", lightFg: "#FFFFFF", darkA: "#FDBA74", darkPub: "#FDBA74", darkFg: "#111827" },
+      { key: "OFFICIAL_GOLD", label: "金", swatch: "#F59E0B", lightA: "#B45309", lightBg: "#FEF3C7", lightPub: "#F59E0B", lightFg: "#111827", darkA: "#FCD34D", darkPub: "#FCD34D", darkFg: "#111827" },
+      { key: "GEEK_BLUE", label: "蓝", swatch: "#2563EB", lightA: "#1D4ED8", lightBg: "#EFF6FF", lightPub: "#1D4ED8", lightFg: "#FFFFFF", darkA: "#60A5FA", darkPub: "#60A5FA", darkFg: "#111827" },
+      { key: "BAMBOO_GREEN", label: "绿", swatch: "#059669", lightA: "#047857", lightBg: "#ECFDF5", lightPub: "#047857", lightFg: "#FFFFFF", darkA: "#34D399", darkPub: "#34D399", darkFg: "#111827" },
+      { key: "IDEAL_RED", label: "红", swatch: "#E03E3E", lightA: "#B91C1C", lightBg: "#FDF2F2", lightPub: "#B91C1C", lightFg: "#FFFFFF", darkA: "#F87171", darkPub: "#F87171", darkFg: "#111827" },
+      { key: "SOFT_PURPLE", label: "紫", swatch: "#8B5CF6", lightA: "#6D28D9", lightBg: "#F3E8FF", lightPub: "#6D28D9", lightFg: "#FFFFFF", darkA: "#C4B5FD", darkPub: "#C4B5FD", darkFg: "#111827" },
+      { key: "CLEAR_TEAL", label: "青", swatch: "#0891B2", lightA: "#0E7490", lightBg: "#CFFAFE", lightPub: "#0E7490", lightFg: "#FFFFFF", darkA: "#67E8F9", darkPub: "#67E8F9", darkFg: "#111827" },
+    ];
+
+    const SURFACES = {
+      standard: {
+        dark: {
+          lindo_default: { canvas:"#161A23", card:"#161A23", elevated:"#1B202B", feed:"#11141B", selected:"#1C212E", subtle:"#1B202B", nav:"#0C0E13", tonal:"#212735", onTonal:"#DADBDF", ink1:"#DADBDF", inkBody:"#C9CBCF", ink2:"#9297A3", ink3:"#6F7582", hairline:"rgba(255,255,255,0.068)", hover:"rgba(218,219,223,0.05)" },
+          linuxdo_web:   { canvas:"#222222", card:"#2A2A2A", elevated:"#2F2F2F", feed:"#222222", selected:"#313131", subtle:"#1C1C1C", nav:"#1C1C1C", tonal:"#363636", onTonal:"#DDDDDD", ink1:"#DDDDDD", inkBody:"#D2D2D2", ink2:"#9A9A9A", ink3:"#7E7E7E", hairline:"#383838", hover:"rgba(255,255,255,0.05)" },
+          soft_charcoal: { canvas:"#1C2128", card:"#22272E", elevated:"#272D36", feed:"#1C2128", selected:"#292F38", subtle:"#272D36", nav:"#171B21", tonal:"#2D333B", onTonal:"#DCE3EA", ink1:"#DCE3EA", inkBody:"#CDD5DF", ink2:"#909DAB", ink3:"#768390", hairline:"#373E47", hover:"rgba(220,227,234,0.05)" },
+        },
+        light: {
+          lindo_default: { canvas:"#F4F6F8", card:"#F8F9FB", elevated:"#FFFFFF", feed:"#ECEEF2", selected:"#FAFBFD", subtle:"#E5E7EB", nav:"#E5E7EB", tonal:"#DFE1E5", onTonal:"#161A22", ink1:"#161A22", inkBody:"#242933", ink2:"#4F5665", ink3:"#5F6776", hairline:"rgba(15,23,42,0.088)", hover:"rgba(15,23,42,0.044)" },
+          linuxdo_web:   { canvas:"#FFFFFF", card:"#FFFFFF", elevated:"#FFFFFF", feed:"#F5F6F7", selected:"#F0F4F8", subtle:"#F5F6F7", nav:"#FFFFFF", tonal:"#EAECEF", onTonal:"#222222", ink1:"#222222", inkBody:"#222222", ink2:"#646464", ink3:"#7A7A7A", hairline:"#E5E7EB", hover:"rgba(15,23,42,0.04)" },
+          soft_charcoal: { canvas:"#F2F4F7", card:"#F7F8FA", elevated:"#FFFFFF", feed:"#EAECEF", selected:"#FFFFFF", subtle:"#E4E7EC", nav:"#E9ECF1", tonal:"#DCE0E6", onTonal:"#1D242E", ink1:"#1D242E", inkBody:"#2A323F", ink2:"#545E6D", ink3:"#6B7585", hairline:"#D5DAE2", hover:"rgba(15,23,42,0.04)" },
+        }
+      },
+      lightweight: {
+        dark:  { canvas:"#111214", card:"#111214", elevated:"#17191E", feed:"#141619", selected:"#1C1F24", subtle:"#1A1D22", nav:"#141619", tonal:"#22252C", onTonal:"#ECEEF2", ink1:"#ECEEF2", inkBody:"#D4D7DD", ink2:"#949BA8", ink3:"#7D8492", hairline:"#23262E", hover:"rgba(236,238,242,0.05)" },
+        light: { canvas:"#FFFFFF", card:"#FFFFFF", elevated:"#FFFFFF", feed:"#FAFAFB", selected:"#F2F4F7", subtle:"#F3F4F6", nav:"#F7F8FA", tonal:"#EEF0F4", onTonal:"#111827", ink1:"#111827", inkBody:"#1F2937", ink2:"#525866", ink3:"#687080", hairline:"#E9ECF0", hover:"rgba(17,24,39,0.04)" }
+      }
+    };
+
+    const st = { mode: "dark", preset: "lindo_default", style: "standard", platform: "desktop", scale: 1, theme: "WARM_ORANGE" };
+
+    // Brand v4 inline icon builder
+    const P_L = "M12.6 24 C12.6 22.9 13.5 22 14.6 22 H19.2 C20.3 22 21.2 22.9 21.2 24 V67.8 C21.2 69.0 22.2 70.0 23.4 70.0 H40.0 C41.1 70.0 42.0 70.9 42.0 72.0 V76.2 C42.0 77.3 41.1 78.2 40.0 78.2 H14.8 C13.6 78.2 12.6 77.2 12.6 76.0 Z";
+    const P_FN = "M52.8 46.2 C52.8 45.1 53.7 44.2 54.8 44.2 H59.6 C60.7 44.2 61.6 45.1 61.6 46.2 V49.6 C64.2 45.8 68.4 43.4 73.6 43.4 C81.6 43.4 87.2 49.0 87.2 57.8 V76.2 C87.2 77.3 86.3 78.2 85.2 78.2 H80.6 C79.5 78.2 78.6 77.3 78.6 76.2 V58.4 C78.6 53.6 75.8 50.8 71.6 50.8 C66.8 50.8 63.2 54.2 61.6 59.0 V76.2 C61.6 77.3 60.7 78.2 59.6 78.2 H54.8 C53.7 78.2 52.8 77.3 52.8 76.2 Z";
+    const P_BL = "M47.6 41.6 C47.6 40.4 48.5 39.5 49.7 39.5 H54.1 C55.15 39.5 56.0 40.35 56.0 41.4 V41.7 C56.0 42.14 55.64 42.5 55.2 42.5 H53.0 C51.95 42.5 51.1 43.35 51.1 44.4 V77.1 C51.1 77.7 50.6 78.2 50.0 78.2 H48.7 C48.1 78.2 47.6 77.7 47.6 77.1 Z";
+    const P_BA = "M58.40 41.72 L60.15 40.26 L62.08 39.07 L64.15 38.20 L66.33 37.67 L68.58 37.49 L70.85 37.63 L73.11 38.07 L75.31 38.80 L77.41 39.81 L79.37 41.08 L81.15 42.60 L82.72 44.36 L83.40 45.32 L81.32 43.80 L79.05 42.60 L76.66 41.80 L74.20 41.46 L71.75 41.60 L69.37 42.19 L67.12 43.18 L65.06 44.52 L63.24 46.16 L61.71 48.03 L58.40 41.72 Z";
+    const P_IS = "M34.3 42.2 C36.564 42.2 38.4 44.036 38.4 46.3 V60.9 C38.4 63.164 36.564 65.0 34.3 65.0 C32.036 65.0 30.2 63.164 30.2 60.9 V46.3 C30.2 44.036 32.036 42.2 34.3 42.2 Z";
+    const P_ID = "M34.3 21.9 A6.1 6.1 0 1 0 34.3 34.1 A6.1 6.1 0 1 0 34.3 21.9 Z";
+
+    const BRAND_ICONS = [
+      { id: "amber", name: "朝阳琥珀", role: "深色默认", bg: ["#1A1E28","#090A0E"], tx: "#FFFFFF", g1: "#FFE07D", g2: "#FFB340", g3: "#F58220", light: false },
+      { id: "ceramic", name: "曦白琉璃", role: "浅色默认", bg: ["#FFFFFF","#EEF1F6"], tx: "#111318", g1: "#FFD85C", g2: "#FF9F2A", g3: "#EB7618", light: true },
+      { id: "sunset", name: "霞光暮金", role: "新增置顶", bg: ["#1D172B","#0A0A12"], tx: "#FFFFFF", g1: "#FFD166", g2: "#FF8C5A", g3: "#E65A75", light: false },
+      { id: "champagne", name: "清朗香槟", role: "新增置顶", bg: ["#191B21","#08090C"], tx: "#FFFFFF", g1: "#FFF0B8", g2: "#F7CF66", g3: "#E5A935", light: false },
+    ];
+
+    let bSeq = 0;
+    function brandSVG(b) {
+      const u = `bi_${b.id}_${++bSeq}`;
+      return `<svg viewBox="0 0 100 100" style="width:100%;height:100%;display:block;" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <linearGradient id="${u}_b" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="${b.bg[0]}"/><stop offset="100%" stop-color="${b.bg[1]}"/></linearGradient>
+          <linearGradient id="${u}_g" x1="34" y1="22" x2="34" y2="66" gradientUnits="userSpaceOnUse"><stop offset="0%" stop-color="${b.g1}"/><stop offset="55%" stop-color="${b.g2}"/><stop offset="100%" stop-color="${b.g3}"/></linearGradient>
+          <radialGradient id="${u}_bl" cx="38%" cy="30%" r="54%"><stop offset="0%" stop-color="${b.g1}" stop-opacity="${b.light?0.30:0.44}"/><stop offset="45%" stop-color="${b.g2}" stop-opacity="${b.light?0.08:0.16}"/><stop offset="100%" stop-color="${b.g3}" stop-opacity="0"/></radialGradient>
+          <clipPath id="${u}_c"><rect width="100" height="100" rx="22.5"/></clipPath>
+        </defs>
+        <g clip-path="url(#${u}_c)">
+          <rect width="100" height="100" fill="url(#${u}_b)"/>
+          <rect width="100" height="100" fill="url(#${u}_bl)"/>
+          <g transform="translate(50 50) scale(0.86) translate(-50 -50)">
+            <path d="${P_L}" fill="${b.tx}"/><path d="${P_BL}" fill="url(#${u}_g)"/><path d="${P_BA}" fill="url(#${u}_g)"/><path d="${P_FN}" fill="${b.tx}"/><path d="${P_IS}" fill="url(#${u}_g)"/><path d="${P_ID}" fill="url(#${u}_g)"/>
+          </g>
+          <rect x="0.6" y="0.6" width="98.8" height="98.8" rx="21.9" fill="none" stroke="${b.light?"rgba(17,19,24,0.09)":"rgba(255,255,255,0.10)"}" stroke-width="1"/>
+        </g>
+      </svg>`;
+    }
+
+    function applyTheme() {
+      const root = document.documentElement;
+      const isDark = st.mode === "dark";
+      const isLite = st.style === "lightweight";
+      root.classList.toggle("dark", isDark);
+      root.classList.toggle("is-lightweight", isLite);
+      root.classList.toggle("is-mobile", st.platform === "mobile");
+
+      const s = isLite ? SURFACES.lightweight[st.mode] : SURFACES.standard[st.mode][st.preset];
+      const t = THEMES.find(x => x.key === st.theme) || THEMES[0];
+      const accent = isDark ? t.darkA : t.lightA;
+      const accentBg = isDark ? `color-mix(in srgb, ${accent} 13%, ${s.canvas})` : (isLite ? `color-mix(in srgb, ${accent} 8%, #FFFFFF)` : t.lightBg);
+
+      const vars = {
+        "--scale": st.scale,
+        "--canvas": s.canvas, "--card": s.card, "--elevated": s.elevated, "--feed": s.feed,
+        "--selected": s.selected, "--subtle": s.subtle, "--nav": s.nav, "--tonal": s.tonal, "--on-tonal": s.onTonal,
+        "--ink-1": s.ink1, "--ink-body": s.inkBody, "--ink-2": s.ink2, "--ink-3": s.ink3,
+        "--hairline": s.hairline, "--hover": s.hover,
+        "--accent": accent, "--accent-bg": accentBg,
+        "--publish-bg": isLite ? accent : (isDark ? t.darkPub : t.lightPub),
+        "--publish-fg": isLite ? (isDark ? "#111214" : "#FFFFFF") : (isDark ? t.darkFg : t.lightFg),
+        "--danger": isDark ? "#F87171" : "#DC2626",
+        "--danger-bg": isDark ? "rgba(248,113,113,0.11)" : "rgba(220,38,38,0.09)",
+        "--danger-border": isDark ? "rgba(248,113,113,0.42)" : "rgba(220,38,38,0.36)",
+        "--warning": isDark ? "#FBBF24" : "#B45309",
+        "--warning-bg": isDark ? "rgba(251,191,36,0.11)" : "rgba(217,119,6,0.09)",
+        "--success": isDark ? "#34D399" : "#059669",
+        "--success-bg": isDark ? "rgba(52,211,153,0.13)" : "rgba(5,150,105,0.10)",
+        "--like": isDark ? "#FB7185" : "#E11D48",
+        "--unread-row": `color-mix(in srgb, ${accent} ${isDark ? 8 : 6}%, ${s.feed})`,
+        "--unread-badge-bg": accent,
+        "--unread-badge-fg": isDark ? "#111827" : "#FFFFFF",
+        "--scrim": isDark ? "rgba(0,0,0,0.56)" : "rgba(15,23,42,0.42)",
+        "--shadow-pop": isLite ? "none" : (isDark ? "0 10px 28px rgba(0,0,0,0.36)" : "0 8px 24px rgba(15,23,42,0.12)"),
+        "--shadow-modal": isLite ? "0 8px 24px rgba(0,0,0,0.22)" : (isDark ? "0 24px 56px rgba(0,0,0,0.52)" : "0 20px 48px rgba(15,23,42,0.18)"),
+      };
+      for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+
+      // Update top brand icon automatically (dark -> lin-amber, light -> lin-ceramic)
+      document.getElementById("top-logo").innerHTML = brandSVG(isDark ? BRAND_ICONS[0] : BRAND_ICONS[1]);
+
+      // Render live token swatches
+      const swatches = [
+        ["canvas", s.canvas], ["elevated", s.elevated], ["subtle", s.subtle], ["selected", s.selected],
+        ["ink-primary", s.ink1], ["ink-secondary", s.ink2], ["accent", accent],
+        ["danger", vars["--danger"]], ["warning", vars["--warning"]], ["success", vars["--success"]],
+        ["like", vars["--like"]], ["unread-row", vars["--unread-row"]],
+      ];
+      document.getElementById("token-swatches").innerHTML = swatches.map(([n, c]) =>
+        `<div class="tok-item"><div class="tok-swatch" style="background:${c}"></div><div class="tok-meta"><div class="tok-name">${n}</div><div class="tok-val">${c.startsWith("color-mix") ? "mix(accent)" : c}</div></div></div>`
+      ).join("");
+    }
+
+    // Build Swatch Bar & Brand Four
+    document.getElementById("swatch-bar").innerHTML = THEMES.map(t =>
+      `<button type="button" class="swatch ${t.key === st.theme ? "active" : ""}" data-theme="${t.key}" title="${t.label}" style="background:${t.swatch};--swatch-c:${t.swatch};"></button>`
+    ).join("");
+
+    document.getElementById("brand-four").innerHTML = BRAND_ICONS.map(b =>
+      `<div style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+        <div style="width:62px;height:62px;filter:drop-shadow(0 8px 18px rgba(0,0,0,0.28));">${brandSVG(b)}</div>
+        <div style="font-size:12px;font-weight:600;">${b.name}</div>
+        <div style="font-size:10.5px;color:var(--ink-3);">${b.role}</div>
+      </div>`
+    ).join("");
+
+    // Calendar Days (Dec 2026)
+    const calEl = document.getElementById("cal-days");
+    let calHtml = `<span class="cal-day muted">29</span><span class="cal-day muted">30</span>`;
+    for (let d = 1; d <= 31; d++) {
+      const dd = String(d).padStart(2, "0");
+      calHtml += `<button type="button" class="cal-day ${d === 22 ? "sel" : ""}" onclick="setDateVal('2026-12-${dd}', this)">${d}</button>`;
+    }
+    calEl.innerHTML = calHtml;
+
+    document.getElementById("btn-date-trigger").addEventListener("click", () => {
+      const p = document.getElementById("date-popover");
+      p.style.display = p.style.display === "none" ? "block" : "none";
+    });
+    function setDateVal(v, btn) {
+      document.getElementById("date-val").textContent = v;
+      if (btn) {
+        document.querySelectorAll("#cal-days .cal-day").forEach(x => x.classList.remove("sel"));
+        btn.classList.add("sel");
+      }
+      document.getElementById("date-popover").style.display = "none";
+      showToast("已选日期：" + v);
+    }
+
+    // Bind Topbar Controls
+    function bindGroup(attr, key, transform = v => v) {
+      document.querySelectorAll(`[data-${attr}]`).forEach(b => {
+        b.addEventListener("click", () => {
+          document.querySelectorAll(`[data-${attr}]`).forEach(x => x.classList.remove("active"));
+          b.classList.add("active");
+          st[key] = transform(b.dataset[attr]);
+          applyTheme();
+        });
+      });
+    }
+    bindGroup("mode", "mode");
+    bindGroup("preset", "preset");
+    bindGroup("style", "style");
+    bindGroup("platform", "platform");
+    bindGroup("scale", "scale", Number);
+    bindGroup("theme", "theme");
+
+    // Interactive Component Helpers
+    function toggleChecked(el) {
+      el.setAttribute("aria-checked", el.getAttribute("aria-checked") === "true" ? "false" : "true");
+    }
+    function pickSeg(el) {
+      el.parentElement.querySelectorAll("[role='tab']").forEach(x => x.setAttribute("aria-selected", "false"));
+      el.setAttribute("aria-selected", "true");
+    }
+    function pickRadio(el) {
+      el.parentElement.querySelectorAll("[role='radio']").forEach(x => {
+        x.setAttribute("aria-checked", "false");
+        x.classList.remove("is-selected");
+      });
+      el.setAttribute("aria-checked", "true");
+      el.classList.add("is-selected");
+    }
+    function toggleSetting() {
+      const p = document.getElementById("exp-setting-panel");
+      const ch = document.getElementById("exp-chevron");
+      const open = p.style.display === "none";
+      p.style.display = open ? "block" : "none";
+      ch.style.transform = open ? "rotate(180deg)" : "rotate(0deg)";
+    }
+    function openModal(id) {
+      closeModals();
+      document.getElementById(id).classList.remove("hidden");
+      if (id === "modal-search") setTimeout(() => document.getElementById("modal-search-in")?.focus(), 40);
+    }
+    function closeModals() {
+      document.querySelectorAll(".ld-modal-scrim").forEach(m => m.classList.add("hidden"));
+    }
+    function fillSearch(term) {
+      document.getElementById("modal-search-in").value = term;
+      showToast("已填入关键词：" + term);
+    }
+    function updateExportNote(range) {
+      document.getElementById("export-note").innerHTML = `将导出 <b>${range}</b>（当前已加载 19 / 共 319 层，仅含已浏览内容）`;
+    }
+    let toastTimer = 0;
+    function showToast(msg) {
+      const el = document.getElementById("toast");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+    }
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeModals(); });
+
+    applyTheme();
+  </script>
+</body>
+</html>

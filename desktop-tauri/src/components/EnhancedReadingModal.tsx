@@ -1734,11 +1734,9 @@ export function EnhancedReadingModal({
           .catch((err) => {
             if (!aliveRef.current) return;
             const message = extractTauriErrorMessage(err, "请重试");
-            replaceReplyPlaceholder(
-              postNumber,
-              placeholder,
-              `[文件上传失败: ${message}]`
-            );
+            // Strip the temporary uploading placeholder cleanly (matching ComposerModal) so
+            // failed uploads never leave `[文件上传失败: ...]` junk text inside the user's draft.
+            replaceReplyPlaceholder(postNumber, placeholder, "");
             showToast(`文件上传失败：${message}`, "error");
           })
           .finally(() => {

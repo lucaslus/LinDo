@@ -400,6 +400,7 @@ __attribute__((visibility("default"))) void lindo_macos_set_webkit_proxy(uint16_
                     nw_proxy_config_add_match_domain(cfg, "ldstatic.com");
                     nw_proxy_config_add_match_domain(cfg, "idcflare.com");
                     nw_proxy_config_add_match_domain(cfg, "challenges.cloudflare.com");
+                    nw_proxy_config_add_match_domain(cfg, "cloudflareinsights.com");
                     nw_proxy_config_add_excluded_domain(cfg, "localhost");
                     store.proxyConfigurations = @[];
                     store.proxyConfigurations = @[cfg];

@@ -156,6 +156,10 @@ internal class AndroidLindoWebViewHost(
         private set
     var bridgeRescueVisible by mutableStateOf(false)
         private set
+    var bridgeRescueTargetMode by mutableStateOf("ech_force_direct")
+        private set
+    var bridgeRescueLabel by mutableStateOf("切换内置直连")
+        private set
     var bridgeLoading by mutableStateOf(false)
         private set
     var bridgeCurrentUrl by mutableStateOf("")
@@ -171,14 +175,35 @@ internal class AndroidLindoWebViewHost(
      * atomic debounce lock so double-taps cannot race.
      */
     fun switchToForceDirect(onReloadWebView: () -> Unit) {
+        switchNetworkMode("ech_force_direct", onReloadWebView)
+    }
+
+    /**
+     * Switches ECH routing bidirectionally (`ech_force_direct`, `smart_auto`, `system_default`)
+     * on the host lifecycle coroutine scope with an atomic debounce lock so double-taps cannot race.
+     */
+    fun switchNetworkMode(targetModeRaw: String, onReloadWebView: () -> Unit) {
         if (!switchingDirectActive.compareAndSet(false, true)) return
+        val normalized = when (targetModeRaw.trim().lowercase()) {
+            "smart_auto" -> "smart_auto"
+            "system_default" -> "system_default"
+            else -> "ech_force_direct"
+        }
+        val kotlinMode = when (normalized) {
+            "smart_auto" -> EchRoutingMode.SMART_AUTO
+            "system_default" -> EchRoutingMode.SYSTEM_DEFAULT
+            else -> EchRoutingMode.FORCE_DIRECT
+        }
         runUiSafeStateWrite { bridgeSwitchingDirect = true }
         scope.launch {
             try {
-                EchRoutingPolicy.selectMode(EchRoutingMode.FORCE_DIRECT)
+                EchRoutingPolicy.selectMode(kotlinMode)
                 EchGatewayManager.awaitReconcileAndProxyReady(timeoutMs = 2_500L)
                 if (NativeLindoCoreBridge.isAsyncCoreStarted()) {
-                    NativeLindoCoreBridge.invokeAsync("switch_site_window_to_force_direct")
+                    NativeLindoCoreBridge.invokeAsync(
+                        "switch_site_window_network_mode",
+                        buildJsonObject { put("targetMode", normalized) }
+                    )
                 } else {
                     withContext(Dispatchers.Main) { onReloadWebView() }
                 }
@@ -391,9 +416,20 @@ internal class AndroidLindoWebViewHost(
             "lindo://site-window-rescue" -> {
                 val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
                 val visible = obj?.get("visible")?.jsonPrimitive?.booleanOrNull == true
+                val recMode = obj?.get("recommendedMode")?.jsonPrimitive?.contentOrNull?.trim()
+                    .orEmpty().ifBlank { "ech_force_direct" }
+                val recLabel = when (recMode) {
+                    "smart_auto" -> "切换代理优先"
+                    "system_default" -> "跟随系统网络"
+                    else -> "切换内置直连"
+                }
                 rescueBtnVisible = visible
                 runUiSafeStateWrite {
                     bridgeRescueVisible = visible
+                    if (visible) {
+                        bridgeRescueTargetMode = recMode
+                        bridgeRescueLabel = recLabel
+                    }
                 }
             }
             "lindo://verified" -> {
@@ -1023,9 +1059,23 @@ $script
                     }
                     "setRescueButton" -> {
                         val vis = params["visible"]?.jsonPrimitive?.booleanOrNull == true
+                        val targetMode = params["targetMode"]?.jsonPrimitive?.contentOrNull?.trim()
+                            .orEmpty().ifBlank { "ech_force_direct" }
+                        val customLabel = params["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val resolvedLabel = customLabel.ifBlank {
+                            when (targetMode) {
+                                "smart_auto" -> "切换代理优先"
+                                "system_default" -> "跟随系统网络"
+                                else -> "切换内置直连"
+                            }
+                        }
                         rescueBtnVisible = vis
                         withContext(Dispatchers.Main) {
                             bridgeRescueVisible = vis
+                            if (vis) {
+                                bridgeRescueTargetMode = targetMode
+                                bridgeRescueLabel = resolvedLabel
+                            }
                         }
                         NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")
                     }

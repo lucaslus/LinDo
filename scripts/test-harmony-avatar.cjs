@@ -4,7 +4,7 @@
 const assert = require('node:assert/strict')
 const path = require('node:path')
 const fs = require('fs'), crypto = require('crypto')
-const { loadArkTsModule } = require('./harmony-ets-loader.cjs')
+const { loadArkTsModule, loadFreshHostLindoCoreAddon } = require('./harmony-ets-loader.cjs')
 const root = path.resolve(process.argv[2] || path.join(__dirname,'../harmony-app/entry/src/main/ets')) + '/'
 const legacy = !fs.existsSync(root+'core/network/ImageDownloadQueue.ets')
 const noop = () => {}
@@ -35,7 +35,7 @@ function load(name) {
 }
 let liveRustSyncCalls = 0
 if (!legacy && fs.existsSync(root + 'core/network/LindoCoreSyncDispatcher.ets')) {
-  const hostLindoCoreAddon = require('../crates/lindo-core/target/host-napi/lindo_core_host.node')
+  const hostLindoCoreAddon = loadFreshHostLindoCoreAddon()
   const { LindoCoreSyncDispatcher: HostCoreSync } = load('core/network/LindoCoreSyncDispatcher')
   HostCoreSync.registerInvoker((cmd, argsJson) => {
     liveRustSyncCalls += 1

@@ -385,10 +385,19 @@ impl BridgeEngine {
         &self,
         app: &CoreHostHandle,
     ) -> crate::ech_desktop::EchDesktopSnapshot {
+        self.switch_site_window_network_mode(app, "ech_force_direct").await
+    }
+
+    pub async fn switch_site_window_network_mode(
+        &self,
+        app: &CoreHostHandle,
+        target_mode_raw: &str,
+    ) -> crate::ech_desktop::EchDesktopSnapshot {
+        let target_mode = crate::net::ech_routing::parse_ech_routing_mode(target_mode_raw);
         {
             let mut st = self.state.lock().unwrap();
-            if st.preferences.ech_routing_mode != "ech_force_direct" {
-                st.preferences.ech_routing_mode = "ech_force_direct".to_string();
+            if st.preferences.ech_routing_mode != target_mode {
+                st.preferences.ech_routing_mode = target_mode.to_string();
                 save_state(&st);
             }
         }
@@ -396,7 +405,7 @@ impl BridgeEngine {
         self.site_window_force_direct_reload.fetch_add(1, Ordering::AcqRel);
         self.verify_event_notify.notify_one();
         let snap = crate::ech_desktop::current_snapshot();
-        if snap.vpn_yielded {
+        if target_mode == "ech_force_direct" && snap.vpn_yielded {
             let _ = app.emit(
                 "lindo://auth-notice",
                 "当前全局 TUN 拦截了物理直连，请将代理临时切为全局模式（Global）后重试。",
@@ -1365,8 +1374,8 @@ impl BridgeEngine {
         };
         let initial_route = AtomicU64::new(self.bootstrap_route_generation.load(Ordering::Acquire));
         let mut last_observation = None;
-        let mut challenge_stall_start: Option<Instant> = None;
-        let mut warned = false;
+        let challenge_stall_start_ms = AtomicU64::new(0);
+        let stall_warned = std::sync::atomic::AtomicBool::new(false);
         #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
         let mut process_terminated_recoveries: u8 = 0;
         #[cfg(any(target_os = "windows", all(target_os = "linux", not(target_env = "ohos"))))]
@@ -1381,15 +1390,23 @@ impl BridgeEngine {
                 status["subframeBlocked"].as_u64().unwrap_or(0) > 0,
                 status["subframeAllowed"].as_u64().unwrap_or(0) > 0);
             let in_challenge_stall = matches!(reason, "interstitial" | "widget" | "login_challenge" | "main_frame_blocked");
+            let now_ms = started.elapsed().as_millis().max(1) as u64;
             if in_challenge_stall {
-                challenge_stall_start.get_or_insert_with(Instant::now);
+                let _ = challenge_stall_start_ms.compare_exchange(
+                    0,
+                    now_ms,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
             } else if matches!(reason, "forum" | "ready" | "login" | "forum_with_idle_widget") {
-                challenge_stall_start = None;
+                challenge_stall_start_ms.store(0, Ordering::Release);
             }
             let changed_route = route != initial_route.load(Ordering::Acquire);
-            let stalled = !warned && status["cancelled"] != true
+            let stall_anchor = challenge_stall_start_ms.load(Ordering::Acquire);
+            let stalled = !stall_warned.load(Ordering::Acquire) && status["cancelled"] != true
                 && in_challenge_stall
-                && challenge_stall_start.is_some_and(|t| t.elapsed() >= Duration::from_secs(18));
+                && stall_anchor > 0
+                && now_ms.saturating_sub(stall_anchor) >= 18_000;
             if last_observation != Some(observation) || stalled {
                 last_observation = Some(observation);
                 let challenge_stage = tunnel.map(|(_, stage)| stage);
@@ -1407,7 +1424,7 @@ impl BridgeEngine {
                 evidence["tun"] = json!(ech_snap.tun_active);
                 evidence["proxyOrVpn"] = json!(ech_snap.proxy_or_vpn_active);
                 if stalled {
-                    warned = true;
+                    stall_warned.store(true, Ordering::Release);
                 }
                 emit_diag(app, if stalled { "WARN" } else { "INFO" }, "AUTH", "SiteWindow",
                     if stalled { "站点确认停留超过 18 秒" } else { "安全确认窗口页面状态" },
@@ -1427,6 +1444,8 @@ impl BridgeEngine {
                 seen_reload_seq = cur_reload_seq;
                 initial_route.store(self.bootstrap_route_generation.load(Ordering::Acquire), Ordering::Release);
                 opened_offset_ms.store(started.elapsed().as_millis() as u64, Ordering::Release);
+                challenge_stall_start_ms.store(0, Ordering::Release);
+                stall_warned.store(false, Ordering::Release);
                 transport = VerificationTransport::default();
                 rescue_emitted = false;
                 widget_blocked_handled = false;
@@ -1443,13 +1462,14 @@ impl BridgeEngine {
                 leaving = self.next_nav_nonce();
                 self.stamp_leaving_nonce(&leaving).await;
                 check = make_login_check(&leaving);
+                let active_mode = crate::ech_desktop::current_snapshot().mode;
                 emit_diag(
                     app,
                     "INFO",
                     "AUTH",
                     "SiteWindow",
-                    "已切换至强制内置直连并原地重载站点页面",
-                    Some(&format!("mode={kind}")),
+                    "已切换网络模式并原地重载站点页面",
+                    Some(&format!("mode={kind} targetEchMode={active_mode}")),
                 );
                 native_call("navigate", json!({ "url": target }), 10).await?;
                 next_poll_delay = Self::verify_poll_interval(true, false, needs_user);
@@ -1671,33 +1691,47 @@ impl BridgeEngine {
             let opened_at = opened_instant();
             let cur_tunnel = lindo_ech::proxy::challenge_tunnel_since(opened_at);
             let route_stable = initial_route.load(Ordering::Acquire) == self.bootstrap_route_generation.load(Ordering::Acquire);
-            if !closed
+            let rescue_trigger = if !closed
                 && !rescue_emitted
                 && !widget_blocked_handled
                 && route_stable
                 && transport.broken_tunnel_fast(&status, cur_tunnel, opened_at.elapsed(), verify_sm.saw_challenge)
             {
+                Some(crate::domains::verify_routing::RescueReason::WidgetBlocked)
+            } else if !closed
+                && !rescue_emitted
+                && !loop_rescue_emitted
+                && route_stable
+                && transport.challenge_looping(&status, opened_at.elapsed())
+            {
+                Some(crate::domains::verify_routing::RescueReason::ChallengeLoop)
+            } else {
+                None
+            };
+            if let Some(reason_enum) = rescue_trigger {
                 let ech_snap = crate::ech_desktop::current_snapshot();
-                match crate::domains::verify_routing::decide_rescue_banner(
-                    crate::domains::verify_routing::RescueReason::WidgetBlocked,
+                let reason_str = match reason_enum {
+                    crate::domains::verify_routing::RescueReason::WidgetBlocked => "widget_blocked",
+                    crate::domains::verify_routing::RescueReason::ChallengeLoop => "challenge_loop",
+                };
+                match crate::domains::verify_routing::decide_rescue_banner_with_proxy(
+                    reason_enum,
                     ech_snap.supported,
                     ech_snap.active,
                     &ech_snap.mode,
                     ech_snap.vpn_yielded,
+                    ech_snap.proxy_or_vpn_active,
                 ) {
                     crate::domains::verify_routing::RescueBannerDecision::SuppressEmptyBanner => {
-                        // Already in direct / ech_force_direct mode without VPN lockdown yield:
-                        // suppress empty "验证码加载受阻" pill while preserving diagnostic telemetry
-                        // and keeping `rescue_emitted = false` so `challenge_loop` rescue can still trigger.
                         widget_blocked_handled = true;
                         emit_diag(
                             app,
                             "WARN",
                             "AUTH",
                             "SiteWindow",
-                            "直连模式下检测到验证码组件连接受阻（已抑制空救援横幅）",
+                            "检测到验证码受阻（无可切换通道，已记录诊断）",
                             Some(&format!(
-                                "mode={kind} echMode={} echActive={} stage={:?}",
+                                "mode={kind} reason={reason_str} echMode={} echActive={} stage={:?}",
                                 ech_snap.mode,
                                 ech_snap.active,
                                 cur_tunnel.map(|(_, s)| s)
@@ -1706,6 +1740,7 @@ impl BridgeEngine {
                     }
                     crate::domains::verify_routing::RescueBannerDecision::Emit {
                         can_force_direct,
+                        recommended_mode,
                         show_native_button,
                         ..
                     } => {
@@ -1713,14 +1748,25 @@ impl BridgeEngine {
                             show().await?;
                             shown = true;
                         }
-                        rescue_emitted = true;
+                        if reason_enum == crate::domains::verify_routing::RescueReason::WidgetBlocked {
+                            rescue_emitted = true;
+                        } else {
+                            loop_rescue_emitted = true;
+                        }
+                        let action_label = match recommended_mode {
+                            Some("ech_force_direct") => "切换内置直连重试",
+                            Some("smart_auto") => "切换代理优先重试",
+                            Some("system_default") => "跟随系统网络重试",
+                            _ => "",
+                        };
                         let _ = app.emit(
                             "lindo://site-window-rescue",
                             json!({
                                 "visible": true,
                                 "mode": kind,
-                                "reason": "widget_blocked",
+                                "reason": reason_str,
                                 "canForceDirect": can_force_direct,
+                                "recommendedMode": recommended_mode,
                                 "vpnYielded": ech_snap.vpn_yielded,
                                 "proxyOrVpnActive": ech_snap.proxy_or_vpn_active,
                                 "tunActive": ech_snap.tun_active,
@@ -1728,68 +1774,52 @@ impl BridgeEngine {
                         );
                         let _ = native_call(
                             "setRescueButton",
-                            json!({ "visible": show_native_button, "login": needs_user }),
+                            json!({
+                                "visible": show_native_button,
+                                "login": needs_user,
+                                "targetMode": recommended_mode,
+                                "label": action_label,
+                            }),
                             2,
                         )
                         .await;
+                        let summary = match (reason_enum, recommended_mode) {
+                            (crate::domains::verify_routing::RescueReason::WidgetBlocked, Some("ech_force_direct")) => {
+                                "检测到验证码组件连接被阻断，已展示一键切换内置直连救援"
+                            }
+                            (crate::domains::verify_routing::RescueReason::WidgetBlocked, Some("smart_auto")) => {
+                                "直连模式下验证码组件受阻，已展示一键切换代理优先救援"
+                            }
+                            (crate::domains::verify_routing::RescueReason::WidgetBlocked, Some("system_default")) => {
+                                "直连模式下验证码组件受阻，已展示一键切换跟随系统网络救援"
+                            }
+                            (crate::domains::verify_routing::RescueReason::ChallengeLoop, Some("ech_force_direct")) => {
+                                "检测到验证反复跳转循环，已提示切换内置直连重试"
+                            }
+                            (crate::domains::verify_routing::RescueReason::ChallengeLoop, Some("smart_auto")) => {
+                                "检测到验证反复跳转循环，已提示切换代理优先重试"
+                            }
+                            (crate::domains::verify_routing::RescueReason::ChallengeLoop, Some("system_default")) => {
+                                "检测到验证反复跳转循环，已提示切换跟随系统网络重试"
+                            }
+                            _ => "检测到验证受阻或反复跳转，已展示救援指引",
+                        };
                         emit_diag(
                             app,
                             "WARN",
                             "AUTH",
                             "SiteWindow",
-                            "检测到验证码组件连接被阻断，已展示一键切换直连救援",
+                            summary,
                             Some(&format!(
-                                "mode={kind} canForceDirect={can_force_direct} stage={:?}",
-                                cur_tunnel.map(|(_, s)| s)
+                                "mode={kind} reason={reason_str} echMode={} recommendedMode={:?} canForceDirect={can_force_direct} stage={:?} responses={}",
+                                ech_snap.mode,
+                                recommended_mode,
+                                cur_tunnel.map(|(_, s)| s),
+                                transport.challenge_responses
                             )),
                         );
                     }
                 }
-            } else if !closed
-                && !rescue_emitted
-                && !loop_rescue_emitted
-                && route_stable
-                && transport.challenge_looping(&status, opened_at.elapsed())
-            {
-                let ech_snap = crate::ech_desktop::current_snapshot();
-                let can_force_direct = ech_snap.supported
-                    && !ech_snap.active
-                    && !ech_snap.vpn_yielded
-                    && ech_snap.mode != "ech_force_direct";
-                if !shown {
-                    show().await?;
-                    shown = true;
-                }
-                loop_rescue_emitted = true;
-                let _ = app.emit(
-                    "lindo://site-window-rescue",
-                    json!({
-                        "visible": true,
-                        "mode": kind,
-                        "reason": "challenge_loop",
-                        "canForceDirect": can_force_direct,
-                        "vpnYielded": ech_snap.vpn_yielded,
-                        "proxyOrVpnActive": ech_snap.proxy_or_vpn_active,
-                        "tunActive": ech_snap.tun_active,
-                    }),
-                );
-                let _ = native_call(
-                    "setRescueButton",
-                    json!({ "visible": can_force_direct, "login": needs_user }),
-                    2,
-                )
-                .await;
-                emit_diag(
-                    app,
-                    "WARN",
-                    "AUTH",
-                    "SiteWindow",
-                    "检测到验证反复跳转循环，已提示切换内置直连",
-                    Some(&format!(
-                        "mode={kind} canForceDirect={can_force_direct} responses={}",
-                        transport.challenge_responses
-                    )),
-                );
             }
             if !needs_user && route_stable
                 && transport.stalled(&status, cur_tunnel, opened_at.elapsed())
@@ -2641,7 +2671,14 @@ impl BridgeEngine {
         let _ = app.emit("lindo://cf-attention-needed", false);
 
         // 4. Hide modal immediately while challengeOriginReached == YES keeps the 404 completely masked!
+        //    Clear `rt.verifying` right after hiding while `verify_lock` + `nav_lock` remain held so
+        //    foreground clicks during the subsequent reprobe/`/about` restore wait cleanly on `nav_lock`
+        //    instead of failing immediately with "请先完成已打开的站点验证".
         let _ = native_call("hide", json!({}), 5).await;
+        {
+            let mut rt = self.inner.lock().unwrap();
+            rt.verifying = false;
+        }
         emit_diag(
             app,
             "INFO",

@@ -393,12 +393,20 @@ let inflightCategoriesPromise: Promise<CategoryMeta[]> | null = null;
 const CATEGORIES_TTL_MS = 5 * 60 * 1000;
 
 export let categoriesOwner = "";
+export let categoriesTrustLevel: number | null = null;
 export let categoriesGeneration = 0;
 
 
-export async function fetchSiteCategories(force = false, owner = categoriesOwner): Promise<CategoryMeta[]> {
-  if (owner !== categoriesOwner) {
+export async function fetchSiteCategories(
+  force = false,
+  owner = categoriesOwner,
+  trustLevel: number | null | undefined = categoriesTrustLevel
+): Promise<CategoryMeta[]> {
+  const normalizedTrustLevel =
+    typeof trustLevel === "number" && Number.isFinite(trustLevel) ? Math.floor(trustLevel) : null;
+  if (owner !== categoriesOwner || normalizedTrustLevel !== categoriesTrustLevel) {
     categoriesOwner = owner;
+    categoriesTrustLevel = normalizedTrustLevel;
     categoriesGeneration++;
     categoryCatalog = [...CANONICAL_TOP_CATEGORIES, ...CANONICAL_DEFAULT_SUBS];
     siteCanCreateTag = false;

@@ -47,6 +47,8 @@ it("shows incoming direct chat on both entry points until the server confirms it
         return { rawRoot: { messages: [] } };
       }
       if (op === "fetch_chat_channels") {
+        // Regression guard for LD-213: must pass plain username ("reader"), never composite "42:reader"
+        expect(args?.params?.expectedSession?.username).toBe("reader");
         reads++;
         if (unavailable !== null) {
           return Promise.reject(JSON.stringify({

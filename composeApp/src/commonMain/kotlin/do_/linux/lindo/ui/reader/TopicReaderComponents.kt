@@ -2110,6 +2110,16 @@ internal fun CommunityTopicReaderPane(
                 val localChildCountByFloor = remember(repliesByParent) {
                     repliesByParent.mapNotNull { (k, v) -> k?.let { it to v.size } }.toMap()
                 }
+                // LD-215: Once a leaf reply floor is already rendered in the top-level stream,
+                // keep it pinned visible so async `inlineReplyCache` hydration on a parent floor
+                // never yanks the post the user is currently reading out of the LazyColumn.
+                val renderedTopLevelLeafIds = remember(
+                    summary.id,
+                    filterMode,
+                    CommunityCustomization.preferences.flatPostStreamLayout
+                ) {
+                    mutableStateMapOf<Int, Boolean>()
+                }
                 val hideAsInlinedChild = do_.linux.lindo.core.model.shouldHideInlinedChildFloor(
                     post = post,
                     flatPostStreamLayout = CommunityCustomization.preferences.flatPostStreamLayout,
@@ -2118,9 +2128,17 @@ internal fun CommunityTopicReaderPane(
                     parentPostByFloor = postsByNumber,
                     localChildCountByFloor = localChildCountByFloor,
                     renderedInlineReplyIdsByParent = renderedInlineIdsByParent,
-                    activeJumpFloors = activeJumpFloors
+                    activeJumpFloors = activeJumpFloors,
+                    pinnedVisibleLeafIds = renderedTopLevelLeafIds.keys
                 )
                 if (!hideAsInlinedChild) {
+                if ((post.replyToPostNumber ?: 0) > 1 && post.replyCount == 0 && !post.isSmallAction) {
+                    SideEffect {
+                        if (renderedTopLevelLeafIds[post.id] != true) {
+                            renderedTopLevelLeafIds[post.id] = true
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

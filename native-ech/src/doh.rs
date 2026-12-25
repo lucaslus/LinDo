@@ -46,6 +46,10 @@ const ECH_BACKGROUND_REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(15);
 /// Re-probing every 15 s fired six non-browser ClientHellos at the very endpoint the WebView's
 /// Turnstile was trying to reach; failed tunnels still rotate/evict via `rotate_host_cache_ip`.
 const UNVERIFIED_CF_HOST_CACHE_TTL: Duration = Duration::from_secs(5 * 60);
+/// Short negative-cache TTL for authoritative `NXDOMAIN` answers (e.g. Cloudflare transient
+/// challenge shards like `brunhild.challenges.cloudflare.com`) so repeated subresource attempts
+/// fail fast in <1ms instead of re-burning multi-second DoH timeouts.
+const NXDOMAIN_HOST_CACHE_TTL: Duration = Duration::from_secs(60);
 pub const CHALLENGE_DEGRADED_STICKY_IP_TTL: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Clone, Copy)]
@@ -90,6 +94,7 @@ const DOH_UPSTREAMS: &[DohUpstream] = &[
 
 #[derive(Debug, Clone, Default)]
 pub struct ParsedDnsResponse {
+    pub rcode: u8,
     pub ipv4: Vec<Ipv4Addr>,
     pub ech_configs: Vec<Vec<u8>>,
     pub ipv4_hints: Vec<Ipv4Addr>,
@@ -174,23 +179,28 @@ fn classify_ech_cache(cached: &EchBootstrap, cur_gen: u64) -> EchCacheUse {
     }
 }
 
+pub(crate) fn build_doh_tls_connector() -> Result<Arc<SslConnector>, String> {
+    let mut builder = SslConnector::builder(SslMethod::tls_client())
+        .map_err(|e| format!("doh ssl builder: {e}"))?;
+    builder.set_verify(SslVerifyMode::PEER);
+    let mut store = X509StoreBuilder::new().map_err(|e| format!("doh store: {e}"))?;
+    for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
+        if let Ok(cert) = X509::from_der(der) {
+            let _ = store.add_cert(cert);
+        }
+    }
+    builder
+        .set_verify_cert_store(store.build())
+        .map_err(|e| format!("doh set verify store: {e}"))?;
+    let _ = builder.set_alpn_protos(b"\x08http/1.1");
+    Ok(Arc::new(builder.build()))
+}
+
 impl DohResolver {
     pub fn new() -> Result<Arc<Self>, String> {
-        let mut builder = SslConnector::builder(SslMethod::tls_client())
-            .map_err(|e| format!("doh ssl builder: {e}"))?;
-        builder.set_verify(SslVerifyMode::PEER);
-        let mut store = X509StoreBuilder::new().map_err(|e| format!("doh store: {e}"))?;
-        for der in webpki_root_certs::TLS_SERVER_ROOT_CERTS {
-            if let Ok(cert) = X509::from_der(der) {
-                let _ = store.add_cert(cert);
-            }
-        }
-        builder
-            .set_verify_cert_store(store.build())
-            .map_err(|e| format!("doh set verify store: {e}"))?;
-        let _ = builder.set_alpn_protos(b"\x08http/1.1");
+        let tls_connector = build_doh_tls_connector()?;
         Ok(Arc::new(Self {
-            tls_connector: Arc::new(builder.build()),
+            tls_connector,
             bootstrap_flight: tokio::sync::Mutex::new(None),
             host_flights: Mutex::new(HashMap::new()),
             ech_cache: Mutex::new(None),
@@ -704,11 +714,11 @@ impl DohResolver {
         {
             let guard = self.host_cache.lock();
             if let Some(entry) = guard.get(&clean) {
-                if entry.network_gen == cur_gen
-                    && Instant::now() < entry.expires_at
-                    && !entry.ips.is_empty()
-                {
-                    return Ok(entry.ips.clone());
+                if entry.network_gen == cur_gen && Instant::now() < entry.expires_at {
+                    if !entry.ips.is_empty() {
+                        return Ok(entry.ips.clone());
+                    }
+                    return Err(format!("dns_nxdomain (cached): {clean}"));
                 }
             }
         }
@@ -723,11 +733,11 @@ impl DohResolver {
         {
             let guard = self.host_cache.lock();
             if let Some(entry) = guard.get(&clean) {
-                if entry.network_gen == cur_gen
-                    && Instant::now() < entry.expires_at
-                    && !entry.ips.is_empty()
-                {
-                    return Ok(entry.ips.clone());
+                if entry.network_gen == cur_gen && Instant::now() < entry.expires_at {
+                    if !entry.ips.is_empty() {
+                        return Ok(entry.ips.clone());
+                    }
+                    return Err(format!("dns_nxdomain (cached): {clean}"));
                 }
             }
         }
@@ -738,7 +748,30 @@ impl DohResolver {
             self.query_first(&clean, DnsGoal::AddressHints)
         );
         if a_res.is_err() && https_res.is_err() {
-            return Err(a_res.err().unwrap_or_else(|| format!("DoH failed for {clean}")));
+            let err_a = a_res.err().unwrap_or_default();
+            let err_h = https_res.err().unwrap_or_default();
+            if err_a.contains("dns_nxdomain") && err_h.contains("dns_nxdomain") {
+                let mut cache = self.host_cache.lock();
+                if net_bind::network_gen() == cur_gen {
+                    cache.insert(
+                        clean.clone(),
+                        HostCacheEntry {
+                            ips: Vec::new(),
+                            network_gen: cur_gen,
+                            expires_at: Instant::now() + NXDOMAIN_HOST_CACHE_TTL,
+                        },
+                    );
+                }
+                return Err(format!("dns_nxdomain: {clean}"));
+            }
+            let combined = if !err_a.is_empty() {
+                err_a
+            } else if !err_h.is_empty() {
+                err_h
+            } else {
+                format!("DoH failed for {clean}")
+            };
+            return Err(combined);
         }
 
         let accept_ip = |ip: Ipv4Addr| -> bool {
@@ -950,12 +983,32 @@ impl DohResolver {
                     (upstream, res)
                 });
             }
+            let mut nxdomain_votes = 0usize;
             while let Some(joined) = set.join_next().await {
                 let Ok((upstream, res)) = joined else {
                     continue;
                 };
                 match res {
                     Ok(mut parsed) => {
+                        if parsed.rcode == 3 {
+                            nxdomain_votes += 1;
+                            last_err = format!("{}: dns_nxdomain for {domain}", upstream.ip);
+                            // Once two independent resolvers in the wave confirm NXDOMAIN (e.g.
+                            // AliDNS + DNSPod for transient CF shard `brunhild.*`), abort waiting
+                            // on blocked overseas upstreams (`1.1.1.1`/`1.0.0.1` 2.5s+2.5s stalls).
+                            if nxdomain_votes >= 2 {
+                                set.abort_all();
+                                return Err(format!("dns_nxdomain: {domain}"));
+                            }
+                            continue;
+                        }
+                        if parsed.rcode != 0 {
+                            last_err = format!(
+                                "{}: dns_rcode_{} for {domain}",
+                                upstream.ip, parsed.rcode
+                            );
+                            continue;
+                        }
                         if self.usable_response(goal, &mut parsed) {
                             set.abort_all();
                             return Ok(parsed);
@@ -970,6 +1023,143 @@ impl DohResolver {
         }
         Err(last_err)
     }
+}
+
+/// Stateless one-shot DoH lookup used by `net_probe` with an explicit optional physical NIC handle.
+/// Never touches `DohResolver` caches or global `net_bind` state.
+pub(crate) async fn probe_doh_query_isolated(
+    domain: &str,
+    qtype: u16,
+    bind_handle: Option<u64>,
+    per_upstream_timeout: Duration,
+) -> Result<ParsedDnsResponse, String> {
+    let tls_connector = build_doh_tls_connector()?;
+    let query: Arc<[u8]> = Arc::from(build_dns_query(domain, qtype).into_boxed_slice());
+    let wave: &[DohUpstream] = &[DOH_UPSTREAMS[0], DOH_UPSTREAMS[2], DOH_UPSTREAMS[4]];
+    let mut set = JoinSet::new();
+    for &upstream in wave {
+        let connector = Arc::clone(&tls_connector);
+        let q = Arc::clone(&query);
+        set.spawn(async move {
+            let res = query_single_upstream_explicit(
+                &connector,
+                upstream,
+                &q,
+                bind_handle,
+                per_upstream_timeout,
+            )
+            .await;
+            (upstream, res)
+        });
+    }
+    let mut last_err = String::from("no DoH probe upstream succeeded");
+    let mut nxdomain_votes = 0usize;
+    while let Some(joined) = set.join_next().await {
+        let Ok((upstream, res)) = joined else {
+            continue;
+        };
+        match res {
+            Ok(mut parsed) => {
+                if parsed.rcode == 3 {
+                    nxdomain_votes += 1;
+                    last_err = format!("{}: dns_nxdomain for {domain}", upstream.ip);
+                    if nxdomain_votes >= 2 {
+                        set.abort_all();
+                        return Err(format!("dns_nxdomain: {domain}"));
+                    }
+                    continue;
+                }
+                if parsed.rcode != 0 {
+                    last_err = format!("{}: dns_rcode_{} for {domain}", upstream.ip, parsed.rcode);
+                    continue;
+                }
+                if qtype == QTYPE_HTTPS {
+                    parsed
+                        .ech_configs
+                        .retain(|list| crate::tls_upstream::is_valid_ech_config_list(list));
+                    if !parsed.ech_configs.is_empty() {
+                        set.abort_all();
+                        return Ok(parsed);
+                    }
+                } else if !parsed.ipv4.is_empty() {
+                    set.abort_all();
+                    return Ok(parsed);
+                }
+                last_err = format!("{} returned no usable probe answers for {domain}", upstream.ip);
+            }
+            Err(err) => {
+                last_err = format!("{}: {err}", upstream.ip);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn query_single_upstream_explicit(
+    tls_connector: &SslConnector,
+    upstream: DohUpstream,
+    dns_wire: &[u8],
+    bind_handle: Option<u64>,
+    per_step_timeout: Duration,
+) -> Result<ParsedDnsResponse, String> {
+    let addr = SocketAddr::new(IpAddr::V4(upstream.ip), 443);
+    let (tcp, _) = net_bind::connect_tcp_explicit(addr, per_step_timeout, bind_handle)
+        .await
+        .map_err(|e| format!("tcp connect: {e}"))?;
+
+    let ssl = tls_connector
+        .configure()
+        .map_err(|e| format!("ssl configure: {e}"))?
+        .into_ssl(upstream.sni)
+        .map_err(|e| format!("ssl sni: {e}"))?;
+    let mut tls = SslStream::new(ssl, tcp).map_err(|e| format!("ssl wrap: {e}"))?;
+    timeout(per_step_timeout, Pin::new(&mut tls).connect())
+        .await
+        .map_err(|_| "doh tls timeout".to_string())?
+        .map_err(|e| format!("doh tls handshake: {e}"))?;
+
+    let req = format!(
+        "POST {} HTTP/1.1\r\nHost: {}\r\nAccept: application/dns-message\r\nContent-Type: application/dns-message\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        upstream.path,
+        upstream.sni,
+        dns_wire.len()
+    );
+    tls.write_all(req.as_bytes())
+        .await
+        .map_err(|e| format!("doh write hdr: {e}"))?;
+    tls.write_all(dns_wire)
+        .await
+        .map_err(|e| format!("doh write body: {e}"))?;
+    tls.flush()
+        .await
+        .map_err(|e| format!("doh flush: {e}"))?;
+
+    let mut buf = Vec::with_capacity(2048);
+    let read_res = timeout(per_step_timeout, async {
+        let mut tmp = [0u8; 2048];
+        loop {
+            match tls.read(&mut tmp).await {
+                Ok(0) => break Ok(()),
+                Ok(n) => {
+                    buf.extend_from_slice(&tmp[..n]);
+                    if buf.len() > 65_536 {
+                        break Ok(());
+                    }
+                }
+                Err(e) => break Err(e),
+            }
+        }
+    })
+    .await
+    .map_err(|_| "doh read timeout".to_string())?;
+    if let Err(e) = read_res {
+        if buf.is_empty() {
+            return Err(format!("doh read error: {e}"));
+        }
+    }
+
+    let decoded = extract_http1_body(&buf)?;
+    parse_dns_response(&decoded)
 }
 
 async fn query_single_upstream_with_connector(
@@ -1447,7 +1637,7 @@ fn rotate_cached_sticky_ip(
     Some(next)
 }
 
-fn extract_http1_body(raw: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn extract_http1_body(raw: &[u8]) -> Result<Vec<u8>, String> {
     let Some(hdr_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
         return Err("incomplete HTTP/1.1 DoH response".to_string());
     };
@@ -1522,6 +1712,7 @@ pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsResponse, String> {
     if pkt.len() < 12 {
         return Err("dns packet shorter than header".to_string());
     }
+    let rcode = pkt[3] & 0x0F;
     let qdcount = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
     let ancount = u16::from_be_bytes([pkt[6], pkt[7]]) as usize;
 
@@ -1534,7 +1725,14 @@ pub fn parse_dns_response(pkt: &[u8]) -> Result<ParsedDnsResponse, String> {
         }
     }
 
-    let mut out = ParsedDnsResponse::default();
+    let mut out = ParsedDnsResponse {
+        rcode,
+        ..ParsedDnsResponse::default()
+    };
+    if rcode != 0 {
+        out.min_ttl_secs = 60;
+        return Ok(out);
+    }
     let mut min_ttl = u32::MAX;
 
     for _ in 0..ancount {

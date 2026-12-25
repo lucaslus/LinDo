@@ -253,7 +253,9 @@ export class DiscourseMappers {
     gb.badgeTypeId = readNum(rec, 'badgeTypeId', 3);
     gb.badgeGroupingId = readNum(rec, 'badgeGroupingId', 0);
     gb.badgeGroupingName = readStr(rec, 'badgeGroupingName', '');
-    gb.grantCount = readPositiveNum(rec, 'grantCount', readPositiveNum(rec, 'count', 1));
+    // LD-198: Keep personal earned `count` separate from site-wide `grantCount`.
+    gb.earnedCount = readPositiveNum(rec, 'count', 1);
+    gb.grantCount = readNum(rec, 'grantCount', 0);
     gb.allowTitle = readBool(rec, 'allowTitle', false);
     gb.granted = readBool(rec, 'isEarned', false);
     gb.userBadgeId = readNum(rec, 'userBadgeId', 0);

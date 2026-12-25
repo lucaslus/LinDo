@@ -807,7 +807,9 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"setRescueButton"]) {
             BOOL visible = [p[@"visible"] boolValue];
-            [gHost setRescueButtonVisible:visible];
+            NSString *targetMode = [p[@"targetMode"] isKindOfClass:NSString.class] ? p[@"targetMode"] : nil;
+            NSString *label = [p[@"label"] isKindOfClass:NSString.class] ? p[@"label"] : nil;
+            [gHost setRescueButtonVisible:visible targetMode:targetMode label:label];
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"setVerifyMask"]) {
             BOOL visible = [p[@"visible"] boolValue];

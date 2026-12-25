@@ -857,9 +857,21 @@ internal fun PublicUserCardSheet(
                 val displayName = p?.displayName?.ifBlank { username } ?: username
                 val distinctHandle = !displayName.equals(username, ignoreCase = true)
                 var isStartingChat by remember(username) { mutableStateOf(false) }
+                val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+                var copiedHandleNotice by remember(username) { mutableStateOf(false) }
+                LaunchedEffect(copiedHandleNotice) {
+                    if (copiedHandleNotice) {
+                        kotlinx.coroutines.delay(1400L)
+                        copiedHandleNotice = false
+                    }
+                }
 
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 Row(
-                    Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -873,7 +885,7 @@ internal fun PublicUserCardSheet(
                         avatarSize = 54.dp,
                         strokeWidth = 2.dp
                     )
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -890,18 +902,26 @@ internal fun PublicUserCardSheet(
                             }
                         }
                         if (distinctHandle || p != null) {
+                            // Give @username full row width (action buttons moved to row below) + tap-to-copy
+                            // so long handles are never squashed by Follow/PM/Chat buttons.
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    LinDoCommonCopy.AT_USERNAME.format(username),
-                                    fontSize = 12.2.sp,
-                                    lineHeight = 15.5.sp,
-                                    color = palette.inkSecondary,
-                                    maxLines = 1,
+                                    if (copiedHandleNotice) "已复制 @$username" else LinDoCommonCopy.AT_USERNAME.format(username),
+                                    fontSize = 12.6.sp,
+                                    lineHeight = 16.sp,
+                                    color = if (copiedHandleNotice) palette.activeChipText else palette.inkSecondary,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable(onClickLabel = "复制用户名 @$username") {
+                                            clipboard.setText(androidx.compose.ui.text.AnnotatedString(username))
+                                            copiedHandleNotice = true
+                                        }
                                 )
                                 p?.takeIf { it.trustLevel != null }?.let { profile ->
                                     Text(
@@ -923,30 +943,32 @@ internal fun PublicUserCardSheet(
                         }
                         p?.title?.takeIf { it.isNotBlank() }?.let { UserTitleTag(title = it) }
                     }
+                }
 
                     if (!isViewingSelf) {
                         if (isLoading && p == null) {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Box(
                                     Modifier
-                                        .width(58.dp)
+                                        .width(72.dp)
                                         .height(32.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(palette.subtleSurface)
                                 )
                                 Box(
                                     Modifier
-                                        .size(32.dp)
+                                        .width(72.dp)
+                                        .height(32.dp)
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(palette.subtleSurface)
                                 )
                             }
                         } else {
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val actionShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(8.dp)
@@ -1089,9 +1111,12 @@ internal fun PublicUserCardSheet(
                                     p.statusEmoji?.takeIf { it.isNotBlank() }?.let { rawEmoji ->
                                         val cleanShortcode = rawEmoji.trim().trim(':')
                                         val unicodeEmoji = LinuxDoEmojiCatalog.shortcodeToUnicode(cleanShortcode)
+                                        val isRawAsciiShortcode = cleanShortcode.isNotEmpty() &&
+                                            cleanShortcode.all { ch -> ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '+' }
+                                        val safeFallback = unicodeEmoji ?: if (isRawAsciiShortcode) "💬" else rawEmoji
                                         PostReactionGlyph(
                                             reactionId = cleanShortcode,
-                                            emojiFallback = unicodeEmoji ?: rawEmoji,
+                                            emojiFallback = safeFallback,
                                             isSelected = false,
                                             size = 14.dp
                                         )

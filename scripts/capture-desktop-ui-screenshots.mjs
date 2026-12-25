@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "..");
 const DIST_DIR = path.join(REPO_ROOT, "desktop-tauri", "dist");
-const PLATFORM_BRIDGE_RS = path.join(REPO_ROOT, "desktop-tauri", "src-tauri", "src", "platform_bridge.rs");
+const PLATFORM_BRIDGE_RS = path.join(REPO_ROOT, "crates", "lindo-core", "src", "platform_bridge.rs");
 const OUT_DIR = process.env.LINDO_UI_SCREENSHOT_DIR
   ? path.resolve(process.env.LINDO_UI_SCREENSHOT_DIR)
   : path.join(REPO_ROOT, "build", "ui-verify", "desktop");
@@ -238,6 +238,103 @@ const TAURI_MOCK_INIT_SCRIPT = `(() => {
       if (cmd === "site_request") {
         const body = JSON.stringify(mockResponse(new URL(args.url)));
         return { status: 200, body };
+      }
+      if (cmd === "discourse_call") {
+        const op = String(args?.op || "");
+        const camelTopic = {
+          id: topic.id,
+          title: topic.title,
+          slug: "topic-711",
+          postsCount: topic.posts_count,
+          replyCount: 1,
+          views: topic.views,
+          likeCount: topic.like_count,
+          highestPostNumber: topic.posts_count,
+          categoryId: topic.category_id,
+          tags: [],
+          createdAt: topic.created_at,
+          lastPostedAt: topic.last_posted_at,
+          originalPoster: { userId: 101, username: "Jedilus", name: "Jedilus", avatarTemplate: "" },
+        };
+        const camelPosts = posts.map(p => ({
+          id: p.id,
+          postNumber: p.post_number,
+          userId: p.username === "Jedilus" ? 101 : 102,
+          username: p.username,
+          displayName: p.name,
+          avatarTemplate: "",
+          cooked: p.cooked,
+          replyCount: p.reply_count || 0,
+          replyToPostNumber: p.reply_to_post_number ?? null,
+          createdAt: p.created_at,
+          canWiki: Boolean(p.can_wiki),
+          topicOwner: p.post_number === 1,
+        }));
+        if (op === "fetch_current_session") {
+          return {
+            authenticated: true,
+            currentUser: {
+              id: 101,
+              username: "Jedilus",
+              name: "Jedilus",
+              avatarTemplate: "",
+              animatedAvatar: null,
+              trustLevel: 3,
+              canUseTemplates: true,
+              title: null,
+              admin: false,
+              moderator: false,
+              unreadNotifications: 0,
+              unreadHighPriorityNotifications: 0,
+              unreadPrivateMessages: 0,
+              allUnreadNotificationsCount: 0,
+            },
+          };
+        }
+        if (op === "fetch_topic_feed" || op === "fetch_custom_range_top_topics" || op === "fetch_read_history_topics") {
+          return { topics: [camelTopic], hasMore: false, nextCursor: null };
+        }
+        if (op === "fetch_topic_detail") {
+          return {
+            id: camelTopic.id,
+            title: camelTopic.title,
+            slug: camelTopic.slug,
+            postsCount: camelTopic.postsCount,
+            views: camelTopic.views,
+            likeCount: camelTopic.likeCount,
+            highestPostNumber: camelTopic.highestPostNumber,
+            categoryId: camelTopic.categoryId,
+            tags: [],
+            canCreatePost: true,
+            createdBy: camelTopic.originalPoster,
+            stream: [701, 702],
+            posts: camelPosts,
+            participants: [{ username: "Jedilus", postCount: 1 }, { username: "Octopus058", postCount: 1 }],
+            suggestedTopics: [],
+          };
+        }
+        if (op === "fetch_post_replies") return { posts: [camelPosts[1]] };
+        if (op === "fetch_site_categories") {
+          return {
+            source: "site",
+            canCreateTag: true,
+            categories: [{ id: 4, name: "开发调优", slug: "develop", colorHex: "3AB54A", parentId: null, canCreateTopic: true }],
+            rawRoot: { categories: [{ id: 4, name: "开发调优", slug: "develop", color: "3AB54A" }], top_tags: [] },
+          };
+        }
+        if (op === "fetch_site_enabled_reactions") return { reactions: ["heart", "+1"] };
+        if (op === "poll_message_bus") return { messages: [] };
+        if (op === "fetch_direct_link_preview") return { preview: null };
+        if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        if (op === "fetch_private_messages") return { topics: [], hasMore: false };
+        if (op === "fetch_chat_channels") return { publicChannels: [], directChannels: [], totalUnread: 0 };
+        if (op === "fetch_user_badges" || op === "fetch_all_site_badges") return { badges: [] };
+        if (op === "fetch_site_emojis") return { entries: [] };
+        if (op === "fetch_forum_templates") return { templates: [] };
+        if (op === "fetch_cloud_draft_by_key") return { draft: null };
+        if (op === "fetch_community_about") return { title: "LINUX DO", description: "" };
+        if (op === "send_topic_timings") return { ok: true };
+        return {};
       }
       return {};
     },

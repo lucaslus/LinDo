@@ -185,6 +185,23 @@ pub async fn recheck_ech_status(
 }
 
 #[tauri::command]
+pub async fn probe_and_recommend_network(
+    engine: State<'_, Arc<BridgeEngine>>,
+    force: Option<bool>,
+) -> Result<serde_json::Value, String> {
+    let mode_pref = {
+        let st = engine.state.lock().unwrap();
+        st.preferences.ech_routing_mode.clone()
+    };
+    let force_probe = force.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        ech_desktop::probe_and_recommend_desktop_network(&mode_pref, force_probe)
+    })
+    .await
+    .map_err(|e| format!("网络模式智能检测失败：{e}"))?
+}
+
+#[tauri::command]
 pub async fn dismiss_reading_sync_verify_hint(
     app: AppHandle,
     engine: State<'_, Arc<BridgeEngine>>,

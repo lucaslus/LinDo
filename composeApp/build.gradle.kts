@@ -240,7 +240,8 @@ fun registerAndroidJniLibsPreflight(taskName: String, requiredAbis: List<String>
             "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeNotifyUiActivity",
             "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeNotifyNetworkChanged",
             "Java_do_1_linux_lindo_core_NativeLindoCoreBridge_nativeCompleteWebViewCommand",
-            "missing discourse_call op"
+            "missing discourse_call op",
+            "ug_screentrack_verification_block_delay_ms"
         )
         val injectedAbis = project.findProperty("android.injected.build.abi")
             ?.toString()

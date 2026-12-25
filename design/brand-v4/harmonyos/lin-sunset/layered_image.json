@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:lindo_lin_sunset_background",
+    "foreground": "$media:lindo_lin_sunset_foreground"
+  }
+}

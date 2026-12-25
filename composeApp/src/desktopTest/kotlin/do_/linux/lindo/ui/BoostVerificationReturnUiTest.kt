@@ -80,7 +80,8 @@ class BoostVerificationReturnUiTest {
                         if (sheet) SiteVerificationSheet(
                             restoreVersionProvider = { 0 }, onOpenBrowserVerify = { error("unexpected") },
                             onRetryVerified = { passed++ },
-                            onDismiss = { dismissed++; recovery.verifyPillVisible = true; sheet = false }
+                            onDismiss = { dismissed++; recovery.verifyPillVisible = true; sheet = false },
+                            onCloseQuietly = { sheet = false }
                         )
                     }
                 }

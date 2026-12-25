@@ -1,36 +1,67 @@
 use lindo_core::domains::verify_routing::{
-    decide_rescue_banner, resolve_vpn_bypass_route_state, RescueBannerDecision, RescueReason,
-    VpnBypassRouteState,
+    decide_rescue_banner, decide_rescue_banner_with_proxy, resolve_vpn_bypass_route_state,
+    RescueBannerDecision, RescueReason, VpnBypassRouteState,
 };
 use lindo_core::unified_net_guard::dispatch_sync_command;
 use serde_json::json;
 
 #[test]
-fn bdd_force_direct_mode_suppresses_empty_widget_blocked_banner_while_preserving_actionable_rescues() {
-    // Given: user is already in `ech_force_direct` (or active direct gateway) without VPN lockdown yield
-    // When: Turnstile widget stall check fires
-    // Then: empty "验证码加载受阻" banner with no action button is suppressed
+fn bdd_bidirectional_rescue_banner_eliminates_dead_ends_in_all_routing_modes() {
+    // Given: user is on `ech_force_direct` without proxy/VPN and Turnstile widget is blocked
+    // When: rescue arbiter evaluates
+    // Then: offers reverse switch to `system_default` (zero silent dead-end!)
     assert_eq!(
-        decide_rescue_banner(RescueReason::WidgetBlocked, true, true, "ech_force_direct", false),
-        RescueBannerDecision::SuppressEmptyBanner
+        decide_rescue_banner_with_proxy(
+            RescueReason::WidgetBlocked,
+            true,
+            true,
+            "ech_force_direct",
+            false,
+            false
+        ),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: false,
+            recommended_mode: Some("system_default"),
+            show_native_button: true,
+            vpn_yielded: false,
+        }
     );
+
+    // Given: user is on `ech_force_direct` WITH an active proxy/VPN and direct path is blocked
+    // Then: offers reverse switch to `smart_auto` (proxy priority)
     assert_eq!(
-        decide_rescue_banner(RescueReason::WidgetBlocked, true, false, "ech_force_direct", false),
-        RescueBannerDecision::SuppressEmptyBanner
+        decide_rescue_banner_with_proxy(
+            RescueReason::WidgetBlocked,
+            true,
+            true,
+            "ech_force_direct",
+            false,
+            true
+        ),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: false,
+            recommended_mode: Some("smart_auto"),
+            show_native_button: true,
+            vpn_yielded: false,
+        }
     );
-    let ffi_suppressed = dispatch_sync_command(
+    let ffi_reverse = dispatch_sync_command(
         "ug_decide_rescue_banner",
         &json!({
             "reason": "widget_blocked",
             "echSupported": true,
             "echActive": true,
             "echMode": "ech_force_direct",
-            "vpnYielded": false
+            "vpnYielded": false,
+            "proxyOrVpnActive": true
         }),
     )
     .unwrap();
-    assert_eq!(ffi_suppressed["emit"], false);
-    assert_eq!(ffi_suppressed["suppressed"], true);
+    assert_eq!(ffi_reverse["emit"], true);
+    assert_eq!(ffi_reverse["recommendedMode"], "smart_auto");
+    assert_eq!(ffi_reverse["showNativeButton"], true);
 
     // Given: user is on `smart_auto` through a split-tunnel proxy (`ech_active == false`)
     // Then: actionable "切换内置直连" rescue banner IS emitted
@@ -39,32 +70,43 @@ fn bdd_force_direct_mode_suppresses_empty_widget_blocked_banner_while_preserving
         RescueBannerDecision::Emit {
             reason: RescueReason::WidgetBlocked,
             can_force_direct: true,
+            recommended_mode: Some("ech_force_direct"),
             show_native_button: true,
             vpn_yielded: false,
         }
     );
 
     // Given: OS VPN lockdown blocked physical NIC binding (`vpn_yielded == true`)
-    // Then: proxy global-mode guidance banner IS emitted (`can_force_direct = false, vpn_yielded = true`)
+    // Then: emits proxy guidance + `smart_auto` switch option
     assert_eq!(
         decide_rescue_banner(RescueReason::WidgetBlocked, true, false, "ech_force_direct", true),
         RescueBannerDecision::Emit {
             reason: RescueReason::WidgetBlocked,
             can_force_direct: false,
-            show_native_button: false,
+            recommended_mode: Some("smart_auto"),
+            show_native_button: true,
             vpn_yielded: true,
         }
     );
 
-    // Given: challenge loop detected even in direct mode -> loop notice remains visible
-    assert!(matches!(
-        decide_rescue_banner(RescueReason::ChallengeLoop, true, true, "ech_force_direct", false),
+    // Given: challenge loop detected in direct mode -> offers reverse switch too
+    assert_eq!(
+        decide_rescue_banner_with_proxy(
+            RescueReason::ChallengeLoop,
+            true,
+            true,
+            "ech_force_direct",
+            false,
+            true
+        ),
         RescueBannerDecision::Emit {
             reason: RescueReason::ChallengeLoop,
             can_force_direct: false,
-            ..
+            recommended_mode: Some("smart_auto"),
+            show_native_button: true,
+            vpn_yielded: false,
         }
-    ));
+    );
 }
 
 #[test]
@@ -115,6 +157,7 @@ fn bdd_unsupported_ech_platform_keeps_widget_blocked_banner_and_separates_androi
         RescueBannerDecision::Emit {
             reason: RescueReason::WidgetBlocked,
             can_force_direct: false,
+            recommended_mode: None,
             show_native_button: false,
             vpn_yielded: false,
         }
@@ -414,4 +457,84 @@ fn bdd_round5_preferred_fresh_clearance_172_19_fakeip_subsecond_reset_and_start_
         lindo_core::ffi::lindo_core_start(invalid_utf8.as_ptr(), ver_c.as_ptr(), std::ptr::null_mut(), Some(noop_cb), None),
         -3
     );
+}
+
+#[test]
+fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_restart() {
+    // 1. Overseas native direct -> recommends system_default
+    let overseas = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "ech_force_direct",
+            "hasProxyOrVpn": false,
+            "directEch": { "forumOk": true, "challengeOk": true, "egressIpMatch": true, "forumRttMs": 110 },
+            "systemRoute": { "forumOk": true, "challengeOk": true, "egressIpMatch": true, "forumLoc": "US", "forumRttMs": 45 }
+        }),
+    )
+    .unwrap();
+    assert_eq!(overseas["recommendedMode"], "system_default");
+    assert_eq!(overseas["reasonCode"], "overseas_native_direct");
+
+    // 2. Proxy egress IP split while direct ECH is clean & bindable -> recommends ech_force_direct
+    let proxy_split = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasProxyOrVpn": true,
+            "tunActive": true,
+            "canBindPhys": true,
+            "directEch": { "forumOk": true, "challengeOk": true, "egressIpMatch": true },
+            "systemRoute": { "forumOk": true, "challengeOk": true, "egressIpMatch": false }
+        }),
+    )
+    .unwrap();
+    assert_eq!(proxy_split["recommendedMode"], "ech_force_direct");
+    assert_eq!(proxy_split["egressSplitDetected"], true);
+
+    // 3. Proxy egress IP split on unbindable Linux/VPN lockdown -> smart_auto + global proxy rule guidance
+    let split_locked = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "ech_force_direct",
+            "hasProxyOrVpn": true,
+            "tunActive": true,
+            "canBindPhys": false,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": { "forumOk": true, "challengeOk": true, "egressIpMatch": false }
+        }),
+    )
+    .unwrap();
+    assert_eq!(split_locked["recommendedMode"], "smart_auto");
+    assert_eq!(split_locked["needsProxyGlobalRule"], true);
+
+    // 4. Direct path hits TLS Reset (os error 104) while system proxy is clean -> recommends smart_auto
+    let tls_reset = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "ech_force_direct",
+            "hasProxyOrVpn": true,
+            "directEch": { "forumOk": false, "challengeOk": false, "forumTlsReset": true },
+            "systemRoute": { "forumOk": true, "challengeOk": true, "egressIpMatch": true }
+        }),
+    )
+    .unwrap();
+    assert_eq!(tls_reset["recommendedMode"], "smart_auto");
+    assert_eq!(tls_reset["tlsResetDetected"], true);
+    assert_eq!(tls_reset["reasonCode"], "direct_tls_reset_use_proxy");
+
+    // 5. Domestic direct with Windows WebView2 launched without gateway (pinned_port == 0) -> flags restartRequired
+    let win_restart = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "system_default",
+            "hasProxyOrVpn": false,
+            "isWindows": true,
+            "windowsPinnedPort": 0,
+            "directEch": { "forumOk": true, "challengeOk": true, "egressIpMatch": true },
+            "systemRoute": { "forumOk": false, "challengeOk": false, "forumTlsReset": true }
+        }),
+    )
+    .unwrap();
+    assert_eq!(win_restart["recommendedMode"], "ech_force_direct");
+    assert_eq!(win_restart["restartRequired"], true);
 }

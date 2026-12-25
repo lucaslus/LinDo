@@ -563,7 +563,9 @@ internal fun LinDoRefreshActionIcon(
         }
     }
 
-    val spinAngleState = if (isRefreshing && LocalLinDoAnimations.current && LocalWindowInfo.current.isWindowFocused) {
+    // Functional refresh progress rotation should always spin while actively refreshing & focused
+    // (even when decorative UI animations are disabled, matching Desktop parity).
+    val spinAngleState = if (isRefreshing && LocalWindowInfo.current.isWindowFocused) {
         rememberInfiniteTransition(label = "lindo_refresh_spin").animateFloat(
             initialValue = 0f,
             targetValue = 360f,

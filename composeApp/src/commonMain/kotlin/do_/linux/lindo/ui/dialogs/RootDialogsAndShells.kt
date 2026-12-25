@@ -1643,6 +1643,7 @@ internal fun LinDoAuthAndWebOverlays(
                 overlays.showSiteVerifySheet = false
                 overlays.siteVerifyFromReadingSyncPill = false
                 PlatformSessionRecovery.preferredVerifyPageUrl = null
+                PlatformWebLoginHost.armOneShotForceRefresh(false)
                 if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.Dismissed)
                 PlatformSessionRecovery.verifying = false
                 do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
@@ -1656,6 +1657,8 @@ internal fun LinDoAuthAndWebOverlays(
                 overlays.showSiteVerifySheet = false
                 overlays.siteVerifyFromReadingSyncPill = false
                 PlatformSessionRecovery.preferredVerifyPageUrl = null
+                PlatformWebLoginHost.armOneShotForceRefresh(false)
+                if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.OriginReachedWithoutChallenge)
                 PlatformSessionRecovery.verifying = false
                 do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
             }

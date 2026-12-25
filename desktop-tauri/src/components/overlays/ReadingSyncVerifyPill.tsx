@@ -10,7 +10,7 @@ import { createPortal } from "react-dom";
 import { invoke } from "@tauri-apps/api/core";
 import { LinDoIcons } from "../LinDoIcons";
 import { extractTauriErrorMessage, markManualRetryIntent } from "../../lib/session/desktopSessionContext";
-import { switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
+import { switchNetworkModeAndRetrySiteWindow, switchToForceDirectAndRetrySiteWindow } from "../../lib/bootstrap";
 import type { SiteWindowRescueEvent, UserPreferences } from "../../lib/types";
 
 export interface ReadingSyncVerifyPillProps {
@@ -220,10 +220,41 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
           </div>
         )}
 
-      {/* 验证/登录/OTP 窗口检测到验证码连接被阻断时的极简救援条 */}
+      {/* 验证/登录/OTP 窗口检测到验证码受阻/循环时的双向救援条 */}
       {siteWindowRescue?.visible &&
         typeof document !== "undefined" &&
         createPortal(
+          (() => {
+            const targetMode =
+              siteWindowRescue.recommendedMode ??
+              (siteWindowRescue.canForceDirect ? "ech_force_direct" : null);
+            const targetLabel =
+              targetMode === "ech_force_direct"
+                ? "切换内置直连"
+                : targetMode === "smart_auto"
+                  ? "切换代理优先"
+                  : targetMode === "system_default"
+                    ? "跟随系统网络"
+                    : null;
+            const summaryText =
+              siteWindowRescue.reason === "challenge_loop"
+                ? siteWindowRescue.vpnYielded
+                  ? "验证反复跳转，可切换代理为全局模式重试"
+                  : targetMode === "ech_force_direct"
+                    ? "验证反复跳转，可切换内置直连重试"
+                    : targetMode === "smart_auto"
+                      ? "验证反复跳转，可切换代理优先重试"
+                      : targetMode === "system_default"
+                        ? "验证反复跳转，可切换跟随系统网络重试"
+                        : "验证反复跳转"
+                : siteWindowRescue.vpnYielded
+                  ? "验证码加载受阻，可切换代理为全局模式重试"
+                  : targetMode === "smart_auto"
+                    ? "直连验证码受阻，可切换代理优先重试"
+                    : targetMode === "system_default"
+                      ? "直连验证码受阻，可切换跟随系统网络重试"
+                      : "验证码加载受阻";
+            return (
           <div
             data-testid="site-window-rescue-card"
             className="fixed bottom-16 right-5 z-[60] flex max-w-[calc(100vw-2.5rem)] items-center gap-2.5 rounded-full py-2 pl-3.5 pr-2 shadow-2xl"
@@ -241,39 +272,42 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
               style={{ color: "var(--brand-gold)" }}
             />
             <span className="min-w-0 text-[12.2px] font-medium leading-snug">
-              {siteWindowRescue.reason === "challenge_loop"
-                ? siteWindowRescue.vpnYielded
-                  ? "验证反复跳转，可切换代理为全局模式重试"
-                  : siteWindowRescue.canForceDirect
-                    ? "验证反复跳转，可切换内置直连重试"
-                    : "验证反复跳转"
-                : siteWindowRescue.vpnYielded
-                  ? "验证码加载受阻，可切换代理为全局模式重试"
-                  : "验证码加载受阻"}
+              {summaryText}
             </span>
-            {siteWindowRescue.canForceDirect && (
+            {targetMode && targetLabel && (
               <button
                 type="button"
                 data-testid="site-window-rescue-force-direct-btn"
                 disabled={rescueSwitching}
                 onClick={() => {
                   onSetRescueSwitching(true);
-                  void switchToForceDirectAndRetrySiteWindow()
+                  const invokeSwitch =
+                    targetMode === "ech_force_direct"
+                      ? switchToForceDirectAndRetrySiteWindow()
+                      : switchNetworkModeAndRetrySiteWindow(targetMode);
+                  void invokeSwitch
                     .then((snap) => {
                       if (!mountedRef.current) return;
-                      onSetPreferences((prev) => ({ ...prev, echRoutingMode: "ech_force_direct" }));
-                      if (!snap?.vpnYielded) {
+                      onSetPreferences((prev) => ({ ...prev, echRoutingMode: targetMode }));
+                      if (targetMode !== "ech_force_direct" || !snap?.vpnYielded) {
                         onSetSiteWindowRescue(null);
-                        onSetGlobalNotice("已切换内置直连");
+                        onSetGlobalNotice(`已${targetLabel}`);
                       } else {
                         onSetSiteWindowRescue((prev) =>
-                          prev ? { ...prev, canForceDirect: false, vpnYielded: true } : prev
+                          prev
+                            ? {
+                                ...prev,
+                                canForceDirect: false,
+                                recommendedMode: "smart_auto",
+                                vpnYielded: true,
+                              }
+                            : prev
                         );
                       }
                     })
                     .catch((err) => {
                       if (!mountedRef.current) return;
-                      onSetGlobalNotice(extractTauriErrorMessage(err, "切换内置直连失败，请重试"));
+                      onSetGlobalNotice(extractTauriErrorMessage(err, `${targetLabel}失败，请重试`));
                     })
                     .finally(() => {
                       // Always clear parent rescueSwitching even if this overlay unmounted mid-flight
@@ -287,7 +321,7 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
                   color: "var(--on-accent, #111318)",
                 }}
               >
-                {rescueSwitching ? "切换中…" : "切换内置直连"}
+                {rescueSwitching ? "切换中…" : targetLabel}
               </button>
             )}
             <button
@@ -299,7 +333,9 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
             >
               <LinDoIcons.Close size={13} />
             </button>
-          </div>,
+          </div>
+            );
+          })(),
           document.body
         )}
 

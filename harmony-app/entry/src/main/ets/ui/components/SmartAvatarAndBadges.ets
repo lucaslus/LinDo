@@ -105,8 +105,8 @@ export struct UniversalBadgeChip {
         .fontColor(this.palette.inkPrimary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
-      if (this.badge.grantCount > 1) {
-        Text('×' + this.badge.grantCount.toString())
+      if (this.badge.earnedCount > 1) {
+        Text('×' + this.badge.earnedCount.toString())
           .fontSize(11)
           .fontWeight(FontWeight.Bold)
           .fontColor(this.tierColor())
@@ -289,8 +289,8 @@ export struct BadgeDetailBottomSheet {
                 .maxLines(1)
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
                 .flexShrink(1)
-              if (this.badge.grantCount > 1) {
-                Text('×' + this.badge.grantCount.toString())
+              if (this.badge.earnedCount > 1) {
+                Text('×' + this.badge.earnedCount.toString())
                   .fontSize(12)
                   .fontWeight(600)
                   .fontColor(this.tierColor())
@@ -326,8 +326,8 @@ export struct BadgeDetailBottomSheet {
                   .backgroundColor(this.palette.activeChipBg)
               }
 
-              if (this.badge.grantCount > 1) {
-                Text('已获得 ' + this.badge.grantCount.toString() + ' 次')
+              if (this.badge.earnedCount > 1) {
+                Text('已获得 ' + this.badge.earnedCount.toString() + ' 次')
                   .fontSize(11)
                   .fontColor(this.palette.inkTertiary)
               }

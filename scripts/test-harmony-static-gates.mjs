@@ -282,11 +282,12 @@ function verifySourceAndElfBinaries() {
       'lindo_core_register_webview_executor',
       'lindo_core_complete_webview_command',
       'missing discourse_call op',
+      'ug_screentrack_verification_block_delay_ms',
     ];
     for (const sym of requiredCoreSymbols) {
       if (!raw.includes(Buffer.from(sym, 'utf8'))) {
         throw new Error(
-          `Stale Harmony native SO ${target.entry}: missing required v1.1.77-beta.2 ABI symbol "${sym}". Rebuild with ./scripts/build_harmony_ech.sh`
+          `Stale Harmony native SO ${target.entry}: missing required lindo-core ABI symbol "${sym}". Rebuild with ./scripts/build_harmony_ech.sh`
         );
       }
     }

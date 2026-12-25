@@ -1,6 +1,7 @@
 pub mod ca;
 pub mod doh;
 pub mod net_bind;
+pub mod net_probe;
 pub mod proxy;
 #[cfg(any(target_os = "android", test))]
 mod session_evidence;
@@ -506,6 +507,17 @@ pub fn get_status_json() -> String {
     };
 
     serde_json::to_string(&payload).unwrap_or_else(|_| "{\"active\":false}".to_string())
+}
+
+pub fn set_third_party_proxy_spec(spec: proxy::SystemProxySpec) {
+    proxy::set_third_party_proxy_spec(spec);
+}
+
+pub fn probe_network_environment_blocking(
+    opts: net_probe::NetProbeOptions,
+) -> Result<net_probe::NetProbeReport, String> {
+    let rt = runtime()?;
+    rt.block_on(net_probe::probe_network_environment(opts))
 }
 
 pub fn current_network_handle() -> u64 {

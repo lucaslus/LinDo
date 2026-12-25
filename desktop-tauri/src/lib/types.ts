@@ -46,6 +46,7 @@ export interface SiteWindowRescueEvent {
   mode?: "verification" | "login" | "browser_callback" | "account";
   reason?: "widget_blocked" | "challenge_loop";
   canForceDirect?: boolean;
+  recommendedMode?: EchRoutingModePref | null;
   vpnYielded?: boolean;
   proxyOrVpnActive?: boolean;
   tunActive?: boolean;
@@ -215,6 +216,45 @@ export interface EchDesktopSnapshot {
   lastEchAccepted: boolean;
   statusSubtitle: string;
   diagLine: string;
+}
+
+export interface NetworkPathProbeSummary {
+  forumOk: boolean;
+  forumRttMs?: number | null;
+  forumColo?: string | null;
+  forumLoc?: string | null;
+  forumErr?: string | null;
+  forumTlsReset: boolean;
+  echAccepted: boolean;
+  challengeOk: boolean;
+  challengeRttMs?: number | null;
+  challengeColo?: string | null;
+  challengeErr?: string | null;
+  challengeTlsReset: boolean;
+  githubOk: boolean;
+  githubRttMs?: number | null;
+  egressIpMatch?: boolean | null;
+  dualStackMismatch: boolean;
+  coloMatch?: boolean | null;
+}
+
+export interface NetworkModeRecommendation {
+  recommendedMode: EchRoutingModePref;
+  recommendedLabel: string;
+  currentMode: EchRoutingModePref;
+  alreadyOptimal: boolean;
+  confidence: "high" | "medium" | "low";
+  reasonCode: string;
+  titleZh: string;
+  detailZh: string;
+  actionLabelZh: string;
+  restartRequired: boolean;
+  needsProxyGlobalRule: boolean;
+  egressSplitDetected: boolean;
+  tlsResetDetected: boolean;
+  elapsedMs?: number;
+  directEch?: NetworkPathProbeSummary;
+  systemRoute?: NetworkPathProbeSummary;
 }
 
 export interface VpnClientEntry {

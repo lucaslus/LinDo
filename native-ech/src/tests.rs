@@ -3082,3 +3082,51 @@ fn c_abi_verify_leaf_der_validates_bounds_utf8_and_mitm_host() {
         assert_eq!(lindo_ech_verify_leaf_der(sample.as_ptr(), sample.len(), non_mitm.as_ptr()), 0);
     }
 }
+
+#[test]
+fn parse_dns_response_extracts_nxdomain_and_servfail_rcodes() {
+    // Minimal 12-byte DNS response header: QR=1, RCODE=3 (NXDOMAIN), QDCOUNT=0, ANCOUNT=0
+    let nxdomain_pkt = [0x12, 0x34, 0x81, 0x83, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let parsed_nx = doh::parse_dns_response(&nxdomain_pkt).expect("valid NXDOMAIN packet");
+    assert_eq!(parsed_nx.rcode, 3);
+    assert!(parsed_nx.ipv4.is_empty());
+
+    // RCODE=2 (SERVFAIL)
+    let servfail_pkt = [0x12, 0x34, 0x81, 0x82, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let parsed_sf = doh::parse_dns_response(&servfail_pkt).expect("valid SERVFAIL packet");
+    assert_eq!(parsed_sf.rcode, 2);
+    assert!(parsed_sf.ipv4.is_empty());
+}
+
+#[test]
+fn challenge_tunnel_aux_shard_failure_never_overwrites_healthy_primary() {
+    proxy::clear_challenge_tunnel_for_test();
+    let opened = std::time::Instant::now();
+
+    // Primary Turnstile host establishes & exchanges traffic cleanly
+    let primary = proxy::begin_challenge_tunnel_for_test("challenges.cloudflare.com", 443);
+    proxy::update_challenge_tunnel_for_test(primary, "exchanged");
+    assert_eq!(proxy::recent_challenge_tunnel_stage(), Some("exchanged"));
+
+    // Auxiliary shard `brunhild.challenges.cloudflare.com` fails with dns_nxdomain / connect_failed
+    let aux = proxy::begin_challenge_tunnel_for_test("brunhild.challenges.cloudflare.com", 443);
+    proxy::update_challenge_tunnel_for_test(aux, "dns_nxdomain");
+    assert_eq!(proxy::recent_challenge_tunnel_stage(), Some("exchanged"));
+    assert_eq!(proxy::challenge_tunnel_since(opened).map(|(_, s)| s), Some("exchanged"));
+
+    let aux2 = proxy::begin_challenge_tunnel_for_test("brunhild.challenges.cloudflare.com", 443);
+    proxy::update_challenge_tunnel_for_test(aux2, "connect_failed");
+    assert_eq!(proxy::recent_challenge_tunnel_stage(), Some("exchanged"));
+
+    // Clear and test aux-only: dns_nxdomain shard miss must not pose as broken tunnel
+    proxy::clear_challenge_tunnel_for_test();
+    let aux_only = proxy::begin_challenge_tunnel_for_test("brunhild.challenges.cloudflare.com", 443);
+    proxy::update_challenge_tunnel_for_test(aux_only, "dns_nxdomain");
+    assert_eq!(proxy::recent_challenge_tunnel_stage(), None);
+
+    // Primary itself failing IS surfaced immediately
+    let primary_fail = proxy::begin_challenge_tunnel_for_test("challenges.cloudflare.com", 443);
+    proxy::update_challenge_tunnel_for_test(primary_fail, "connect_timeout");
+    assert_eq!(proxy::recent_challenge_tunnel_stage(), Some("connect_timeout"));
+    proxy::clear_challenge_tunnel_for_test();
+}

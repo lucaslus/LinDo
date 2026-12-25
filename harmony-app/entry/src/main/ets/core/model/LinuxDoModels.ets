@@ -535,7 +535,10 @@ export class GrantedBadgeItem {
   badgeTypeId: number = 3; // 1=gold, 2=silver, 3=bronze
   badgeGroupingId: number = 0;
   badgeGroupingName: string = '';
-  grantCount: number = 1;
+  /** Per-user earned times (`count` from Discourse user_badges). */
+  earnedCount: number = 1;
+  /** Site-wide total grants (`grantCount` from Discourse badges metadata). */
+  grantCount: number = 0;
   grantedAtIso: string = '';
   iconName: string = '';
   imageUrl: string = '';

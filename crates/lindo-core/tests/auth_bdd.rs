@@ -295,3 +295,35 @@ fn bdd_sync_host_session_auth_keeps_rust_session_generation_strictly_monotonic()
     assert_eq!(g6, g5, "Stale same-user non-zero sync must not roll back or spuriously bump");
     assert_eq!(engine.state.lock().unwrap().host_session_generation, Some(4));
 }
+
+#[test]
+fn bdd_confirmed_expiry_commits_when_404_clears_browser_t_and_blocks_revoked_reseed() {
+    let mut sm = SessionAuthStateMachine::default();
+    let dead_token = "dead_server_revoked_token_abc";
+    let dead_digest = SessionAuthStateMachine::token_digest(dead_token).unwrap();
+    let fresh_digest = SessionAuthStateMachine::token_digest("fresh_relogin_token_xyz").unwrap();
+
+    // Given: Discourse /session/current.json -> 404 sent `Set-Cookie: _t; Max-Age=0` clearing browser `_t`
+    // When: expire_confirmed_session verifies live browser `_t` (`None`) against the confirmed guest token
+    // Then: expiry MUST proceed instead of silently returning into a zombie 403 loop
+    assert!(SessionAuthStateMachine::should_commit_confirmed_expiry(None, &dead_digest));
+    assert!(SessionAuthStateMachine::should_commit_confirmed_expiry(Some(&[]), &dead_digest));
+    assert!(SessionAuthStateMachine::should_commit_confirmed_expiry(
+        Some(&dead_digest),
+        &dead_digest
+    ));
+
+    // When: a concurrent fresh login replaced browser `_t` with a distinct non-empty token
+    // Then: expiry MUST abort to preserve the new session
+    assert!(!SessionAuthStateMachine::should_commit_confirmed_expiry(
+        Some(&fresh_digest),
+        &dead_digest
+    ));
+
+    // Given: once the dead token is marked revoked in SessionAuthStateMachine
+    // Then: routine reseed / cookie-jar sync MUST refuse to resurrect it, while an unrevoked token stays eligible
+    assert!(!sm.is_token_revoked(dead_token));
+    sm.note_token_revoked_digest(&dead_digest);
+    assert!(sm.is_token_revoked(dead_token));
+    assert!(!sm.is_token_revoked("fresh_relogin_token_xyz"));
+}

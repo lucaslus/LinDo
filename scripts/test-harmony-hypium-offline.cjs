@@ -10,7 +10,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { ts, preprocessArkTsToTs, createArkUiGlobals, createKitStubs } = require('./harmony-ets-loader.cjs');
+const { ts, preprocessArkTsToTs, createArkUiGlobals, createKitStubs, loadFreshHostLindoCoreAddon } = require('./harmony-ets-loader.cjs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const HARMONY_ENTRY_SRC = path.join(ROOT_DIR, 'harmony-app/entry/src');
@@ -107,7 +107,7 @@ function createModuleLoader(hypiumExports) {
     },
   });
 
-  const hostAddon = require(HOST_ADDON_PATH);
+  const hostAddon = loadFreshHostLindoCoreAddon(ROOT_DIR);
   let liveRustSyncCalls = 0;
 
   function resolveEtsPath(fromFile, spec) {

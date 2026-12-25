@@ -96,13 +96,12 @@ pub enum RescueReason {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RescueBannerDecision {
-    /// Suppresses the empty `"验证码加载受阻"` pill when already on built-in direct routing
-    /// (`!can_force_direct && !vpn_yielded`), where there is neither a `"切换内置直连"` button
-    /// nor a VPN lockdown recovery hint to offer.
+    /// Suppresses an empty banner when no rescue action or VPN guidance applies.
     SuppressEmptyBanner,
     Emit {
         reason: RescueReason,
         can_force_direct: bool,
+        recommended_mode: Option<&'static str>,
         show_native_button: bool,
         vpn_yielded: bool,
     },
@@ -115,18 +114,52 @@ pub fn decide_rescue_banner(
     ech_mode: &str,
     vpn_yielded: bool,
 ) -> RescueBannerDecision {
-    let can_force_direct = ech_supported
-        && !ech_active
-        && !vpn_yielded
-        && !ech_mode.eq_ignore_ascii_case("ech_force_direct")
-        && !ech_mode.eq_ignore_ascii_case("FORCE_DIRECT");
-    if ech_supported && reason == RescueReason::WidgetBlocked && !can_force_direct && !vpn_yielded {
-        return RescueBannerDecision::SuppressEmptyBanner;
-    }
+    decide_rescue_banner_with_proxy(
+        reason,
+        ech_supported,
+        ech_active,
+        ech_mode,
+        vpn_yielded,
+        !ech_active || vpn_yielded,
+    )
+}
+
+/// Bidirectional verification rescue arbiter shared across all platforms.
+/// - When currently on proxy/system route (`!ech_active && !is_force_direct && !vpn_yielded`): offers
+///   one-tap switch to `"ech_force_direct"` (`can_force_direct = true`).
+/// - When already on `"ech_force_direct"` or active direct ECH without VPN yield: offers reverse
+///   switch to `"smart_auto"` (if proxy/VPN detected) or `"system_default"` (if direct network),
+///   eliminating dead-end silent-suppression loops when direct ECH is blocked.
+/// - When OS VPN lockdown blocked physical NIC binding (`vpn_yielded`): offers `"smart_auto"` along
+///   with proxy global-mode guidance.
+pub fn decide_rescue_banner_with_proxy(
+    reason: RescueReason,
+    ech_supported: bool,
+    ech_active: bool,
+    ech_mode: &str,
+    vpn_yielded: bool,
+    proxy_or_vpn_active: bool,
+) -> RescueBannerDecision {
+    let is_force_direct = ech_mode.eq_ignore_ascii_case("ech_force_direct")
+        || ech_mode.eq_ignore_ascii_case("FORCE_DIRECT");
+    let can_force_direct =
+        ech_supported && !ech_active && !vpn_yielded && !is_force_direct;
+    let recommended_mode = if !ech_supported {
+        None
+    } else if can_force_direct {
+        Some("ech_force_direct")
+    } else if vpn_yielded || proxy_or_vpn_active {
+        Some("smart_auto")
+    } else if is_force_direct || ech_active {
+        Some("system_default")
+    } else {
+        None
+    };
     RescueBannerDecision::Emit {
         reason,
         can_force_direct,
-        show_native_button: can_force_direct,
+        recommended_mode,
+        show_native_button: recommended_mode.is_some(),
         vpn_yielded,
     }
 }

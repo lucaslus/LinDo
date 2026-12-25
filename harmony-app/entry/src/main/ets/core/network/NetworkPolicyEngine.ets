@@ -696,16 +696,20 @@ export class NetworkPolicyEngine {
     confirmedReadKey: string | null = null,
     wasManualRetry: boolean = false,
     dispatchedRateLimitEpoch: number = -1,
-    nowMs: number = Date.now()
+    nowMs: number = Date.now(),
+    allowClearChallengeGates: boolean = true
   ): boolean {
-    NetworkPolicyEngine.resetReadRecoveryCanary();
+    if (allowClearChallengeGates) {
+      NetworkPolicyEngine.resetReadRecoveryCanary();
+    }
     const res: Record<string, Object> | null = HarmonyRustSync.callObj(
       'ug_net_on_healthy_2xx',
       HarmonyRustSync.scopedPrefix() +
         ',"confirmedReadKey":' + HarmonyRustSync.encodeNullableStr(confirmedReadKey) +
         ',"wasManualRetry":' + (wasManualRetry ? 'true' : 'false') +
         ',"dispatchedRateLimitEpoch":' + HarmonyRustSync.encodeInt(dispatchedRateLimitEpoch) +
-        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) + '}'
+        ',"nowMs":' + HarmonyRustSync.encodeInt(nowMs) +
+        ',"allowClearChallengeGates":' + (allowClearChallengeGates ? 'true' : 'false') + '}'
     );
     return readBool(res, 'confirmedChallenge', false);
   }
@@ -770,6 +774,11 @@ export class NetworkPolicyEngine {
   static isVerifyAttentionNeeded(): boolean {
     const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus();
     return st !== null && readBool(st, 'verifyAttentionNeeded', false);
+  }
+
+  static hasUnresolvedForegroundWriteChallenge(): boolean {
+    const st: Record<string, Object> | null = NetworkPolicyEngine.queryStatus();
+    return st !== null && readBool(st, 'hasUnresolvedForegroundWriteChallenge', false);
   }
 
   static setVerifyAttentionNeeded(needed: boolean): void {

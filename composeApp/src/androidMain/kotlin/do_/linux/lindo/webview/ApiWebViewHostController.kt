@@ -512,10 +512,18 @@ internal suspend fun MainActivity.executeHttpViaRustBridgeEngine(
     // Rust `BridgeEngine::new_for_app` shares the canonical `Cf429AdaptiveClassifierState`,
     // `CfClearanceAuthority`, `ChallengeLoopDetectorState`, and `VerifyCoordinatorState` with
     // Android's `NetworkPolicyEngine`. Mirror the passive UI attention badge using the canonical
-    // classifier threshold (>= 2 session hits) and clear it on healthy foreground 2xx (JSON or 204/empty).
-    val isHealthyForeground2xx = !isBackground && status in 200..299 && !isChallenge &&
+    // classifier threshold (>= 2 session hits) and clear it only on genuinely healthy foreground
+    // 2xx (excluding silent timings, active 429 read backoffs, and unresolved write challenges).
+    val isHealthyForeground2xx = !isBackground && !isSilentTiming && status in 200..299 && !isChallenge &&
         (isJsonOk || status == 204 || trimmedRawBody.isEmpty())
-    if (isHealthyForeground2xx) {
+    val hasUnresolvedWriteChallenge = isRead && (
+        NetworkPolicyEngine.backgroundChallengeTracker.hasUnresolvedWriteChallenges() ||
+            NetworkPolicyEngine.hasUnresolvedForegroundWriteChallenge()
+        )
+    if (isHealthyForeground2xx &&
+        !NetworkPolicyEngine.cf429Classifier.isBackingOffOrHasPendingRead() &&
+        !hasUnresolvedWriteChallenge
+    ) {
         if (NetworkPolicyEngine.verifyAttentionNeeded) {
             NetworkPolicyEngine.updateVerifyAttentionNeeded(false)
         }

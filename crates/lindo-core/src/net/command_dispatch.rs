@@ -39,18 +39,23 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             } else {
                 crate::domains::verify_routing::RescueReason::WidgetBlocked
             };
-            match crate::domains::verify_routing::decide_rescue_banner(
+            let ech_active = arg_bool(args, "echActive", false);
+            let vpn_yielded = arg_bool(args, "vpnYielded", false);
+            let proxy_or_vpn = arg_bool(args, "proxyOrVpnActive", !ech_active || vpn_yielded);
+            match crate::domains::verify_routing::decide_rescue_banner_with_proxy(
                 reason,
                 arg_bool(args, "echSupported", true),
-                arg_bool(args, "echActive", false),
+                ech_active,
                 arg_str(args, "echMode").unwrap_or("smart_auto"),
-                arg_bool(args, "vpnYielded", false),
+                vpn_yielded,
+                proxy_or_vpn,
             ) {
                 crate::domains::verify_routing::RescueBannerDecision::SuppressEmptyBanner => {
                     json!({ "emit": false, "suppressed": true })
                 }
                 crate::domains::verify_routing::RescueBannerDecision::Emit {
                     can_force_direct,
+                    recommended_mode,
                     show_native_button,
                     vpn_yielded,
                     ..
@@ -58,6 +63,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
                     "emit": true,
                     "suppressed": false,
                     "canForceDirect": can_force_direct,
+                    "recommendedMode": recommended_mode,
                     "showNativeButton": show_native_button,
                     "vpnYielded": vpn_yielded,
                 }),
@@ -203,6 +209,7 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_bool(args, "hasIpv4Route", true),
             arg_bool(args, "canBindPhys", false),
         ),
+        "ug_recommend_network_mode" => recommend_network_mode(args),
         "ug_post_login_settle_evaluate" => {
             let page_finished = args.get("pageFinishedElapsedMs").and_then(Value::as_i64);
             evaluate_post_login_settle(
@@ -1780,15 +1787,18 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             let was_manual = arg_bool(args, "wasManualRetry", false);
             let dispatched_epoch = arg_i64(args, "dispatchedRateLimitEpoch", -1);
             let now = now_arg(args);
+            let allow_clear_challenge_gates = arg_bool(args, "allowClearChallengeGates", true);
 
             scope.api_bucket.lock().unwrap().on_success_2xx();
-            let confirmed = {
+            let confirmed = if allow_clear_challenge_gates {
                 let mut cls = scope.classifier.lock().unwrap();
                 if let Some(k) = confirmed_key {
                     cls.confirm(Some(k), now, was_manual)
                 } else {
                     !cls.has_pending_read()
                 }
+            } else {
+                false
             };
             let mut net = scope.net.lock().unwrap();
             if confirmed {

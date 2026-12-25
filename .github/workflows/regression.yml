@@ -54,6 +54,13 @@ jobs:
           node --test scripts/test-desktop-webview-bridge.mjs scripts/test-passive-session-expiry.mjs scripts/test-web-verification-probe.mjs scripts/test-web-login-session-probe.mjs scripts/test-android-login-frame-layout.mjs
           python3 -m unittest scripts/test_render_download_matrix.py
 
+      - name: Verify lindo-ui Design System SSOT invariants
+        if: runner.os == 'Linux'
+        working-directory: lindo-ui
+        run: |
+          npm run verify:ssot
+          npm run test:ssot
+
       - name: Install Linux WebKitGTK & BoringSSL dependencies for Rust tests
         if: runner.os == 'Linux'
         run: |
@@ -109,6 +116,15 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: native-ech
         run: cargo test --locked
+
+      - name: Run HarmonyOS ArkTS offline typecheck, Hypium, regressions & parity probes
+        if: runner.os == 'Linux'
+        run: |
+          node scripts/test-harmony-typecheck.cjs
+          bash scripts/build_host_core_napi.sh
+          node scripts/test-harmony-hypium-offline.cjs
+          node scripts/test-harmony-regressions.cjs
+          node scripts/test-harmony-parity-probes.cjs
 
       - name: macOS WebKit appearance, session & upgrade cookie contracts
         if: runner.os == 'macOS'

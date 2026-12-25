@@ -754,6 +754,35 @@ fn step_fetch_topic_feed(
         return DiscourseStepOutput::Error { error: err };
     }
     let topics = parse_topic_list_root(scope, &root, false);
+    let stage = step_state
+        .and_then(|s| s.get("stage").and_then(Value::as_str))
+        .unwrap_or("standard");
+    let page = params.get("page").and_then(Value::as_i64).unwrap_or(0);
+    let has_category = params
+        .get("categoryId")
+        .and_then(Value::as_i64)
+        .is_some_and(|v| v > 0);
+    // LD-199: Discourse `/c/{slug}/{cid}/l/new.json` returns an empty list for muted categories
+    // (e.g. 跳蚤市场). Fall back once to `order=created` so muted categories still show newest topics.
+    if stage == "standard" && sort == "new" && has_category && page == 0 && topics.is_empty() {
+        let mut fallback_params = params.clone();
+        if let Some(obj) = fallback_params.as_object_mut() {
+            obj.insert("sort".to_string(), json!("latest"));
+            obj.insert("order".to_string(), json!("created"));
+        }
+        if let Ok((_, fallback_url)) = build_feed_request_url(&fallback_params) {
+            let mut req =
+                HttpRequestSpec::get(fallback_url, "fetch_topic_feed_muted_new_fallback")
+                    .with_background(background);
+            if single_attempt {
+                req = req.with_header("X-LinDo-Single-Attempt", "1");
+            }
+            return DiscourseStepOutput::Http {
+                request: req,
+                next_state: json!({ "stage": "muted_new_fallback", "sort": "new" }),
+            };
+        }
+    }
     let has_more = has_next_topic_list_page(&root, topics.len());
     let more_url = root
         .get("topic_list")
@@ -765,6 +794,7 @@ fn step_fetch_topic_feed(
             "hasMore": has_more,
             "moreTopicsUrl": more_url,
             "sourceFormat": "topic_list",
+            "mutedCategoryNewFallback": stage == "muted_new_fallback",
         }),
     }
 }

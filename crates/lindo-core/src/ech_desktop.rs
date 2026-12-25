@@ -1311,6 +1311,19 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     let had_running_gateway = lindo_ech::current_gateway_port() > 0;
 
     let mut env = detect_net_env();
+    // Propagate active system proxy spec for third-party non-forum hosts (e.g. GitHub/Google OAuth)
+    // when running in `EchDirect` without VPN/TUN bypass so external auth stays reachable.
+    let third_party_spec = match build_system_route_for_env(&env) {
+        GatewayRouteMode::SystemPassThroughSpec { spec } => spec,
+        GatewayRouteMode::SystemPassThrough {
+            http_proxy: Some(addr),
+        } => SystemProxySpec::Proxy {
+            proxy: UpstreamProxy::from_socket_addr(addr),
+            bypass: parse_proxy_bypass_list(&env.proxy_bypass),
+        },
+        _ => SystemProxySpec::Direct,
+    };
+    lindo_ech::set_third_party_proxy_spec(third_party_spec);
     let supported = is_platform_supported();
     if supported {
         env.upstream_fake_ip = system_fake_ip(mode, &env, true);
@@ -1831,6 +1844,97 @@ pub fn notify_network_route_changed() {
 
 pub fn notify_ui_ech_updated(app: &CoreHostHandle, snap: &EchDesktopSnapshot) {
     let _ = app.emit("lindo://ech-updated", snap);
+}
+
+#[derive(Clone)]
+struct CachedNetworkProbeAdvice {
+    signature: String,
+    mode: String,
+    fetched_at: Instant,
+    advice: Value,
+}
+
+static LAST_NETWORK_PROBE_ADVICE: OnceLock<Mutex<Option<CachedNetworkProbeAdvice>>> =
+    OnceLock::new();
+const NETWORK_PROBE_CACHE_TTL: Duration = Duration::from_secs(15);
+
+/// Runs the privacy-safe parallel two-path `/cdn-cgi/trace` probe (`direct_ech` vs `system_route`)
+/// and evaluates the canonical `recommend_network_mode` decision table. Results are cached for 15s
+/// per `(network_signature, current_mode)` unless `force == true`.
+pub fn probe_and_recommend_desktop_network(
+    current_mode_pref: &str,
+    force: bool,
+) -> Result<Value, String> {
+    let mode = EchRoutingMode::from_pref(current_mode_pref);
+    let env = detect_net_env();
+    let sig = env.signature();
+    let cache_lock = LAST_NETWORK_PROBE_ADVICE.get_or_init(|| Mutex::new(None));
+    if !force {
+        if let Some(cached) = cache_lock.lock().unwrap().as_ref() {
+            if cached.signature == sig
+                && cached.mode == mode.as_str()
+                && cached.fetched_at.elapsed() < NETWORK_PROBE_CACHE_TTL
+            {
+                return Ok(cached.advice.clone());
+            }
+        }
+    }
+
+    let system_proxy_spec = match build_system_route_for_env(&env) {
+        GatewayRouteMode::SystemPassThroughSpec { spec } => spec,
+        GatewayRouteMode::SystemPassThrough {
+            http_proxy: Some(addr),
+        } => SystemProxySpec::Proxy {
+            proxy: UpstreamProxy::from_socket_addr(addr),
+            bypass: parse_proxy_bypass_list(&env.proxy_bypass),
+        },
+        _ => SystemProxySpec::Direct,
+    };
+    let phys_handle = env.phys_if_index as u64;
+    let can_bind_phys = if env.tun_active {
+        phys_handle > 0 && lindo_ech::net_bind::can_bind_network(phys_handle)
+    } else {
+        true
+    };
+    let listen_port = lindo_ech::current_gateway_port();
+    let report = lindo_ech::probe_network_environment_blocking(
+        lindo_ech::net_probe::NetProbeOptions {
+            phys_handle,
+            tun_active: env.tun_active,
+            can_bind_phys,
+            system_proxy_spec: system_proxy_spec.clone(),
+            third_party_proxy_spec: system_proxy_spec,
+            listen_port,
+        },
+    )?;
+
+    #[cfg(target_os = "windows")]
+    let windows_pinned_port = windows_webview_gateway_port().unwrap_or(listen_port) as u64;
+    #[cfg(not(target_os = "windows"))]
+    let windows_pinned_port = 1u64;
+
+    let input = serde_json::json!({
+        "currentMode": mode.as_str(),
+        "hasSysProxy": env.sys_proxy,
+        "tunActive": env.tun_active,
+        "hasProxyOrVpn": env.has_proxy_or_vpn(),
+        "canBindPhys": can_bind_phys,
+        "isWindows": cfg!(target_os = "windows"),
+        "windowsPinnedPort": windows_pinned_port,
+        "directEch": report.direct_ech,
+        "systemRoute": report.system_route,
+    });
+    let mut advice = crate::net::ech_routing::recommend_network_mode(&input);
+    if let Some(obj) = advice.as_object_mut() {
+        obj.insert("elapsedMs".to_string(), serde_json::json!(report.elapsed_ms));
+    }
+    *cache_lock.lock().unwrap() = Some(CachedNetworkProbeAdvice {
+        signature: sig,
+        mode: mode.as_str().to_string(),
+        fetched_at: Instant::now(),
+        advice: advice.clone(),
+    });
+    Ok(advice)
 }
 
 #[cfg(test)]

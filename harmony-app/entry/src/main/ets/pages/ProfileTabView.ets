@@ -848,7 +848,7 @@ export struct ProfileTabView {
   private earnedBadgesTotalGrants(): number {
     let total: number = 0;
     for (let i = 0; i < this.userBadges.length; i++) {
-      total += Math.max(1, this.userBadges[i].grantCount);
+      total += Math.max(1, this.userBadges[i].earnedCount);
     }
     return total;
   }
@@ -2409,8 +2409,8 @@ export struct ProfileTabView {
                       .padding({ left: 6, right: 6, top: 1, bottom: 1 })
                       .borderRadius(6)
                       .backgroundColor(UniversalBadgeEngine.badgeTierColor(b.badgeTypeId))
-                    if (b.grantCount > 1) {
-                      Text('×' + b.grantCount.toString())
+                    if (b.earnedCount > 1) {
+                      Text('×' + b.earnedCount.toString())
                         .fontSize(11.5)
                         .fontColor(this.palette.inkSecondary)
                     }

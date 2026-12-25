@@ -644,6 +644,9 @@ pub fn recent_forum_proxy_stage() -> Option<&'static str> {
 
 // Cross-platform recent observation for Turnstile challenge tunnels (`challenges.cloudflare.com`).
 // Diagnostic and stall-guidance only; valid across EchDirect and system proxy/TUN pass-through.
+// Tracks primary `challenges.cloudflare.com` separately from auxiliary shards (`*.challenges.cloudflare.com`
+// such as `brunhild.challenges.cloudflare.com`) so a transient NXDOMAIN/reset on an auxiliary shard
+// never overwrites a healthy primary Turnstile tunnel and never triggers false `broken_tunnel_fast`.
 mod challenge_tunnel {
     use super::*;
     use std::time::Instant;
@@ -654,7 +657,19 @@ mod challenge_tunnel {
         stage: &'static str,
     }
 
-    static LAST: parking_lot::Mutex<Option<Observation>> = parking_lot::Mutex::new(None);
+    struct Slots {
+        primary: Option<Observation>,
+        aux: Option<Observation>,
+    }
+
+    static SLOTS: parking_lot::Mutex<Slots> = parking_lot::Mutex::new(Slots {
+        primary: None,
+        aux: None,
+    });
+
+    pub(super) fn is_primary_challenge_host(host: &str) -> bool {
+        crate::ca::normalize_host(host) == "challenges.cloudflare.com"
+    }
 
     pub(super) fn is_challenge_host(host: &str) -> bool {
         let clean = crate::ca::normalize_host(host);
@@ -662,41 +677,77 @@ mod challenge_tunnel {
             || clean.ends_with(".challenges.cloudflare.com")
     }
 
-    pub(super) fn begin(host: &str, port: u16) -> Option<Instant> {
+    pub(super) fn begin(host: &str, port: u16) -> Option<(Instant, bool)> {
         if port != 443 || !is_challenge_host(host) {
             return None;
         }
-        let mut last = LAST.lock();
+        let is_primary = is_primary_challenge_host(host);
+        let mut slots = SLOTS.lock();
         let started = Instant::now();
-        *last = Some(Observation {
+        let obs = Observation {
             generation: net_bind::network_gen(),
             started,
             stage: "connecting",
-        });
-        Some(started)
+        };
+        if is_primary {
+            slots.primary = Some(obs);
+        } else {
+            slots.aux = Some(obs);
+        }
+        Some((started, is_primary))
     }
 
-    pub(super) fn update(attempt: Option<Instant>, stage: &'static str) {
-        let Some(started) = attempt else { return };
-        if let Some(last) = LAST.lock().as_mut().filter(|last| last.started == started) {
-            last.stage = stage;
+    pub(super) fn update(attempt: Option<(Instant, bool)>, stage: &'static str) {
+        let Some((started, is_primary)) = attempt else {
+            return;
+        };
+        let mut slots = SLOTS.lock();
+        let target = if is_primary {
+            &mut slots.primary
+        } else {
+            &mut slots.aux
+        };
+        if let Some(obs) = target.as_mut().filter(|o| o.started == started) {
+            obs.stage = stage;
         }
     }
 
     pub(super) fn recent() -> Option<(Instant, &'static str)> {
-        LAST.lock()
-            .as_ref()
-            .filter(|last| {
-                last.generation == net_bind::network_gen()
-                    && last.started.elapsed() < Duration::from_secs(45)
-            })
-            .map(|last| (last.started, last.stage))
+        let cur_gen = net_bind::network_gen();
+        let slots = SLOTS.lock();
+        let fresh = |obs: &Option<Observation>| {
+            obs.as_ref()
+                .filter(|o| o.generation == cur_gen && o.started.elapsed() < Duration::from_secs(45))
+                .map(|o| (o.started, o.stage))
+        };
+        if let Some(primary) = fresh(&slots.primary) {
+            return Some(primary);
+        }
+        // Only fall back to auxiliary shards when no primary `challenges.cloudflare.com` tunnel
+        // exists yet, and never surface `dns_nxdomain` shard misses as a broken Turnstile tunnel.
+        fresh(&slots.aux).filter(|(_, stage)| *stage != "dns_nxdomain")
     }
 
     #[cfg(test)]
     pub(super) fn clear_for_test() {
-        *LAST.lock() = None;
+        let mut slots = SLOTS.lock();
+        slots.primary = None;
+        slots.aux = None;
     }
+}
+
+static THIRD_PARTY_PROXY_SPEC: parking_lot::RwLock<SystemProxySpec> =
+    parking_lot::RwLock::new(SystemProxySpec::Direct);
+
+/// Configures the optional system proxy used for non-forum third-party hosts (e.g. `github.com`
+/// OAuth, external embeds) while running in `EchDirect` mode without VPN/TUN bypass.
+/// Forum & Cloudflare challenge origins always stay on direct ECH/DoH so `cf_clearance` IP matches.
+pub fn set_third_party_proxy_spec(spec: SystemProxySpec) {
+    *THIRD_PARTY_PROXY_SPEC.write() = spec;
+}
+
+pub fn current_third_party_proxy_spec() -> SystemProxySpec {
+    THIRD_PARTY_PROXY_SPEC.read().clone()
 }
 
 pub fn recent_challenge_tunnel_stage() -> Option<&'static str> {
@@ -708,6 +759,24 @@ pub fn recent_challenge_tunnel_stage() -> Option<&'static str> {
 pub fn challenge_tunnel_since(opened: std::time::Instant) -> Option<(Duration, &'static str)> {
     let (started, stage) = challenge_tunnel::recent()?;
     Some((started.checked_duration_since(opened)?, stage))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_challenge_tunnel_for_test() {
+    challenge_tunnel::clear_for_test();
+}
+
+#[cfg(test)]
+pub(crate) fn begin_challenge_tunnel_for_test(host: &str, port: u16) -> Option<(std::time::Instant, bool)> {
+    challenge_tunnel::begin(host, port)
+}
+
+#[cfg(test)]
+pub(crate) fn update_challenge_tunnel_for_test(
+    attempt: Option<(std::time::Instant, bool)>,
+    stage: &'static str,
+) {
+    challenge_tunnel::update(attempt, stage);
 }
 
 pub struct GatewayServer {
@@ -1183,13 +1252,17 @@ async fn handle_proxy_client(
             GatewayRouteMode::SystemPassThroughSpec { spec } => {
                 connect_passthrough_with_spec(&host, port, &spec, listen_port).await
             }
-            GatewayRouteMode::EchDirect => connect_tunnel_target(&doh, &host, port).await?,
+            GatewayRouteMode::EchDirect => {
+                connect_tunnel_target(&doh, &host, port, listen_port).await?
+            }
         };
         let mut remote_stream = match remote {
             Ok(s) => s,
             Err(err_msg) => {
                 let fail_stage = if err_msg.starts_with("upstream proxy rejected CONNECT:") {
                     "connect_rejected"
+                } else if err_msg.contains("dns_nxdomain") {
+                    "dns_nxdomain"
                 } else if err_msg.contains("timeout") {
                     "connect_timeout"
                 } else {
@@ -1340,7 +1413,7 @@ pub(crate) async fn connect_passthrough_with_spec(
     }
 }
 
-async fn connect_direct_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
+pub(crate) async fn connect_direct_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     let resolved = tokio::net::lookup_host((host, port))
         .await
         .map_err(|e| format!("passthrough dns failed for {host}:{port}: {e}"))?;
@@ -2167,14 +2240,22 @@ async fn connect_tunnel_target(
     doh: &DohResolver,
     host: &str,
     port: u16,
+    listen_port: u16,
 ) -> Result<Result<TcpStream, String>, String> {
     let bypass = net_bind::bypass_vpn();
-    // Third-party hosts (embeds, external images, pages opened in the in-app browser) have nothing
-    // to do with linux.do's clearance. Give them the OS route (unbound socket, so a VPN/TUN the user
-    // installed still carries them) and OS DNS, keeping Fake-IP (198.18.0.0/15) answers because the
-    // TUN / soft-router owns those flows. IP literals are left on the fail-closed path below: they
-    // cannot be classified, and a Fake-IP literal is meaningless outside the OS resolver anyway.
+    // Third-party hosts (embeds, external images, GitHub/Google OAuth pages) have nothing to do
+    // with linux.do's clearance. When running under `EchDirect` on a host that has a system HTTP
+    // proxy (without VPN/TUN bypass), honor that system proxy for third-party hosts so OAuth and
+    // external links keep working while forum & Turnstile stay pinned to direct ECH/DoH.
     if host.parse::<IpAddr>().is_err() && !tunnel_requires_forum_egress(host) {
+        if !bypass {
+            let third_party_spec = current_third_party_proxy_spec();
+            if !matches!(third_party_spec, SystemProxySpec::Direct) {
+                return Ok(
+                    connect_passthrough_with_spec(host, port, &third_party_spec, listen_port).await,
+                );
+            }
+        }
         return Ok(connect_direct_tcp(host, port).await);
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
@@ -2195,14 +2276,18 @@ async fn connect_tunnel_target(
     }
 
     let mut addrs: Vec<SocketAddr> = Vec::new();
-    if let Ok(clean_ips) = doh.resolve_clean_a(host).await {
-        for ip in clean_ips {
-            let sa = SocketAddr::new(IpAddr::V4(ip), port);
-            if !addrs.contains(&sa) {
-                addrs.push(sa);
+    let doh_err = match doh.resolve_clean_a(host).await {
+        Ok(clean_ips) => {
+            for ip in clean_ips {
+                let sa = SocketAddr::new(IpAddr::V4(ip), port);
+                if !addrs.contains(&sa) {
+                    addrs.push(sa);
+                }
             }
+            None
         }
-    }
+        Err(err) => Some(err),
+    };
     let had_doh_candidates = !addrs.is_empty();
     // When bypass_vpn is enabled, NEVER fall back to OS DNS (which yields Clash 198.18.x.x FakeIPs
     // or VPN-polluted routes, causing physical-interface blackholes and cross-NIC IP split).
@@ -2210,12 +2295,13 @@ async fn connect_tunnel_target(
         append_os_dns_tunnel_fallbacks(&mut addrs, &[], host, port).await;
     }
     if addrs.is_empty() {
+        let detail = doh_err.as_deref().unwrap_or("empty answer");
         return Ok(Err(if bypass {
             format!(
-                "DoH resolution failed for tunnel {host}:{port} (OS DNS fallback disabled under bypass_vpn)"
+                "DoH resolution failed for tunnel {host}:{port} ({detail}; OS DNS fallback disabled under bypass_vpn)"
             )
         } else {
-            format!("dns resolution failed for tunnel {host}:{port}")
+            format!("dns resolution failed for tunnel {host}:{port} ({detail})")
         }));
     }
 
@@ -2648,11 +2734,11 @@ mod tests {
         assert_eq!(recent_challenge_tunnel_stage(), Some("established"));
         challenge_tunnel::update(Some(a2), "closed_before_reply");
         assert_eq!(recent_challenge_tunnel_stage(), Some("closed_before_reply"));
-        let next_window = a2 + Duration::from_millis(1);
+        let next_window = a2.0 + Duration::from_millis(1);
         assert_eq!(challenge_tunnel_since(next_window), None);
-        assert_eq!(challenge_tunnel_since(a2), Some((Duration::ZERO, "closed_before_reply")));
+        assert_eq!(challenge_tunnel_since(a2.0), Some((Duration::ZERO, "closed_before_reply")));
         challenge_tunnel::update(Some(a2), "exchanged");
-        assert_eq!(challenge_tunnel_since(a2), Some((Duration::ZERO, "exchanged")));
+        assert_eq!(challenge_tunnel_since(a2.0), Some((Duration::ZERO, "exchanged")));
         assert_eq!(recent_challenge_tunnel_stage(), Some("exchanged"));
 
         challenge_tunnel::clear_for_test();

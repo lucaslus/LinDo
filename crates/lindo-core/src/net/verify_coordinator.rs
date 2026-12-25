@@ -662,16 +662,31 @@ pub struct VerifyCoordinatorState {
 
 impl VerifyCoordinatorState {
     fn expire_cooldowns(&mut self, now_ms: i64) {
-        if self.cooldown_until_ms > 0 && now_ms >= self.cooldown_until_ms {
-            self.cooldown_until_ms = 0;
-            self.cooldown_is_ineffective = false;
-            self.unresolved_ineffective_clearance = false;
-            self.consecutive_failures = 0;
-            self.failure_counted_round = None;
-            self.ineffective_strikes = 0;
+        if self.cooldown_until_ms > 0 {
+            let max_cool = if self.cooldown_is_ineffective {
+                VERIFY_INEFFECTIVE_COOLDOWN_MS
+            } else {
+                VERIFY_FAILURE_COOLDOWN_MS
+            };
+            if self.cooldown_until_ms.saturating_sub(now_ms) > max_cool {
+                self.cooldown_until_ms = now_ms.saturating_add(max_cool);
+            }
+            if now_ms >= self.cooldown_until_ms {
+                self.cooldown_until_ms = 0;
+                self.cooldown_is_ineffective = false;
+                self.unresolved_ineffective_clearance = false;
+                self.consecutive_failures = 0;
+                self.failure_counted_round = None;
+                self.ineffective_strikes = 0;
+            }
         }
-        if self.silent_backoff_until_ms > 0 && now_ms >= self.silent_backoff_until_ms {
-            self.silent_backoff_until_ms = 0;
+        if self.silent_backoff_until_ms > 0 {
+            if self.silent_backoff_until_ms.saturating_sub(now_ms) > VERIFY_SILENT_BACKOFF_MS {
+                self.silent_backoff_until_ms = now_ms.saturating_add(VERIFY_SILENT_BACKOFF_MS);
+            }
+            if now_ms >= self.silent_backoff_until_ms {
+                self.silent_backoff_until_ms = 0;
+            }
         }
     }
 
@@ -734,6 +749,9 @@ impl VerifyCoordinatorState {
             self.clear_user_dismiss();
             return None;
         }
+        if self.user_dismissed_until_ms.saturating_sub(now_ms) > SILENT_USER_DISMISS_SNOOZE_MS {
+            self.user_dismissed_until_ms = now_ms.saturating_add(SILENT_USER_DISMISS_SNOOZE_MS);
+        }
         let remain_ms = self.user_dismissed_until_ms - now_ms;
         if remain_ms > 0 {
             Some(remain_ms)
@@ -744,7 +762,8 @@ impl VerifyCoordinatorState {
     }
 
     pub fn recent_pass_round_for_reply(&self, now_ms: i64) -> Option<i64> {
-        if self.last_passed_round > 0 && now_ms < self.reply_prompt_quiet_until_ms {
+        let remain_ms = self.reply_prompt_quiet_until_ms.saturating_sub(now_ms);
+        if self.last_passed_round > 0 && remain_ms > 0 && remain_ms <= VERIFY_REPLY_PROMPT_QUIET_MS {
             Some(self.last_passed_round)
         } else {
             None
@@ -861,9 +880,10 @@ impl VerifyCoordinatorState {
                     ineffective: false,
                 };
             }
+            let recent_delta_ms = now_ms.saturating_sub(self.last_passed_at_ms);
             if !is_post_pass_replay
                 && self.last_passed_at_ms > 0
-                && (now_ms - self.last_passed_at_ms) <= VERIFY_RECENT_PASS_COALESCE_MS
+                && (0..=VERIFY_RECENT_PASS_COALESCE_MS).contains(&recent_delta_ms)
             {
                 return VerifyJoinDecision::RecentPass {
                     round: self.last_passed_round,

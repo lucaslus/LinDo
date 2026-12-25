@@ -465,17 +465,30 @@ impl DiscourseError {
         } else {
             "http_error"
         };
+        let rate_limited_ms = if status == 429 {
+            crate::unified_net_guard::server_retry_after_ms(None, None, Some(body), crate::bridge::now_epoch_ms() as i64)
+                .and_then(|ms| u64::try_from(ms).ok())
+                .filter(|&ms| ms > 0)
+        } else {
+            None
+        };
         let message_zh = if is_challenge && status != 429 {
             "需要完成站点验证".to_string()
         } else if is_challenge_429 {
             "站点安全检查返回 HTTP 429，请稍后再试".to_string()
+        } else if status == 429 && rate_limited_ms.is_some_and(|ms| ms >= 60_000) {
+            format_rate_limit_wait_zh(rate_limited_ms.unwrap_or(0), false)
         } else {
             raw.as_deref()
                 .map(crate::discourse::error_codec::translate_error_zh)
                 .filter(|s| !s.is_empty())
                 .unwrap_or_else(|| {
                     if status == 429 {
-                        "请求过于频繁，请稍后重试".to_string()
+                        if let Some(ms) = rate_limited_ms {
+                            format_rate_limit_wait_zh(ms, false)
+                        } else {
+                            "请求过于频繁，请稍后重试".to_string()
+                        }
                     } else if is_unauthenticated || status == 401 {
                         "登录态已失效，请重新登录".to_string()
                     } else {
@@ -487,13 +500,6 @@ impl DiscourseError {
             is_challenge || status == 429
         } else {
             status == 0 || status == 429 || status >= 500 || is_challenge
-        };
-        let rate_limited_ms = if status == 429 {
-            crate::unified_net_guard::server_retry_after_ms(None, None, Some(body), crate::bridge::now_epoch_ms() as i64)
-                .and_then(|ms| u64::try_from(ms).ok())
-                .filter(|&ms| ms > 0)
-        } else {
-            None
         };
         Self {
             code: code.to_string(),
@@ -507,6 +513,40 @@ impl DiscourseError {
             rate_limited_ms,
             raw_error: raw,
         }
+    }
+}
+
+/// Formats Discourse HTTP 429 wait durations cleanly in Chinese so multi-hour daily action quotas
+/// (e.g. `Retry-After: 60998` for bookmark/like daily limits) show hours/minutes instead of raw
+/// `60998 秒` or confusing Cloudflare challenge prompts.
+pub fn format_rate_limit_wait_zh(wait_ms: u64, is_challenge_429: bool) -> String {
+    let total_secs = wait_ms.div_ceil(1000).max(1);
+    if is_challenge_429 {
+        return if total_secs >= 60 {
+            let mins = total_secs.div_ceil(60);
+            format!("站点安全检查返回 HTTP 429，请约 {mins} 分钟后再试")
+        } else {
+            format!("站点安全检查返回 HTTP 429，请在 {total_secs} 秒后再试")
+        };
+    }
+    if total_secs >= 3600 {
+        let hours = total_secs / 3600;
+        let mins = (total_secs % 3600) / 60;
+        if mins > 0 {
+            format!("操作已达到社区每日限额，请约 {hours} 小时 {mins} 分钟后再试")
+        } else {
+            format!("操作已达到社区每日限额，请约 {hours} 小时后再试")
+        }
+    } else if total_secs >= 60 {
+        let mins = total_secs / 60;
+        let secs = total_secs % 60;
+        if secs > 0 && mins < 10 {
+            format!("请求过于频繁，请约 {mins} 分 {secs} 秒后再试")
+        } else {
+            format!("请求过于频繁，请约 {mins} 分钟后再试")
+        }
+    } else {
+        format!("请求过于频繁，请在 {total_secs} 秒后再试")
     }
 }
 

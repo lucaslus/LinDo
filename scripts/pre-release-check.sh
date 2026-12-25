@@ -280,6 +280,10 @@ harmony = all_stacks or any(
     f.startswith(("harmony-app/", "crates/lindo-core/", "native-ech/"))
     for f in substantive
 )
+lindo_ui = all_stacks or any(
+    f.startswith("lindo-ui/")
+    for f in substantive
+)
 
 def kt_path_to_fqn(prefix: str, rel: str) -> str:
     sub = rel[len(prefix):]
@@ -420,6 +424,7 @@ print(f"DESKTOP_RUST_CHANGED={'true' if desktop_rust else 'false'}")
 print(f"NATIVE_ECH_CHANGED={'true' if native_ech else 'false'}")
 print(f"COMPOSE_CHANGED={'true' if compose else 'false'}")
 print(f"HARMONY_CHANGED={'true' if harmony else 'false'}")
+print(f"LINDO_UI_CHANGED={'true' if lindo_ui else 'false'}")
 print(f"CHANGED_UNIT_TESTS={shlex.quote(' '.join(sorted(changed_unit)))}")
 print(f"CHANGED_DESKTOP_UI_TESTS={shlex.quote(' '.join(sorted(changed_ui)))}")
 PYDIFF
@@ -595,7 +600,8 @@ check_linux_webkit_scripts() {
     scripts/test-desktop-webview-bridge.mjs \
     scripts/test-passive-session-expiry.mjs \
     scripts/test-web-verification-probe.mjs \
-    scripts/test-web-login-session-probe.mjs || return 1
+    scripts/test-web-login-session-probe.mjs \
+    scripts/test-android-login-frame-layout.mjs || return 1
   bash -n scripts/test-linux-webkit.sh || return 1
   python3 -m py_compile scripts/fixtures/linux-webkit/run.py || return 1
   node --check scripts/fixtures/linux-webkit/journey.js || return 1
@@ -785,16 +791,33 @@ check_harmony_gates() {
     echo "harmony-app/ not present; skipping Harmony gates."
     return 0
   fi
+  node scripts/test-harmony-typecheck.cjs || return 1
   ./scripts/build_host_core_napi.sh || return 1
+  node scripts/test-harmony-hypium-offline.cjs || return 1
   node scripts/test-harmony-regressions.cjs || return 1
   node scripts/test-harmony-parity-probes.cjs || return 1
   node scripts/test-harmony-static-gates.mjs || return 1
 }
 
+check_lindo_ui_ssot() {
+  cd "$ROOT_DIR/lindo-ui" || return 1
+  if [[ ! -f "package.json" ]]; then
+    return 0
+  fi
+  npm run verify:ssot || return 1
+  npm run test:ssot || return 1
+}
+
 if [[ "$HARMONY_CHANGED" == "true" ]]; then
-  run_gate "HarmonyOS N-API + regressions + parity + DevEco ArkTS/CodeLinter" check_harmony_gates
+  run_gate "HarmonyOS typecheck + N-API + Hypium + regressions + parity + DevEco ArkTS/CodeLinter" check_harmony_gates
 else
-  skip_gate "HarmonyOS N-API + regressions + parity + DevEco ArkTS/CodeLinter" "no non-version Harmony changes since $DETECTED_BASE_REF"
+  skip_gate "HarmonyOS typecheck + N-API + Hypium + regressions + parity + DevEco ArkTS/CodeLinter" "no non-version Harmony changes since $DETECTED_BASE_REF"
+fi
+
+if [[ "$LINDO_UI_CHANGED" == "true" ]]; then
+  run_gate "lindo-ui Design System SSOT verification & tests" check_lindo_ui_ssot
+else
+  skip_gate "lindo-ui Design System SSOT verification & tests" "no non-version lindo-ui changes since $DETECTED_BASE_REF"
 fi
 
 if [[ "$WITH_DESKTOP_SCREENSHOTS" == "true" ]]; then

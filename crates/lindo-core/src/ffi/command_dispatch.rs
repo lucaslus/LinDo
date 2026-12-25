@@ -168,6 +168,17 @@ pub(super) async fn dispatch_ffi_command_with_state_path(
             let snap = engine.switch_site_window_to_force_direct(host).await;
             serde_json::to_value(snap).map_err(|e| e.to_string())
         }
+        "switch_site_window_network_mode" => {
+            let target_mode = args
+                .get("targetMode")
+                .or_else(|| args.get("mode"))
+                .and_then(Value::as_str)
+                .unwrap_or("ech_force_direct");
+            let snap = engine
+                .switch_site_window_network_mode(host, target_mode)
+                .await;
+            serde_json::to_value(snap).map_err(|e| e.to_string())
+        }
         "clear_pending_qr_deeplink" => {
             engine.clear_pending_qr_deeplink();
             Ok(Value::Null)

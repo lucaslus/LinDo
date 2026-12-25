@@ -20,6 +20,8 @@ export const APP_STORAGE_BRIDGE_MASK_VISIBLE: string = 'lindoBridgeMaskVisible';
 export const APP_STORAGE_BRIDGE_MASK_MESSAGE: string = 'lindoBridgeMaskMessage';
 export const APP_STORAGE_BRIDGE_MASK_DARK: string = 'lindoBridgeMaskDark';
 export const APP_STORAGE_BRIDGE_RESCUE_VISIBLE: string = 'lindoBridgeRescueVisible';
+export const APP_STORAGE_BRIDGE_RESCUE_MODE: string = 'lindoBridgeRescueMode';
+export const APP_STORAGE_BRIDGE_RESCUE_LABEL: string = 'lindoBridgeRescueLabel';
 export const APP_STORAGE_BRIDGE_MODAL_URL: string = 'lindoBridgeModalUrl';
 export const APP_STORAGE_BRIDGE_MODAL_LOADING: string = 'lindoBridgeModalLoading';
 export const APP_STORAGE_BRIDGE_VERIFY_PILL: string = 'lindoBridgeVerifyPillVisible';
@@ -118,6 +120,8 @@ export class HarmonyLindoWebViewHost {
       AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_MASK_MESSAGE, '');
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_MASK_DARK, true);
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
+      AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_RESCUE_MODE, 'ech_force_direct');
+      AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_RESCUE_LABEL, '切换内置直连');
       AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_MODAL_URL, '');
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_MODAL_LOADING, false);
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_VERIFY_PILL, false);
@@ -852,6 +856,14 @@ export class HarmonyLindoWebViewHost {
       const visible: boolean = readBool(rec, 'visible', false);
       this.rescueBtnVisible = visible;
       this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, visible);
+      if (visible) {
+        const recMode: string = readStr(rec, 'recommendedMode', 'ech_force_direct').trim() || 'ech_force_direct';
+        const recLabel: string = recMode === 'smart_auto'
+          ? '切换代理优先'
+          : (recMode === 'system_default' ? '跟随系统网络' : '切换内置直连');
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, recMode);
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, recLabel);
+      }
       return;
     }
     if (eventName === 'lindo://cf-attention-needed') {
@@ -1401,6 +1413,17 @@ export class HarmonyLindoWebViewHost {
     if (method === 'setRescueButton') {
       this.rescueBtnVisible = readBool(params, 'visible', false);
       this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, this.rescueBtnVisible);
+      if (this.rescueBtnVisible) {
+        const targetMode: string = readStr(params, 'targetMode', 'ech_force_direct').trim() || 'ech_force_direct';
+        const customLabel: string = readStr(params, 'label', '').trim();
+        const label: string = customLabel.length > 0
+          ? customLabel
+          : (targetMode === 'smart_auto'
+            ? '切换代理优先'
+            : (targetMode === 'system_default' ? '跟随系统网络' : '切换内置直连'));
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, targetMode);
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, label);
+      }
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }

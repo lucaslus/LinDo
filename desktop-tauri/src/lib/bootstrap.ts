@@ -30,7 +30,9 @@ BootstrapPayload,
 ClearLocalCachesResult,
 DesktopUpdateInfo,
 EchDesktopSnapshot,
+EchRoutingModePref,
 LocalDraftRecord,
+NetworkModeRecommendation,
 PinnedTopicRecord,
 SiteHttpResponse,
 UserPreferences,
@@ -302,12 +304,22 @@ export async function recheckEchStatus(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("recheck_ech_status");
 }
 
+export async function probeAndRecommendNetwork(force = true): Promise<NetworkModeRecommendation> {
+  return invoke<NetworkModeRecommendation>("probe_and_recommend_network", { force });
+}
+
 export async function scanVpnBypassClients(): Promise<VpnBypassScanReport> {
   return invoke<VpnBypassScanReport>("scan_vpn_bypass_clients");
 }
 
 export async function switchToForceDirectAndRetrySiteWindow(): Promise<EchDesktopSnapshot> {
   return invoke<EchDesktopSnapshot>("switch_to_force_direct_and_retry_site_window");
+}
+
+export async function switchNetworkModeAndRetrySiteWindow(
+  targetMode: EchRoutingModePref
+): Promise<EchDesktopSnapshot> {
+  return invoke<EchDesktopSnapshot>("switch_network_mode_and_retry_site_window", { targetMode });
 }
 
 export async function recordReadFloorInRust(topicId: number, floor: number): Promise<void> {

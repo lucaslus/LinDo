@@ -231,7 +231,8 @@ export function useDirectChatUnread(
       let localDeferMs = 0;
       try {
         // A timer must never claim an interactive request just because the chat tab is open.
-        const next = parseDirectChatSnapshot(await fetchChatChannels(owner, interactive), userId!);
+        // Pass plain `username` (NOT composite `${userId}:${username}`) so Rust `ExpectedSession::check` matches.
+        const next = parseDirectChatSnapshot(await fetchChatChannels(username!, interactive), userId!);
         if (disposed) return;
         if (!next) {
           diagLog("WARN", "NETWORK", "ChatList", "会话列表未更新", "reason=invalid_channels_or_tracking");

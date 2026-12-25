@@ -403,11 +403,9 @@ internal fun AndroidWebLoginModal(
         echSnap,
         do_.linux.lindo.core.network.EchRoutingPolicy.mode
     )
-    fun switchToForceDirectAndReload() {
+    fun switchNetworkModeAndReload(targetMode: do_.linux.lindo.core.network.EchRoutingMode) {
         modalScope.launch {
-            do_.linux.lindo.core.network.EchRoutingPolicy.selectMode(
-                do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT
-            )
+            do_.linux.lindo.core.network.EchRoutingPolicy.selectMode(targetMode)
             do_.linux.lindo.ech.EchGatewayManager.awaitReconcileAndProxyReady(timeoutMs = 2_500L)
             sawChallenge = false
             challengeResponses = 0
@@ -419,6 +417,8 @@ internal fun AndroidWebLoginModal(
             triggerReload(forceStartUrl = login)
         }
     }
+    fun switchToForceDirectAndReload() =
+        switchNetworkModeAndReload(do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT)
     val effectiveErrorPrimaryLabel = if (pageError == LinDoNetworkCopy.CONNECTION_FAILED.text) {
         LinDoCommonCopy.RETRY.text
     } else {
@@ -489,13 +489,33 @@ internal fun AndroidWebLoginModal(
             }
         } else null,
         headerExtraContent = {
-            val slowProxyChallengeStuck = login &&
+            val isVerificationOrLogin = login || purpose == WebPagePurpose.VERIFICATION
+            val slowProxyChallengeStuck = isVerificationOrLogin &&
                 sawChallenge && challengeWidgetSlow &&
                 proxyOrVpnPresent && !echSnap.active
-            val showWidgetBlocked = login && (challengeWidgetBlocked || slowProxyChallengeStuck)
-            val showChallengeLoop = login && challengeLooping
+            val showWidgetBlocked = isVerificationOrLogin && (challengeWidgetBlocked || slowProxyChallengeStuck)
+            val showChallengeLoop = isVerificationOrLogin && challengeLooping
+            val curEchMode = do_.linux.lindo.core.network.EchRoutingPolicy.mode
+            val reverseTargetMode: do_.linux.lindo.core.network.EchRoutingMode? =
+                if (!canOfferForceDirectSwitch &&
+                    (curEchMode == do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT || echSnap.active)
+                ) {
+                    if (proxyOrVpnPresent || echSnap.vpnLockdownYielded) {
+                        do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO
+                    } else {
+                        do_.linux.lindo.core.network.EchRoutingMode.SYSTEM_DEFAULT
+                    }
+                } else null
             val widgetBlockedHint = if ((showWidgetBlocked || showChallengeLoop) && pageError == null) {
-                if (showWidgetBlocked) {
+                if (reverseTargetMode != null) {
+                    if (reverseTargetMode == do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO) {
+                        if (showChallengeLoop) "直连验证反复跳转，可一键切换代理优先重试"
+                        else "直连验证码受阻，可一键切换代理优先重试"
+                    } else {
+                        if (showChallengeLoop) "直连验证反复跳转，可一键切换跟随系统网络重试"
+                        else "直连验证码受阻，可一键切换跟随系统网络重试"
+                    }
+                } else if (showWidgetBlocked) {
                     AndroidVerificationEnginePolicy.describeChallengeWidgetSubresourceBlocked(
                         vpnOrProxyActive = proxyOrVpnPresent,
                         canForceDirectEch = canOfferForceDirectSwitch,
@@ -510,9 +530,11 @@ internal fun AndroidWebLoginModal(
             } else null
             (widgetBlockedHint ?: loginHint)?.let { hint ->
                 val useForceDirect = widgetBlockedHint != null && proxyOrVpnPresent && canOfferForceDirectSwitch
-                val useReload = widgetBlockedHint != null && !useForceDirect
+                val useReverseMode = widgetBlockedHint != null && !useForceDirect && reverseTargetMode != null
+                val useReload = widgetBlockedHint != null && !useForceDirect && !useReverseMode
                 val bannerAction: (() -> Unit)? = when {
                     useForceDirect -> ::switchToForceDirectAndReload
+                    useReverseMode && reverseTargetMode != null -> ({ switchNetworkModeAndReload(reverseTargetMode) })
                     useReload -> ::triggerReload
                     canRetryLookup -> ({
                         canRetryLookup = false
@@ -525,6 +547,8 @@ internal fun AndroidWebLoginModal(
                     message = hint,
                     actionLabel = when {
                         useForceDirect -> "切换内置直连"
+                        useReverseMode && reverseTargetMode == do_.linux.lindo.core.network.EchRoutingMode.SMART_AUTO -> "切换代理优先"
+                        useReverseMode -> "跟随系统网络"
                         useReload -> "重新加载"
                         canRetryLookup -> "重新确认登录"
                         else -> null
@@ -605,6 +629,9 @@ internal fun AndroidWebLoginModal(
                                 setSupportZoom(true)
                                 builtInZoomControls = true
                                 displayZoomControls = false
+                                if (login || purpose == WebPagePurpose.VERIFICATION) {
+                                    textZoom = 100
+                                }
                             }
                         }
                         runCatching {
@@ -612,7 +639,10 @@ internal fun AndroidWebLoginModal(
                             cm.setAcceptCookie(true)
                             cm.setAcceptThirdPartyCookies(view, true)
                         }
-                        applyModalWebViewTheme(view, surfaceColorArgb, isDark)
+                        // Never enable Chromium algorithmic darkening on login/verification modals
+                        // where Cloudflare Turnstile renders (prevents white-dot/square SVG corruption).
+                        val darkeningEnabled = isDark && !login && purpose != WebPagePurpose.VERIFICATION
+                        applyModalWebViewTheme(view, surfaceColorArgb, darkeningEnabled)
                         val modalConsoleErrorCount = java.util.concurrent.atomic.AtomicInteger(0)
                         val seenModalConsoleErrors = java.util.Collections.synchronizedSet(HashSet<String>())
                         downloadListener?.let { listener -> runCatching { view.setDownloadListener(listener) } }
@@ -989,7 +1019,7 @@ internal fun AndroidWebLoginModal(
                     hostContainer.fitLoginPage = login && fitLoginPage
                     hostContainer.syncIfNeeded(
                         backgroundArgb = surfaceColorArgb,
-                        darkeningEnabled = isDark,
+                        darkeningEnabled = isDark && !login && purpose != WebPagePurpose.VERIFICATION,
                         downloadListener = downloadListener,
                         applyTheme = ::applyModalWebViewTheme
                     )

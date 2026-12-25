@@ -138,6 +138,7 @@ internal fun AndroidBridgeWebModalOverlay(
             }
             if (host.bridgeRescueVisible) {
                 val switching = host.bridgeSwitchingDirect
+                val rescueLabel = host.bridgeRescueLabel.ifBlank { "切换内置直连" }
                 Box(
                     modifier = Modifier
                         .heightIn(min = 44.dp)
@@ -145,16 +146,16 @@ internal fun AndroidBridgeWebModalOverlay(
                         .background(if (switching) accentBg.copy(alpha = 0.6f) else accentBg)
                         .semantics {
                             role = Role.Button
-                            contentDescription = if (switching) "正在切换内置直连" else "切换内置直连"
+                            contentDescription = if (switching) "正在切换网络模式" else rescueLabel
                         }
                         .clickable(enabled = !switching) {
-                            host.switchToForceDirect(onReloadWebView)
+                            host.switchNetworkMode(host.bridgeRescueTargetMode, onReloadWebView)
                         }
                         .padding(horizontal = 12.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (switching) "切换中…" else "切换内置直连",
+                        text = if (switching) "切换中…" else rescueLabel,
                         color = Color.White,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold

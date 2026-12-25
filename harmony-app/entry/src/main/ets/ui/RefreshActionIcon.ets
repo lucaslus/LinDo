@@ -52,7 +52,9 @@ export struct RefreshActionIcon {
   }
 
   private syncMotion(): void {
-    if (!this.loading || !this.animate) {
+    // LD-211: Functional refresh spin must keep rotating while actively loading even when
+    // lightweight/reduced-animation mode is enabled (matching Desktop parity).
+    if (!this.loading) {
       this.stopSpinMotion();
     } else if (this.angle === 0) {
       try {

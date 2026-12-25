@@ -13,6 +13,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { loadFreshHostLindoCoreAddon } = require('./harmony-ets-loader.cjs');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const HARMONY_APP_DIR = path.join(ROOT_DIR, 'harmony-app');
@@ -117,15 +118,11 @@ function createTsLoader() {
   }
 
   let liveRustSyncCalls = 0;
-  let hostRustInvoker = null;
-  const hostAddonPath = path.join(ROOT_DIR, 'crates/lindo-core/target/host-napi/lindo_core_host.node');
-  if (fs.existsSync(hostAddonPath)) {
-    const hostAddon = require(hostAddonPath);
-    hostRustInvoker = (cmd, argsJson) => {
-      liveRustSyncCalls += 1;
-      return hostAddon.callCoreSync(cmd, argsJson);
-    };
-  }
+  const hostAddon = loadFreshHostLindoCoreAddon(ROOT_DIR);
+  const hostRustInvoker = (cmd, argsJson) => {
+    liveRustSyncCalls += 1;
+    return hostAddon.callCoreSync(cmd, argsJson);
+  };
 
   return {
     load,

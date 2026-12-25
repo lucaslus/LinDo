@@ -2105,3 +2105,65 @@ fn bdd_m2_typed_discourse_dtos_eliminate_raw_root_and_site_request_bypasses() {
     .unwrap();
     assert_eq!(explicit_empty_posts["posts"].as_array().unwrap().len(), 0);
 }
+
+#[test]
+fn bdd_muted_category_new_feed_falls_back_to_created_order_and_quota_429_formats_hours() {
+    // LD-199: Muted category `/c/market/10/l/new.json` returns empty on page 0 -> single fallback
+    // to `/c/market/10.json?order=created` so muted categories like 跳蚤市场 never show empty.
+    let mut urls = Vec::new();
+    let feed = run_sans_io_script(
+        "bdd_w2b",
+        "fetch_topic_feed",
+        json!({ "sort": "new", "categoryId": 10, "categorySlug": "market", "page": 0 }),
+        |req| {
+            urls.push(req.url.clone());
+            if req.url.contains("/l/new.json") {
+                HttpResponseInput {
+                    status: 200,
+                    body: r#"{"topic_list":{"topics":[]}}"#.to_string(),
+                    ..Default::default()
+                }
+            } else {
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "topic_list": {
+                            "topics": [{
+                                "id": 9001,
+                                "title": "Muted market newest topic",
+                                "slug": "muted-market-newest-topic",
+                                "posts_count": 1,
+                                "reply_count": 0,
+                                "views": 12,
+                                "like_count": 0,
+                                "category_id": 10,
+                                "created_at": "2026-12-25T01:00:00Z",
+                                "last_posted_at": "2026-12-25T01:00:00Z",
+                                "posters": [{ "user_id": 1, "description": "Original Poster" }]
+                            }]
+                        },
+                        "users": [{ "id": 1, "username": "seller", "avatar_template": "/a.png" }]
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(urls.len(), 2);
+    assert!(urls[0].contains("/c/market/10/l/new.json"));
+    assert!(urls[1].contains("/c/market/10.json"));
+    assert!(urls[1].contains("order=created"));
+    assert_eq!(feed["mutedCategoryNewFallback"], true);
+    assert_eq!(feed["topics"].as_array().unwrap().len(), 1);
+    assert_eq!(feed["topics"][0]["id"], 9001);
+
+    // LD-206: Multi-hour community action quota 429 (`Retry-After: 60998`) formats cleanly as
+    // hours & minutes instead of raw 60998s or Cloudflare challenge text.
+    let quota_msg = lindo_core::discourse::types::format_rate_limit_wait_zh(60_998_000, false);
+    assert!(quota_msg.contains("16 小时 56 分钟"), "unexpected quota msg: {quota_msg}");
+    assert!(quota_msg.contains("社区每日限额"), "unexpected quota msg: {quota_msg}");
+    let cf_msg = lindo_core::discourse::types::format_rate_limit_wait_zh(45_000, true);
+    assert!(cf_msg.contains("45 秒"), "unexpected cf msg: {cf_msg}");
+}

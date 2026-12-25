@@ -1948,12 +1948,13 @@ export class ArkWebApiBridge {
     const upperMethod: string = method.toUpperCase();
     const isRead: boolean = upperMethod === 'GET' || upperMethod === 'HEAD';
     const isSilentTiming: boolean = url.includes('/topics/timings');
+    const isMessageBus: boolean = url.includes('/message-bus/');
     const routeTicket: string = EchGatewayBridge.getRouteTicket();
     const dispatchedCookies: string = this.readCookies();
     const dispatchedT: string = ArkWebApiBridge.extractCookieValue(dispatchedCookies, '_t');
     const dispatchedRateLimitEpoch: number = NetworkPolicyEngine.getRateLimitEpoch();
-    const isEffectiveBg: boolean = isBackground || isPassiveBackgroundPollUrl(upperMethod, url);
-    const isTelemetryPoll: boolean = isSilentTiming || url.includes('/message-bus/');
+    const isTelemetryPoll: boolean = isSilentTiming || isMessageBus;
+    const isEffectiveBg: boolean = isBackground || isTelemetryPoll;
     const startedAtMs: number = Date.now();
     const headersObj: Record<string, string> = {};
     if (rawHeaders !== undefined) {
@@ -2211,12 +2212,27 @@ export class ArkWebApiBridge {
           }
           // Pass `null` confirmedReadKey so Harmony updates local `api_bucket` & cooldown gates
           // without double-confirming the shared `cf_429_classifier` already confirmed by Rust.
-          NetworkPolicyEngine.onHealthy2xx(null, false, dispatchedRateLimitEpoch, Date.now());
-          if (!isSilentTiming && (!isRead || !this.bgChallengeTracker.hasUnresolvedWriteChallenges())) {
+          // Never wipe challenge gates when silent timings or unresolved write challenges remain pending.
+          const canClearChallengeGates: boolean = !isSilentTiming && (
+            !isRead ||
+            (!this.bgChallengeTracker.hasUnresolvedWriteChallenges() &&
+              !NetworkPolicyEngine.hasUnresolvedForegroundWriteChallenge())
+          );
+          const confirmedChallenge: boolean = NetworkPolicyEngine.onHealthy2xx(
+            null,
+            false,
+            dispatchedRateLimitEpoch,
+            Date.now(),
+            canClearChallengeGates
+          );
+          if (canClearChallengeGates && confirmedChallenge) {
             NetworkPolicyEngine.clearCfBlock();
           }
         } else {
-          NetworkPolicyEngine.onHealthy2xx(null, false, dispatchedRateLimitEpoch, Date.now());
+          // Background `/message-bus/`, `/topics/timings`, or non-JSON 2xx responses may recover
+          // the token bucket & expired rate limits, but MUST NEVER clear `verifyAttentionNeeded`,
+          // `cfBlockUntilMs`, or foreground challenge-429 cooldowns.
+          NetworkPolicyEngine.onHealthy2xx(null, false, dispatchedRateLimitEpoch, Date.now(), false);
         }
         if (!isEffectiveBg && !isTelemetryPoll) {
           if (!isRead) {

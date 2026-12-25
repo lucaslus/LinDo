@@ -50,6 +50,166 @@
         Object.assign(preferences, args.preferences);
       }
       if (cmd === "site_request") return { status: 200, body: JSON.stringify(response(new URL(args.url))) };
+      if (cmd === "discourse_call") {
+        const op = String(args?.op || "");
+        const params = args?.params || {};
+        const camelTopic = {
+          id: topic.id,
+          title: topic.title,
+          slug: "topic-711",
+          postsCount: topic.posts_count,
+          replyCount: 1,
+          views: 42,
+          likeCount: 3,
+          highestPostNumber: topic.posts_count,
+          categoryId: 4,
+          tags: [],
+          createdAt: "2026-12-20T05:00:00.000Z",
+          lastPostedAt: "2026-12-20T05:10:00.000Z",
+          originalPoster: { userId: 101, username: "alice", name: "alice", avatarTemplate: "" },
+        };
+        const camelPosts = posts.map(p => ({
+          id: p.id,
+          postNumber: p.post_number,
+          userId: p.username === "alice" ? 101 : 102,
+          username: p.username,
+          displayName: p.username,
+          avatarTemplate: "",
+          cooked: p.cooked,
+          replyCount: p.reply_count || 0,
+          replyToPostNumber: p.reply_to_post_number ?? null,
+          createdAt: "2026-12-20T05:00:00.000Z",
+          canWiki: false,
+          topicOwner: p.post_number === 1,
+        }));
+        if (op === "fetch_current_session") {
+          return {
+            authenticated: true,
+            currentUser: {
+              id: 42,
+              username: "reader",
+              name: "reader",
+              avatarTemplate: "",
+              animatedAvatar: null,
+              trustLevel: 2,
+              canUseTemplates: false,
+              title: null,
+              admin: false,
+              moderator: false,
+              unreadNotifications: 0,
+              unreadHighPriorityNotifications: 0,
+              unreadPrivateMessages: 0,
+              allUnreadNotificationsCount: 0,
+            },
+          };
+        }
+        if (op === "fetch_topic_feed" || op === "fetch_custom_range_top_topics" || op === "fetch_read_history_topics") {
+          return { topics: [camelTopic], hasMore: false, nextCursor: null };
+        }
+        if (op === "fetch_topic_detail") {
+          const tid = Number(params.topicId || 711);
+          if (tid >= 800 && tid < 900) {
+            return {
+              id: tid,
+              title: "搜索命中 " + tid,
+              slug: "topic-" + tid,
+              postsCount: 1,
+              views: 1,
+              likeCount: 0,
+              highestPostNumber: 1,
+              categoryId: 4,
+              tags: [],
+              canCreatePost: true,
+              createdBy: { userId: 42, username: "reader", name: "reader", avatarTemplate: "" },
+              stream: [tid],
+              posts: [{
+                id: tid,
+                postNumber: 1,
+                userId: 42,
+                username: "reader",
+                displayName: "reader",
+                avatarTemplate: "",
+                cooked: "<p>正文 " + tid + "</p>",
+                replyCount: 0,
+                replyToPostNumber: null,
+                createdAt: "2026-12-20T05:00:00.000Z",
+                canWiki: false,
+                topicOwner: true,
+              }],
+              participants: [{ username: "reader", postCount: 1 }],
+              suggestedTopics: [],
+            };
+          }
+          return {
+            id: camelTopic.id,
+            title: camelTopic.title,
+            slug: camelTopic.slug,
+            postsCount: camelTopic.postsCount,
+            views: camelTopic.views,
+            likeCount: camelTopic.likeCount,
+            highestPostNumber: camelTopic.highestPostNumber,
+            categoryId: camelTopic.categoryId,
+            tags: [],
+            canCreatePost: true,
+            createdBy: camelTopic.originalPoster,
+            stream: [701, 702],
+            posts: camelPosts,
+            participants: [{ username: "alice", postCount: 1 }, { username: "bob", postCount: 1 }],
+            suggestedTopics: [],
+          };
+        }
+        if (op === "fetch_post_replies") {
+          return { posts: [camelPosts[1]] };
+        }
+        if (op === "search_community" || op === "search_topics_for_link_picker") {
+          const page = Math.max(1, Number(params.page || 1));
+          if (op === "search_community") searchPages.push(page);
+          const hits = Array.from({ length: 16 }, (_, i) => {
+            const id = 800 + (page - 1) * 16 + i;
+            return {
+              id: "p_" + id + "_1",
+              topicId: id,
+              postNumber: 1,
+              title: "搜索命中 " + id,
+              blurb: "搜索命中 " + id,
+              username: "reader",
+              avatarTemplate: "",
+              createdAt: "2026-12-20T05:00:00.000Z",
+              categoryId: 4,
+              likeCount: 0,
+              postsCount: 1,
+            };
+          });
+          return { hits, users: [], tags: [], hasMore: page === 1 };
+        }
+        if (op === "fetch_site_categories") {
+          return {
+            source: "site",
+            canCreateTag: false,
+            categories: [{ id: 4, name: "开发调优", slug: "develop", colorHex: "3AB54A", parentId: null, canCreateTopic: true }],
+            rawRoot: { categories: [{ id: 4, name: "开发调优", slug: "develop", color: "3AB54A" }], top_tags: [] },
+          };
+        }
+        if (op === "fetch_public_user_profile") {
+          return { userId: 42, username: "reader", displayName: "reader", trustLevel: 2, avatarTemplate: "", unreadNotifications: 0 };
+        }
+        if (op === "fetch_site_enabled_reactions") return { reactions: ["heart", "+1"] };
+        if (op === "poll_message_bus") return { messages: [] };
+        if (op === "fetch_direct_link_preview") return { preview: null };
+        if (op === "fetch_notifications_page") return { items: [], nextPageUrl: null, avatarWarmups: [] };
+        if (op === "fetch_private_messages") return { topics: [], hasMore: false };
+        if (op === "fetch_chat_channels") return { publicChannels: [], directChannels: [], totalUnread: 0 };
+        if (op === "fetch_user_badges" || op === "fetch_all_site_badges") return { badges: [] };
+        if (op === "fetch_site_emojis") return { entries: [] };
+        if (op === "fetch_forum_templates") return { templates: [] };
+        if (op === "fetch_cloud_draft_by_key") return { draft: null };
+        if (op === "fetch_community_about") return { title: "LINUX DO", description: "" };
+        if (op === "search_browse_tags" || op === "fetch_category_allowed_tags") {
+          return { tags: [], requiredTagGroup: null, minimumRequiredTags: 0 };
+        }
+        if (op === "send_topic_timings") return { ok: true };
+        return {};
+      }
       return {};
     },
   };
