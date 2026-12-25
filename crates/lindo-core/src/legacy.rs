@@ -663,12 +663,43 @@ pub fn resolve_lindo_home_dir_for_exe(exe_path: Option<&Path>, fallback_home: Op
     dir
 }
 
+fn is_cargo_test_binary(exe_path: Option<&Path>) -> bool {
+    let Some(exe) = exe_path else {
+        return false;
+    };
+    let parent_is_deps = exe
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n == "deps");
+    if !parent_is_deps {
+        return false;
+    }
+    let grandparent_is_profile = exe
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| matches!(n, "debug" | "release"));
+    if !grandparent_is_profile {
+        return false;
+    }
+    let stem = exe.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    stem.rsplit_once('-')
+        .is_some_and(|(_, hash)| hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 pub fn lindo_home_dir() -> PathBuf {
     if let Some(custom) = CUSTOM_LINDO_HOME_DIR.get() {
         let _ = fs::create_dir_all(custom);
         return custom.clone();
     }
     let exe_path = std::env::current_exe().ok();
+    if cfg!(test) || is_cargo_test_binary(exe_path.as_deref()) {
+        let dir = std::env::temp_dir().join(format!("lindo-cargo-test-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        return dir;
+    }
     let home = dirs::home_dir();
     resolve_lindo_home_dir_for_exe(exe_path.as_deref(), home.as_deref())
 }
@@ -1875,5 +1906,29 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].sequence, 0);
         assert_eq!(records[1].sequence, 7);
+    }
+
+    #[test]
+    fn cargo_test_binaries_never_write_to_real_user_lindo_home() {
+        let resolved = lindo_home_dir();
+        if let Some(real_home) = dirs::home_dir() {
+            assert_ne!(
+                resolved,
+                real_home.join(".lindo"),
+                "cargo tests must never touch the developer's real ~/.lindo directory"
+            );
+        }
+        assert!(is_cargo_test_binary(Some(Path::new(
+            "/repo/target/debug/deps/lindo_core-0123456789abcdef"
+        ))));
+        assert!(is_cargo_test_binary(Some(Path::new(
+            "/repo/target/aarch64-apple-darwin/release/deps/auth_bdd-fedcba9876543210.exe"
+        ))));
+        assert!(!is_cargo_test_binary(Some(Path::new(
+            "/repo/target/debug/lindo-desktop"
+        ))));
+        assert!(!is_cargo_test_binary(Some(Path::new(
+            "/Applications/Lindo.app/Contents/MacOS/lindo-desktop"
+        ))));
     }
 }
