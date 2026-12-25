@@ -28,6 +28,7 @@ import { usePreferencesStore } from "./state/preferencesStore";
 import { useLayoutStore } from "./state/layoutStore";
 import { useTauriEventBridge } from "./hooks/useTauriEventBridge";
 import { usePinnedTopics } from "./hooks/usePinnedTopics";
+import { useClipboardTopic } from "./hooks/useClipboardTopic";
 import { ReadingSyncVerifyPill } from "./components/overlays/ReadingSyncVerifyPill";
 import { resolveFeature, guestBoot, readGuestChoice, writeGuestChoice, type Destination, type GuestTarget } from "./lib/guestAndLinks";
 import { DiagnosticExportModal, FeatureFrame } from "./components/FeatureControls";
@@ -137,7 +138,7 @@ import { SideRail } from "./components/SideRail";
 import { HomeFeedPane } from "./components/HomeFeedPane";
 import { TopicReaderPane } from "./components/TopicReaderPane";
 import { ComposerModal } from "./components/ComposerModal";
-import { EnhancedReadingModal } from "./components/EnhancedReadingModal";
+import { EnhancedReadingModal, type EnhancedReadingHandle, type EnhancedReadingSnapshot } from "./components/EnhancedReadingModal";
 import {
   FloatingRefreshButton,
   clampFloatingRefreshYRatio,
@@ -418,11 +419,15 @@ export const App: React.FC = () => {
   } | null>(null);
   // 当前增强阅读弹窗要展示的话题；nonce 用于强制重建弹窗（同一话题再次点击时也能重新加载）。
   // 该状态同时作为阻塞浮层标记，暂停底层快捷键、背景动画、阅读计时等。
+  const [clipboardWindowFocused, setClipboardWindowFocused] = useState(true);
+  const enhancedReaderRef = useRef<EnhancedReadingHandle>(null);
   const [enhancedTopic, setEnhancedTopic] = useState<{
     topicId: number;
     targetPostNumber?: number | null;
     title?: string;
     nonce: number;
+    history: EnhancedReadingSnapshot[];
+    restore?: EnhancedReadingSnapshot;
   } | null>(null);
   const [globalNotice, setGlobalNotice] = useState<string | null>(null);
   const [pendingReviewNotice, setPendingReviewNotice] = useState<{
@@ -930,6 +935,7 @@ export const App: React.FC = () => {
     browserLoginUntil.current = started + (boot.recentBrowserLoginMs ?? 0);
     const username = boot.state.currentUser?.username ?? null;
     if (accountOwner.current !== undefined && accountOwner.current !== username) {
+      setEnhancedTopic(null);
       clearTopicDetailCache();
       resetNotificationReadState();
       setLoginHint("none");
@@ -2325,7 +2331,14 @@ export const App: React.FC = () => {
   const openEnhancedTopic = useCallback(
     (tid: number, title?: string, postNumber?: number | null) => {
       if (!Number.isFinite(tid) || tid <= 0) return;
+      const reader = enhancedReaderRef.current;
+      const from = reader?.capture();
+      if (reader && from?.topicId === tid && postNumber && postNumber > 0) {
+        if (postNumber !== from.position.floor) reader.followFloorLink(postNumber);
+        return;
+      }
       setEnhancedTopic((prev) => ({
+        history: prev && from ? [...prev.history.slice(-15), from] : [],
         topicId: tid,
         title: title?.trim() || undefined,
         targetPostNumber: postNumber ?? null,
@@ -2334,6 +2347,21 @@ export const App: React.FC = () => {
     },
     []
   );
+
+  const goBackEnhancedTopic = useCallback(() => {
+    setEnhancedTopic((current) => {
+      const restore = current?.history.at(-1);
+      if (!current || !restore) return current;
+      return {
+        topicId: restore.topicId,
+        title: restore.title,
+        targetPostNumber: restore.position.floor,
+        nonce: current.nonce + 1,
+        history: current.history.slice(0, -1),
+        restore,
+      };
+    });
+  }, []);
 
   const handleSelectTopicFromHomeWide = useCallback(
     (t: TopicSummary, resumeFloor?: number | null, opts?: { newTab?: boolean }) => {
@@ -2572,7 +2600,10 @@ export const App: React.FC = () => {
       setRescueSwitching,
       setQrDeepLinkPrefill,
       setUpdateProgress,
-      setWindowFocusedState,
+      setWindowFocusedState: (focused) => {
+        setWindowFocusedState(focused);
+        setClipboardWindowFocused(focused);
+      },
       dispatchVerification,
       launchOrAppendComposer,
     },
@@ -2581,12 +2612,10 @@ export const App: React.FC = () => {
 
   // Automatically unmount background animated avatars / halos & suspend background blurs
   // whenever any blocking overlay modal (composer, search, chat/community, profile, badges, auth, lightbox) is open.
-  const hasBlockingOverlay = Boolean(
+  const otherOverlayOpen = Boolean(
     composerReq ||
       showGlobalSearch ||
       community ||
-      // 增强阅读弹窗打开时也视为阻塞浮层，暂停背景动画与模糊效果。
-      enhancedTopic ||
       inspectedUsername ||
       showSiteBadgesModal ||
       inspectedBadge ||
@@ -2594,6 +2623,16 @@ export const App: React.FC = () => {
       showQrLoginModal ||
       lightboxState
   );
+  const hasBlockingOverlay = otherOverlayOpen || Boolean(enhancedTopic);
+  useClipboardTopic({
+    enabled: bootstrapped && inMainApp,
+    blocked: !clipboardWindowFocused || otherOverlayOpen || Boolean(
+      guestPrompt || feature || authCompleting || switchingBusy || verifyActive || verification.stage === "panel" ||
+      showLogoutConfirm || showCloseAllTabsConfirm || update.detailsOpen || betaModalInfo || pendingReviewNotice
+    ),
+    activeTopicId: enhancedTopic?.topicId,
+    onOpen: (topicId, floor) => openEnhancedTopic(topicId, undefined, floor ?? 1),
+  });
   useEffect(() => {
     setModalMotionPaused(hasBlockingOverlay, "app-overlay");
     return () => {
@@ -3456,7 +3495,7 @@ export const App: React.FC = () => {
           guestTarget.current = undefined;
           setAuthModalStartAdding(false);
           setShowAuthModal(false);
-        } else if (enhancedTopic) setEnhancedTopic(null); // 按 Esc 关闭增强阅读弹窗
+        } // 增强阅读自行按层处理 Esc，避免越过查找或书签浮层。
       }
     };
     const tryHandleMouseSideBack = (target: EventTarget | null): boolean => {
@@ -5085,12 +5124,33 @@ export const App: React.FC = () => {
                       role="separator"
                       aria-orientation="vertical"
                       aria-label="左右拖动调整栏宽，双击恢复默认比例"
-                      title="左右拖动调整栏宽 · 双击恢复默认"
+                      aria-valuemin={28}
+                      aria-valuemax={62}
+                      aria-valuenow={Math.round(safeSplitFraction * 100)}
+                      aria-valuetext={`左侧话题流 ${Math.round(safeSplitFraction * 100)}%`}
+                      tabIndex={0}
+                      title="左右拖动调整栏宽 · 方向键微调 · Shift+方向键大步调整 · Home/End 定位 · 双击恢复默认"
                       onMouseDown={startSplitDrag}
                       onDoubleClick={() =>
                         updatePreferences({ ...preferences, splitFraction: 0.42 })
                       }
-                      className="group absolute inset-y-0 -left-[6px] w-[12px] cursor-col-resize"
+                      onKeyDown={(event) => {
+                        const isStep = event.key === "ArrowLeft" || event.key === "ArrowRight";
+                        const isEdge = event.key === "Home" || event.key === "End";
+                        if (!isStep && !isEdge) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const current = sanitizeSplitFraction(preferencesRef.current.splitFraction);
+                        const step = event.shiftKey ? 0.05 : 0.02;
+                        const next = isEdge
+                          ? event.key === "Home" ? 0.28 : 0.62
+                          : current + (event.key === "ArrowRight" ? step : -step);
+                        updatePreferences({
+                          ...preferencesRef.current,
+                          splitFraction: Math.max(0.28, Math.min(0.62, next)),
+                        });
+                      }}
+                      className="group absolute inset-y-0 -left-[6px] w-[12px] cursor-col-resize rounded-sm focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-[var(--brand-gold)]"
                     >
                       <div
                         className={`pointer-events-none mx-auto h-full w-[2px] transition-opacity duration-150 ${
@@ -6008,7 +6068,7 @@ export const App: React.FC = () => {
           onStartChat={handleStartDirectChat}
           onOpenTopic={(tid, title, floor) => {
             // 用户名片内打开话题：开启增强阅读时关闭名片并改用增强阅读弹窗。
-            if (preferencesRef.current.enhanceReading === true) {
+            if (enhancedTopic || preferencesRef.current.enhanceReading === true) {
               setInspectedUsername(null);
               openEnhancedTopic(tid, title, floor ?? 0);
               return;
@@ -6138,6 +6198,9 @@ export const App: React.FC = () => {
         <EnhancedReadingModal
           key={`${enhancedTopic.topicId}:${enhancedTopic.nonce}`}
           topicId={enhancedTopic.topicId}
+          readerRef={enhancedReaderRef}
+          restore={enhancedTopic.restore}
+          onBack={enhancedTopic.history.length ? goBackEnhancedTopic : undefined}
           initialPostNumber={enhancedTopic.targetPostNumber ?? null}
           fallbackTitle={enhancedTopic.title}
           currentUser={currentUser}
@@ -6155,6 +6218,18 @@ export const App: React.FC = () => {
             openTopicById(tid, title, floor ?? undefined, false);
           }}
           onFloorSeen={handleFloorSeen}
+          defaultImmersiveReader={preferences.defaultImmersiveReader}
+          quickSilentBookmark={preferences.quickSilentBookmark}
+          readerFontFamily={preferences.readerFontFamily}
+          readerFontStep={preferences.readerFontStep}
+          readerWidthMode={preferences.readerWidthMode}
+          readerPaperMode={preferences.readerPaperMode}
+          onUpdateReaderTypography={handleUpdateReaderTypography}
+          isPinned={pinnedTopicIdSet.has(enhancedTopic.topicId)}
+          onTogglePin={(meta, op) => togglePinTopic(
+            { id: enhancedTopic.topicId, ...meta },
+            { ...meta, opUsername: op.username || meta.opUsername || "", posts: [op] }
+          )}
           onRequestGuestLogin={requestGuestLogin}
         />
       )}

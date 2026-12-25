@@ -6,10 +6,10 @@
  * - 楼层可见性统计 + 真实停留时长上报，更新阅读进度
  * - 点赞/表情回应/Boost/投票/回复/上传附件/收藏等互动操作
  */
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { DEFAULT_ENABLED_REACTIONS } from "../lib/mappers/discourseMappers";
-import { SiteError, extractTauriErrorMessage } from "../lib/session/desktopSessionContext";
+import { SiteError, extractTauriErrorMessage, markManualRetryIntent } from "../lib/session/desktopSessionContext";
 import { canShowPostBoostAction, classifyBoostSubmitFailure, deletePostBoost, deletePostFloor, isPostOwnedByCurrentUser, isPostReactionBlocked, publishReply, removeTopicBookmarks, sendPostBoost, toggleCorePostLike, togglePostBookmark, togglePostReaction } from "../lib/posts/api";
 import { fetchAllNestedTopicChildren, fetchNestedTopicTree, fetchPostByNumber, fetchPostsByIds, fetchSiteCustomEmojis, fetchSiteEnabledReactions, fetchTopicDetail } from "../lib/topics/api";
 import { sendTopicTimingsBatch } from "../lib/timings/api";
@@ -60,15 +60,32 @@ import type {
   TopicDetailModel,
 } from "../lib/types";
 import { LinDoIcons } from "./LinDoIcons";
-import { ReaderFloorNavigation, ReaderFloorScrubberRail } from "./ReaderEnhancements";
+import {
+  BookmarkReminderModal, extractPostHeadings, InTopicFindBar, ReaderFloorNavigation,
+  ReaderFloorScrubberRail, TopicTocPopover,
+} from "./ReaderEnhancements";
+import {
+  ImmersiveReaderTypographyPopover, clampReaderFontStep, normalizeReaderFontFamily,
+  normalizeReaderPaperMode, normalizeReaderWidthMode, resolveImmersivePaperVariables,
+  resolveImmersiveTrackMaxWidth,
+} from "./ReaderModeFeatures";
+import {
+  handleReaderShortcut, readerModifierKey, ReaderLinkActions, ReaderSummaryPopover,
+  ReaderTopActions, useReaderSummary,
+} from "./reader/ReaderTopActions";
+import { isImeComposingEvent, matchesShortcutCode } from "../lib/imeGuard";
 import { AvatarWithFlair } from "../screens/sharedUi";
 import { SiteEmojiPicker } from "./SiteEmojiPicker";
-import { BOOST_QUICK_EMOJIS, BOOST_QUICK_PHRASES, ENHANCED_FLOOR_TOP_PADDING, EnhancedCookedBody, type EnhancedFloorJumpMode, EnhancedMiddleGapLoader, EnhancedPollCard, type EnhancedReadingModalProps, REPLY_QUICK_EMOJIS, ReactionImage, alignEnhancedFloorElement, applyOptimisticReactionToggle, attachEnhancedJumpSettleWatch, reactionAriaLabel, scrollElementIntoView, sortNodesByPostNumber, supplementMeta } from "./enhancedReading/enhancedReadingSections";
-export { type EnhancedReadingModalProps } from "./enhancedReading/enhancedReadingSections";
+import { BOOST_QUICK_EMOJIS, BOOST_QUICK_PHRASES, ENHANCED_FLOOR_TOP_PADDING, EnhancedCookedBody, type EnhancedFloorJumpMode, EnhancedMiddleGapLoader, EnhancedPollCard, type EnhancedReadingModalProps, type ReaderTypography, REPLY_QUICK_EMOJIS, ReactionImage, alignEnhancedFloorElement, applyOptimisticReactionToggle, attachEnhancedJumpSettleWatch, reactionAriaLabel, scrollElementIntoView, sortNodesByPostNumber, supplementMeta } from "./enhancedReading/enhancedReadingSections";
+import type { EnhancedReadingPosition } from "./enhancedReading/enhancedReadingSections";
+export type { EnhancedReadingHandle, EnhancedReadingModalProps, EnhancedReadingSnapshot } from "./enhancedReading/enhancedReadingSections";
 
 export function EnhancedReadingModal({
   topicId,
   initialPostNumber,
+  readerRef,
+  restore,
+  onBack,
   fallbackTitle,
   currentUser,
   isAuthorized,
@@ -81,6 +98,15 @@ export function EnhancedReadingModal({
   onOpenNativeTopic,
   onFloorSeen,
   onRequestGuestLogin,
+  defaultImmersiveReader = false,
+  quickSilentBookmark = false,
+  readerFontFamily,
+  readerFontStep,
+  readerWidthMode,
+  readerPaperMode,
+  onUpdateReaderTypography,
+  isPinned,
+  onTogglePin,
 }: EnhancedReadingModalProps) {
   const titleId = `enhanced-reading-title-${topicId}`;
   // ==================== 基础加载状态 ====================
@@ -136,6 +162,28 @@ export function EnhancedReadingModal({
     kind: "success" | "error";
   } | null>(null);
 
+  const [immersiveMode, setImmersiveMode] = useState(restore?.immersive ?? defaultImmersiveReader);
+  const [infoExpanded, setInfoExpanded] = useState(restore?.infoExpanded ?? false);
+  const [links, setLinks] = useState<EnhancedReadingPosition[]>(restore?.links ?? []);
+  const canGoBack = links.length > 0 || Boolean(onBack);
+  const [panel, setPanel] = useState<"find" | "toc" | "summary" | "more" | "bookmark" | "typography" | null>(null);
+  const [typographyAnchor, setTypographyAnchor] = useState<{ top: number; right: number } | null>(null);
+  const [localPrefs, setLocalPrefs] = useState<ReaderTypography>({});
+  const fontFamily = normalizeReaderFontFamily(readerFontFamily ?? localPrefs.readerFontFamily);
+  const fontStep = clampReaderFontStep(readerFontStep ?? localPrefs.readerFontStep);
+  const widthMode = normalizeReaderWidthMode(readerWidthMode ?? localPrefs.readerWidthMode);
+  const paperMode = normalizeReaderPaperMode(readerPaperMode ?? localPrefs.readerPaperMode);
+  const headings = useMemo(() => extractPostHeadings(op?.cookedHtml || ""), [op?.cookedHtml]);
+  const [canSummarize, setCanSummarize] = useState(false);
+  const summary = useReaderSummary(topicId);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshFailed, setRefreshFailed] = useState(false);
+  const refreshFloorRef = useRef<number | null>(null);
+  const toggleImmersive = useCallback(() => {
+    setPanel(null);
+    setImmersiveMode((current) => !current);
+  }, []);
+
   // ==================== DOM 与生命周期引用 ====================
   // 组件是否仍挂载；所有异步回调在写状态前都应检查它。
   const aliveRef = useRef(true);
@@ -177,7 +225,8 @@ export function EnhancedReadingModal({
   const loadingChildrenRef = useRef<Set<number>>(new Set());
   const autoLoadFailedRef = useRef<Set<number>>(new Set());
   // 初始（或未读）目标楼层，等基础视图挂载后再执行定位。
-  const initialTargetRef = useRef<number | null>(null);
+  const initialTargetRef = useRef<EnhancedReadingPosition | null>(null);
+  const restoredTopRef = useRef<{ sequence: number; floor: number; top?: number } | null>(null);
   // 滚动测量、Toast、表情面板延迟关闭等定时器句柄。
   const scrollRafRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -388,8 +437,10 @@ export function EnhancedReadingModal({
       const isFar = Math.abs(distance) > Math.max(1, root.clientHeight);
       const behavior: ScrollBehavior =
         forceInstant || isFar ? ("instant" as ScrollBehavior) : "smooth";
-      const willMove = alignEnhancedFloorElement(root, el, behavior);
       const targetFloorNum = Number(el.dataset.enhancedFloor || 0);
+      const saved = restoredTopRef.current;
+      const top = saved?.sequence === sequence && saved.floor === targetFloorNum ? saved.top : undefined;
+      const willMove = alignEnhancedFloorElement(root, el, behavior, top);
       if (targetFloorNum > 0) activeJumpFloorRef.current = targetFloorNum;
       scrollDirectionRef.current = null;
       lastScrollTopRef.current = root.scrollTop;
@@ -400,7 +451,7 @@ export function EnhancedReadingModal({
         activeJumpWatchCleanupRef.current = attachEnhancedJumpSettleWatch(
           [el, el.parentElement ?? el],
           () => {
-            alignEnhancedFloorElement(root, el, "instant" as ScrollBehavior);
+            alignEnhancedFloorElement(root, el, "instant" as ScrollBehavior, top);
             programmaticScrollTargetRef.current = root.scrollTop;
             lastScrollTopRef.current = root.scrollTop;
           },
@@ -726,6 +777,7 @@ export function EnhancedReadingModal({
 
   /** 统一底部加载入口：跳楼跨越前沿或扁平模式时沿尾部 stream 续载，否则沿 `/n/-` 分页续载。 */
   const loadMoreBottom = useCallback(async () => {
+    if (refreshFloorRef.current != null) return;
     const useTailStream =
       hasLoadedPastSequentialRef.current ||
       !nestedSupportedRef.current ||
@@ -912,7 +964,7 @@ export function EnhancedReadingModal({
   /** 拉取指定楼层的全部直接子回复（含更下层 children）并挂载到回复树。 */
   const loadAllChildren = useCallback(
     async (postNumber: number, silent: boolean) => {
-      if (loadingChildrenRef.current.has(postNumber)) return;
+      if (refreshFloorRef.current != null || loadingChildrenRef.current.has(postNumber)) return;
       loadingChildrenRef.current.add(postNumber);
       setLoadingChildren(new Set(loadingChildrenRef.current));
       try {
@@ -1488,65 +1540,36 @@ export function EnhancedReadingModal({
     ]
   );
 
-  const isBookmarked = Boolean(meta?.bookmarked || op?.bookmarked);
-  /** 收藏/取消收藏当前话题，兼容书架 ID 与话题级取消收藏两种接口。 */
-  const toggleBookmark = useCallback(async () => {
-    const currentMeta = metaRef.current;
-    const opPost = opRef.current;
-    if (!currentMeta) return;
+  const bookmarkId = op?.bookmarkId ?? meta?.bookmarkId ?? null;
+  const isBookmarked = Boolean(meta?.bookmarked || op?.bookmarked || (bookmarkId && bookmarkId > 0));
+  const applyBookmark = ({ id, name, reminderAt }: { id: number | null; name: string | null; reminderAt: string | null }) => {
+    if (!aliveRef.current) return;
+    const patch = { bookmarked: Boolean(id), bookmarkId: id };
+    setMeta((prev) => prev ? { ...prev, ...patch } : prev);
+    updatePostByNumber(1, (post) => ({ ...post, ...patch, bookmarkName: name, bookmarkReminderAt: reminderAt }));
+    showToast(id ? "已保存书签" : "已取消书签");
+  };
+  const toggleBookmark = async (edit = false) => {
+    if (!meta || !op || refreshing) return;
     if (!isAuthorized) {
       promptGuest("登录后收藏话题", "登录 LINUX DO 账号后即可将话题加入书签，随时回看");
       return;
     }
-    const bookmarked = Boolean(currentMeta.bookmarked || opPost?.bookmarked);
-    const bookmarkId = currentMeta.bookmarkId ?? opPost?.bookmarkId ?? null;
+    if (edit) {
+      setPanel("bookmark");
+      return;
+    }
     await runBusy("bookmark:topic", async () => {
       try {
-        if (bookmarked) {
-          if (bookmarkId && bookmarkId > 0) {
-            await togglePostBookmark(opPost?.id ?? 0, bookmarkId);
-          } else {
-            await removeTopicBookmarks(topicId);
-          }
-          if (!aliveRef.current) return;
-          setMeta((prev) =>
-            prev ? { ...prev, bookmarked: false, bookmarkId: null } : prev
-          );
-          if (opPost) {
-            updatePostByNumber(1, (existing) => ({
-              ...existing,
-              bookmarked: false,
-              bookmarkId: null,
-            }));
-          }
-          showToast("已取消书签", "success");
-        } else {
-          if (!opPost?.id) throw new Error("主楼数据尚未加载");
-          const createdId = await togglePostBookmark(opPost.id, null);
-          if (!aliveRef.current) return;
-          setMeta((prev) =>
-            prev ? { ...prev, bookmarked: true, bookmarkId: createdId } : prev
-          );
-          updatePostByNumber(1, (existing) => ({
-            ...existing,
-            bookmarked: true,
-            bookmarkId: createdId,
-          }));
-          showToast("已加入书签", "success");
-        }
+        let id: number | null = null;
+        if (isBookmarked && !bookmarkId) await removeTopicBookmarks(topicId);
+        else id = await togglePostBookmark(op.id, isBookmarked ? bookmarkId : null);
+        applyBookmark({ id, name: null, reminderAt: null });
       } catch (err) {
         handleApiError(err, "收藏操作失败");
       }
     });
-  }, [
-    handleApiError,
-    isAuthorized,
-    promptGuest,
-    runBusy,
-    showToast,
-    topicId,
-    updatePostByNumber,
-  ]);
+  };
 
   /** 投票成功后把最新投票对象写回对应楼层。 */
   const handlePollUpdated = useCallback(
@@ -1967,47 +1990,54 @@ export function EnhancedReadingModal({
     const isAlive = () => !cancelled && aliveRef.current;
 
     const run = async () => {
-      // 重置上一次加载遗留的数据、弹层、草稿与分页标记。
-      setPhase("loading");
-      setErrorMessage("");
-      setMeta(null);
-      setOp(null);
-      setRoots([]);
-      setHasMoreRoots(false);
-      setRootsPage(0);
-      setStreamIds([]);
-      setCoveredRanges([]);
-      setUnavailablePostIds(new Set());
-      setHasLoadedPastSequential(false);
-      hasLoadedPastSequentialRef.current = false;
-      nestedSupportedRef.current = true;
-      sequentialFrontierPostIdRef.current = null;
-      gapAnchorRef.current = null;
-      lastScrollTopRef.current = 0;
-      scrollDirectionRef.current = null;
-      setCurrentFloor(1);
-      currentFloorRef.current = 1;
+      // 原地刷新期间保留已读正文、楼层和未发送草稿。失败时仍可继续阅读并再次重试。
+      const refreshFloor = refreshFloorRef.current;
+      const fail = (message: string) => {
+        if (refreshFloor != null) {
+          refreshFloorRef.current = null;
+          setRefreshing(false);
+          setRefreshFailed(true);
+          showToast("刷新当前话题失败，" + message, "error");
+        } else {
+          setErrorMessage(message);
+          setPhase("error");
+        }
+      };
+      if (refreshFloor == null) {
+        setPhase("loading");
+        setErrorMessage("");
+        setMeta(null);
+        setOp(null);
+        setRoots([]);
+        setHasMoreRoots(false);
+        setRootsPage(0);
+        setStreamIds([]);
+        setCoveredRanges([]);
+        setHasLoadedPastSequential(false);
+        hasLoadedPastSequentialRef.current = false;
+        nestedSupportedRef.current = true;
+        sequentialFrontierPostIdRef.current = null;
+        lastScrollTopRef.current = 0;
+        setCurrentFloor(1);
+        currentFloorRef.current = 1;
+        setBoostTargetPostNumber(restore?.boostTarget ?? null);
+        setBoostDraft(restore?.boostDraft ?? "");
+        setReplyTargetPostNumber(restore?.replyTarget ?? null);
+        replyDraftsRef.current = restore?.replyDrafts ?? {};
+        setReplyDrafts(replyDraftsRef.current);
+        setCanSummarize(false);
+      }
       invalidateJump();
       setFlashingFloor(null);
       setReactionPickerPostNumber(null);
-      setBoostTargetPostNumber(null);
-      setBoostDraft("");
       setBoostEmojiOpen(false);
-      setReplyTargetPostNumber(null);
-      setReplyDrafts({});
-      replyDraftsRef.current = {};
       setReplyEmojiOpen(false);
       setReplyInsertMenuOpen(false);
       setToast(null);
+      setRefreshFailed(false);
       initialTargetRef.current = null;
-      loadingMoreRef.current = false;
-      loadingChildrenRef.current.clear();
-      setLoadingChildren(new Set());
-      autoLoadFailedRef.current.clear();
-
-      // initialPostNumber 为 0 表示「按未读进度打开」，需要先拉取话题详情计算下一未读楼层。
-      let resolvedTarget: number | null =
-        initialPostNumber == null ? null : Number(initialPostNumber);
+      const sequence = jumpSequenceRef.current;
+      let resolvedTarget = refreshFloor ?? (initialPostNumber == null ? null : Number(initialPostNumber));
       if (!Number.isFinite(resolvedTarget)) resolvedTarget = null;
       let unreadDetail: TopicDetailModel | null = null;
 
@@ -2049,8 +2079,7 @@ export function EnhancedReadingModal({
         anchorDetail = anchor;
       } catch (err) {
         if (!isAlive()) return;
-        setErrorMessage(extractTauriErrorMessage(err, "加载话题失败"));
-        setPhase("error");
+        fail(extractTauriErrorMessage(err, "加载话题失败"));
         return;
       }
 
@@ -2116,8 +2145,7 @@ export function EnhancedReadingModal({
       }
       if (!nextOp) {
         if (!isAlive()) return;
-        setErrorMessage("话题主楼数据缺失，无法显示");
-        setPhase("error");
+        fail("话题主楼数据缺失，无法显示");
         return;
       }
       if (!nextMeta.title) {
@@ -2187,6 +2215,15 @@ export function EnhancedReadingModal({
       }
 
       if (!isAlive()) return;
+      const detail = anchorDetail ?? unreadDetail;
+      if (detail) setCanSummarize(Boolean(detail.hasSummary || detail.summarizable));
+      gapAnchorRef.current = null;
+      scrollDirectionRef.current = null;
+      setUnavailablePostIds(new Set());
+      loadingMoreRef.current = false;
+      loadingChildrenRef.current.clear();
+      setLoadingChildren(new Set());
+      autoLoadFailedRef.current.clear();
       nestedSupportedRef.current = nextNestedSupported;
       sequentialFrontierPostIdRef.current = initialFrontierId;
       hasLoadedPastSequentialRef.current = initialPastSequential;
@@ -2200,7 +2237,17 @@ export function EnhancedReadingModal({
       setRootsPage(nextPage);
       setPhase("ready");
       // 写入 ready 状态后，由下一个 effect 执行目标楼层滚动/异步定位。
-      if (targetFloor && targetFloor > 1) initialTargetRef.current = targetFloor;
+      if (targetFloor && targetFloor > 1 && (refreshFloor == null || sequence === jumpSequenceRef.current)) {
+        initialTargetRef.current = restore && refreshFloor == null && restore.position.floor === targetFloor
+          ? restore.position : { floor: targetFloor };
+      } else if (refreshFloor == null && restore?.position.floor === 1) {
+        initialTargetRef.current = restore.position;
+      }
+      if (refreshFloor != null) {
+        refreshFloorRef.current = null;
+        setRefreshing(false);
+        if (!targetFloor || targetFloor === refreshFloor) showToast("已刷新当前话题");
+      }
     };
 
     void run();
@@ -2211,31 +2258,62 @@ export function EnhancedReadingModal({
     computePostsStreamRanges,
     fallbackTitle,
     initialPostNumber,
+    restore,
     invalidateJump,
     reloadNonce,
     showToast,
     topicId,
   ]);
 
-  // 基础视图挂载完成后，跳转到初始目标楼层（未加载时异步补齐嵌套祖先）。
-  useEffect(() => {
-    if (phase !== "ready") return;
+  // 返回和首次定位复用跳楼流程，包括异步补楼和图片撑高后的布局校准。
+  const restorePosition = useCallback((position: EnhancedReadingPosition) => {
+    invalidateJump();
+    const sequence = jumpSequenceRef.current;
+    const { floor } = position;
+    restoredTopRef.current = { sequence, ...position };
+    const el = scrollRef.current?.querySelector<HTMLElement>(`[data-enhanced-floor="${floor}"]`);
+    if (el) setPendingJump({ postNumber: floor, sequence, mode: "exact" });
+    else void locateFloor(floor, { silent: true, sequence, mode: "exact" });
+  }, [invalidateJump, locateFloor]);
+
+  useLayoutEffect(() => {
+    if (phase !== "ready" || !initialTargetRef.current) return;
     const target = initialTargetRef.current;
-    if (!target) return;
     initialTargetRef.current = null;
-    const sequence = ++jumpSequenceRef.current;
-    cancelActiveJumpWatch();
-    cancelScheduledScrollMeasure();
-    setPendingJump(null);
-    setLocatingFloor(null);
+    restorePosition(target);
+  }, [phase, refreshing, restorePosition]);
+
+  const capturePosition = useCallback((): EnhancedReadingPosition => {
+    const floor = currentFloorRef.current;
     const root = scrollRef.current;
-    const el = root?.querySelector<HTMLElement>(`[data-enhanced-floor="${target}"]`);
-    if (el) {
-      setPendingJump({ postNumber: target, sequence, mode: "exact" });
-    } else {
-      void locateFloor(target, { silent: true, sequence, mode: "exact" });
-    }
-  }, [phase, locateFloor, cancelActiveJumpWatch, cancelScheduledScrollMeasure]);
+    const el = root?.querySelector<HTMLElement>(`[data-enhanced-floor="${floor}"]`);
+    const top = root && el && root.clientHeight > 0
+      ? el.getBoundingClientRect().top - root.getBoundingClientRect().top : undefined;
+    return { floor, top };
+  }, []);
+
+  const rememberLink = useCallback(() => {
+    const from = capturePosition();
+    setLinks((prev) => [...prev.slice(-31), from]);
+    setPanel(null);
+  }, [capturePosition]);
+  const followFloorLink = useCallback((floor: number) => {
+    if (floor !== currentFloorRef.current || (scrollRef.current?.scrollTop ?? 0) > 0) rememberLink();
+    jumpToFloor(floor);
+  }, [jumpToFloor, rememberLink]);
+  const followAnchorLink = useCallback((target: HTMLElement) => {
+    rememberLink();
+    invalidateJump();
+    target.scrollIntoView?.({ behavior: "smooth", block: "center" });
+  }, [invalidateJump, rememberLink]);
+  const goBack = useCallback(() => {
+    setPanel(null);
+    const previous = links.at(-1);
+    if (previous) {
+      setLinks((prev) => prev.slice(0, -1));
+      restorePosition(previous);
+    } else onBack?.();
+  }, [links, onBack, restorePosition]);
 
   // 后台加载站内可用表情与自定义表情（api.ts 内缓存且 429 安全，不阻塞正文）。
   useEffect(() => {
@@ -2298,10 +2376,11 @@ export function EnhancedReadingModal({
     };
   }, []);
 
-  // Esc 关闭增强阅读弹窗，但若上层还有灯箱/用户卡/登录/搜索等浮层，则让上层先关闭。
+  // 只响应最上层阅读器的快捷键，Esc 先关闭阅读工具。
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.defaultPrevented || isImeComposingEvent(event)) return;
+      if (event.key !== "Escape" && !event.ctrlKey && !event.metaKey) return;
       const higherOverlay = document.querySelector(
         [
           '[aria-modal="true"]:not([data-enhanced-reading-dialog="true"]):not([aria-hidden="true"])',
@@ -2313,13 +2392,23 @@ export function EnhancedReadingModal({
           '[data-lindo-qr-modal="true"]',
         ].join(", ")
       );
-      if (higherOverlay) return;
-      event.preventDefault();
-      onCloseRef.current();
+      if (higherOverlay || panel === "typography" || panel === "bookmark") return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        if (panel) setPanel(null);
+        else onCloseRef.current();
+      } else if (canGoBack && !event.altKey && !event.shiftKey &&
+        matchesShortcutCode(event, ["[", "【"], ["BracketLeft"]) &&
+        !document.activeElement?.closest('input, textarea, select, [contenteditable="true"]')) {
+        event.preventDefault();
+        goBack();
+      } else {
+        handleReaderShortcut(event, toggleImmersive, () => setPanel("find"));
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [canGoBack, goBack, panel, toggleImmersive]);
 
   // 点击表情面板与触发按钮之外的区域时关闭行内表情面板。
   useEffect(() => {
@@ -2835,7 +2924,8 @@ export function EnhancedReadingModal({
             onInspectUser={onInspectUser}
             onOpenInAppUrl={onOpenInAppUrl}
             onOpenTopic={handleSelectTopicFromBody}
-            onJumpToFloor={jumpToFloor}
+            onJumpToFloor={followFloorLink}
+            onJumpToAnchor={followAnchorLink}
             onToast={showToast}
           />
         )}
@@ -2855,7 +2945,7 @@ export function EnhancedReadingModal({
         ))}
 
         {/* 互动区：表情回应、点赞、回复、Boost、删除与对应展开面板 */}
-        {!deleted && (
+        {!deleted && !immersiveMode && (
           <div
             className="mt-2"
             onMouseEnter={cancelReactionClose}
@@ -3552,6 +3642,31 @@ export function EnhancedReadingModal({
   );
   const footerReplyCount = totalReplyCount;
   const modalTitle = meta?.title || fallbackTitle || `话题 #${topicId}`;
+  useImperativeHandle(readerRef, () => ({
+    followFloorLink,
+    capture: () => ({
+      topicId, title: modalTitle, position: capturePosition(), links, immersive: immersiveMode,
+      infoExpanded, replyDrafts: replyDraftsRef.current, replyTarget: replyTargetPostNumber,
+      boostDraft, boostTarget: boostTargetPostNumber,
+    }),
+  }));
+  const openOriginal = () => {
+    setPanel(null);
+    if (onOpenNativeTopic) onOpenNativeTopic(topicId, modalTitle, currentFloorRef.current || 1);
+    else onOpenInAppUrl("https://linux.do/t/topic/" + topicId);
+  };
+  // 帖子写入或分页尚未返回时，不用另一份话题快照覆盖操作结果。
+  const refreshBlocked = busyKeys.size > 0 || replySending || loadingMoreRoots || loadingChildren.size > 0;
+  const refreshTopic = () => {
+    if (phase === "loading" || refreshing || refreshBlocked) return;
+    markManualRetryIntent();
+    setPanel(null);
+    if (phase === "ready") {
+      refreshFloorRef.current = Math.max(1, currentFloorRef.current);
+      setRefreshing(true);
+    }
+    setReloadNonce((n) => n + 1);
+  };
   const useTailStreamBottom =
     hasLoadedPastSequential || !nestedSupportedRef.current || middleGaps.size > 0;
   const canLoadMoreBottom = useTailStreamBottom
@@ -3574,86 +3689,202 @@ export function EnhancedReadingModal({
         aria-labelledby={titleId}
         tabIndex={-1}
         data-enhanced-reading-dialog="true"
+        data-immersive-reader={immersiveMode ? "true" : "false"}
+        data-reader-paper={immersiveMode ? paperMode : undefined}
+        data-reader-width={immersiveMode ? widthMode : undefined}
+        data-reader-font={immersiveMode ? fontFamily : undefined}
         className="lindo-enhanced-modal relative flex h-[92vh] max-h-[920px] w-[96vw] max-w-[1040px] flex-col overflow-hidden rounded-2xl shadow-2xl outline-none"
         style={{
           backgroundColor: "var(--card-surface)",
           border: "0.5px solid var(--hairline)",
           color: "var(--ink-primary)",
+          ...(immersiveMode ? resolveImmersivePaperVariables(paperMode, fontFamily, fontStep) : {}),
         }}
         onMouseDown={(e) => e.stopPropagation()}
       >
-        {/* 弹窗头部：标题、分类/标签、楼层统计与关闭按钮 */}
+        {/* 弹窗头部：标题、分类/标签、楼层统计与原帖共用的右侧工具栏 */}
         <header
-          className="flex shrink-0 items-start gap-3 px-4 py-3.5 sm:px-5"
+          className="flex shrink-0 flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3.5 sm:flex-nowrap sm:px-5"
           style={{ borderBottom: "0.5px solid var(--hairline)" }}
         >
-          <div className="min-w-0 flex-1">
-            <h2
-              id={titleId}
-              className="m-0 text-[16.5px] font-bold leading-snug tracking-tight"
-              style={{ color: "var(--ink-primary)" }}
-            >
-              {modalTitle}
-            </h2>
-            {phase === "loading" && !meta ? (
-              <div className="mt-2 flex items-center gap-2">
-                <span className="lindo-shimmer h-3 w-20 rounded-full" />
-                <span className="lindo-shimmer h-3 w-28 rounded-full" />
-              </div>
-            ) : (
-              <>
-                {(categoryLabel || tags.length > 0) && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    {categoryLabel && (
-                      <span
-                        className="max-w-full truncate rounded-md px-1.5 py-0.5 text-[11px] font-semibold"
-                        style={{
-                          backgroundColor: "var(--active-chip-bg)",
-                          color: "var(--active-chip-text)",
-                        }}
-                      >
-                        {categoryLabel}
-                      </span>
-                    )}
-                    {tags.map((tag) => (
-                      <span
-                        key={tag}
-                        className="max-w-full truncate rounded-md px-1.5 py-0.5 text-[11px]"
-                        style={{
-                          backgroundColor: "var(--tonal-pill)",
-                          color: "var(--ink-secondary)",
-                        }}
-                      >
-                        #{tag}
-                      </span>
-                    ))}
-                  </div>
-                )}
-                <div
-                  className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px]"
-                  style={{ color: "var(--ink-tertiary)" }}
+          <div className="min-w-0 flex-1 basis-full sm:basis-auto">
+            <div className="flex min-w-0 items-start gap-1.5">
+              {canGoBack && (
+                <button
+                  type="button"
+                  aria-label={links.length ? "返回上一位置" : "返回上一话题"}
+                  title={`返回 (${readerModifierKey()}[)`}
+                  onClick={goBack}
+                  className="lindo-interactive inline-flex h-7 w-max min-w-0 shrink-0 items-center gap-1 overflow-hidden whitespace-nowrap rounded-full px-2 text-[12px] font-medium"
+                  style={{ backgroundColor: "var(--tonal-pill)", color: "var(--ink-secondary)" }}
                 >
-                  <span>{meta?.postsCount ?? 1} 帖</span>
-                  {meta?.views ? <span>· {meta.views} 浏览</span> : null}
-                  <span>· 楼主 @{op?.username || meta?.opUsername || "?"}</span>
+                  <LinDoIcons.ArrowLeft size={14} className="shrink-0" />
+                  <span className="truncate">返回</span>
+                </button>
+              )}
+              <h2
+                id={titleId}
+                className="lindo-topic-headline m-0 min-w-0 flex-1 line-clamp-3 text-[16.5px] font-bold leading-snug tracking-tight [overflow-wrap:anywhere]"
+                title={modalTitle}
+                style={{ color: "var(--ink-primary)" }}
+              >
+                {modalTitle}
+              </h2>
+              {meta && (
+                <button
+                  type="button"
+                  className="lindo-enhanced-info-toggle lindo-interactive h-7 w-7 shrink-0 items-center justify-center rounded-full"
+                  aria-controls={`${titleId}-info`}
+                  aria-expanded={infoExpanded}
+                  aria-label={infoExpanded ? "收起标签和楼主信息" : "展开标签和楼主信息"}
+                  title={infoExpanded ? "收起标签和楼主信息" : "展开标签和楼主信息"}
+                  onClick={() => setInfoExpanded((open) => !open)}
+                  style={{ backgroundColor: "var(--tonal-pill)", color: "var(--ink-secondary)" }}
+                >
+                  {infoExpanded ? <LinDoIcons.ChevronUp size={15} /> : <LinDoIcons.ChevronDown size={15} />}
+                </button>
+              )}
+            </div>
+            <div id={`${titleId}-info`} className="lindo-enhanced-info" data-expanded={infoExpanded}>
+              {phase === "loading" && !meta ? (
+                <div className="mt-2 flex items-center gap-2">
+                  <span className="lindo-shimmer h-3 w-20 rounded-full" />
+                  <span className="lindo-shimmer h-3 w-28 rounded-full" />
                 </div>
-              </>
-            )}
+              ) : (
+                <>
+                  {(categoryLabel || tags.length > 0) && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {categoryLabel && (
+                        <span
+                          className="max-w-full truncate rounded-md px-1.5 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            backgroundColor: "var(--active-chip-bg)",
+                            color: "var(--active-chip-text)",
+                          }}
+                        >
+                          {categoryLabel}
+                        </span>
+                      )}
+                      {tags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="max-w-full truncate rounded-md px-1.5 py-0.5 text-[11px]"
+                          style={{
+                            backgroundColor: "var(--tonal-pill)",
+                            color: "var(--ink-secondary)",
+                          }}
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  <div
+                    className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px]"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  >
+                    <span>{meta?.postsCount ?? 1} 帖</span>
+                    {meta?.views ? <span>· {meta.views} 浏览</span> : null}
+                    <span>· 楼主 @{op?.username || meta?.opUsername || "?"}</span>
+                  </div>
+                </>
+              )}
+            </div>
           </div>
-          <button
-            type="button"
-            aria-label="关闭增强阅读"
-            title="关闭"
-            onClick={onClose}
-            className="lindo-interactive inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-            style={{
-              backgroundColor: "var(--tonal-pill)",
-              color: "var(--ink-secondary)",
-            }}
-          >
-            <LinDoIcons.Close size={16} />
-          </button>
+          <div className="ml-auto flex min-w-0 max-w-full shrink-0 items-center justify-end gap-1.5">
+            <ReaderTopActions
+              topicId={topicId}
+              modKey={readerModifierKey()}
+              immersive={immersiveMode}
+              onToggleImmersive={toggleImmersive}
+              typographyOpen={panel === "typography"}
+              onTypography={(button) => {
+                const rect = button.getBoundingClientRect();
+                setTypographyAnchor({ top: rect.bottom + 8, right: window.innerWidth - rect.right });
+                setPanel("typography");
+              }}
+              findOpen={panel === "find"}
+              onToggleFind={() => setPanel(panel === "find" ? null : "find")}
+              tocOpen={panel === "toc"}
+              onToggleToc={headings.length >= 3 ? () => setPanel(panel === "toc" ? null : "toc") : undefined}
+              summaryOpen={panel === "summary"}
+              onToggleSummary={canSummarize ? () => {
+                if (panel !== "summary" && !summary.text) void summary.load();
+                setPanel(panel === "summary" ? null : "summary");
+              } : undefined}
+              refreshing={phase === "loading" || refreshing}
+              refreshFailed={phase === "error" || refreshFailed}
+              refreshBlocked={refreshBlocked}
+              onRefresh={refreshTopic}
+              pinned={isPinned}
+              onTogglePin={onTogglePin && meta && op ? () => onTogglePin(meta, op) : undefined}
+              bookmarked={isBookmarked}
+              quickBookmark={quickSilentBookmark}
+              bookmarkBusy={!op || refreshing || busyKeys.has("bookmark:topic")}
+              onBookmark={() => void toggleBookmark(!quickSilentBookmark)}
+              moreOpen={panel === "more"}
+              onToggleMore={() => setPanel(panel === "more" ? null : "more")}
+            />
+            <button
+              type="button"
+              aria-label="关闭增强阅读"
+              title="关闭"
+              onClick={onClose}
+              className="lindo-interactive inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
+              style={{
+                backgroundColor: "var(--tonal-pill)",
+                color: "var(--ink-secondary)",
+              }}
+            >
+              <LinDoIcons.Close size={16} />
+            </button>
+          </div>
         </header>
+
+        {panel === "more" && (
+          <div
+            data-testid="enhanced-reader-more-toolbar"
+            className="lindo-hairline-b flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 px-4 py-2 text-[12.2px] font-medium sm:px-5"
+            style={{ backgroundColor: "var(--subtle-surface)" }}
+          >
+            <ReaderLinkActions topicId={topicId} onClose={() => setPanel(null)} onError={(msg) => showToast(msg, "error")} />
+            <button type="button" onClick={openOriginal}
+              className="lindo-interactive flex min-w-0 shrink-0 items-center gap-1.5 overflow-hidden rounded-md px-2 py-1">
+              <LinDoIcons.FileText size={14} className="shrink-0" />
+              <span className="truncate">打开原贴</span>
+            </button>
+          </div>
+        )}
+        {panel === "typography" && (
+          <ImmersiveReaderTypographyPopover
+            anchorRect={typographyAnchor}
+            fontFamily={fontFamily}
+            fontStep={fontStep}
+            widthMode={widthMode}
+            paperMode={paperMode}
+            onChange={(patch) => {
+              setLocalPrefs((prev) => ({ ...prev, ...patch }));
+              onUpdateReaderTypography?.(patch);
+            }}
+            onExitImmersive={toggleImmersive}
+            onClose={() => setPanel(null)}
+          />
+        )}
+        {panel === "bookmark" && op && (
+          <BookmarkReminderModal
+            postId={op.id}
+            postNumber={1}
+            topicId={topicId}
+            isCurrentlyBookmarked={isBookmarked}
+            existingBookmarkId={bookmarkId}
+            initialName={op.bookmarkName}
+            initialReminderAt={op.bookmarkReminderAt}
+            accountUsername={currentUser?.username}
+            onSaved={applyBookmark}
+            onClose={() => setPanel(null)}
+          />
+        )}
 
         {/* 弹窗主体：可滚动内容区 + 悬浮楼层导航/滑轨 */}
         <div className="relative flex min-h-0 flex-1">
@@ -3661,6 +3892,9 @@ export function EnhancedReadingModal({
             ref={scrollRef}
             onScroll={handleScroll}
             data-enhanced-reading-scroll="true"
+            style={immersiveMode ? {
+              "--enhanced-track-width": resolveImmersiveTrackMaxWidth(widthMode),
+            } as React.CSSProperties : undefined}
             className="lindo-enhanced-scroll lindo-scroll min-w-0 flex-1 overflow-y-auto pb-16 pl-4 pr-9 sm:pl-5 sm:pr-10"
           >
             {/* 加载骨架屏 */}
@@ -3836,6 +4070,23 @@ export function EnhancedReadingModal({
             )}
           </div>
 
+          {panel === "find" && <InTopicFindBar containerRef={scrollRef} onClose={() => setPanel(null)} />}
+          {panel === "toc" && (
+            <TopicTocPopover
+              headings={headings}
+              onSelect={({ index }) => {
+                const root = scrollRef.current?.querySelector('[data-enhanced-cooked-floor="1"]');
+                const items = Array.from(root?.querySelectorAll<HTMLElement>("h1, h2, h3") ?? [])
+                  .filter((node) => !node.closest("aside.quote, aside.onebox"));
+                if (items[index]) followAnchorLink(items[index]);
+              }}
+              onClose={() => setPanel(null)}
+            />
+          )}
+          {panel === "summary" && (
+            <ReaderSummaryPopover loading={summary.loading} text={summary.text} onRefresh={summary.load} onClose={() => setPanel(null)} />
+          )}
+
           {/* 右侧楼层滑轨：复用首页 ReaderFloorScrubberRail */}
           {phase === "ready" && (
             <ReaderFloorScrubberRail
@@ -3860,7 +4111,7 @@ export function EnhancedReadingModal({
         </div>
 
         {/* 底部固定操作栏：主楼点赞、表情、回复、Boost、收藏与打开原贴 */}
-        {phase === "ready" && op && meta && (
+        {!immersiveMode && phase === "ready" && op && meta && (
           <footer
             className="flex shrink-0 flex-wrap items-center justify-around gap-1 px-3 py-2 sm:px-5"
             style={{
@@ -3980,7 +4231,7 @@ export function EnhancedReadingModal({
               aria-label={isBookmarked ? "取消书签" : "加入书签"}
               aria-pressed={isBookmarked}
               title={isBookmarked ? "取消书签" : "加入书签"}
-              disabled={busyKeys.has("bookmark:topic")}
+              disabled={refreshing || busyKeys.has("bookmark:topic")}
               onClick={() => void toggleBookmark()}
               className="lindo-interactive inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium disabled:cursor-default disabled:opacity-45"
               style={
@@ -4001,13 +4252,7 @@ export function EnhancedReadingModal({
               data-enhanced-footer="open-original"
               aria-label="打开原贴"
               title="打开原贴"
-              onClick={() => {
-                if (onOpenNativeTopic) {
-                  onOpenNativeTopic(topicId, modalTitle, currentFloorRef.current || 1);
-                } else {
-                  onOpenInAppUrl(`https://linux.do/t/topic/${topicId}`);
-                }
-              }}
+              onClick={openOriginal}
               className="lindo-interactive inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] font-medium"
               style={{ color: "var(--ink-secondary)" }}
             >
