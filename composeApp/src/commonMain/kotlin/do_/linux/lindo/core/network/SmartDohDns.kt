@@ -88,29 +88,53 @@ object SmartDohDns : Dns {
     }
 
     /**
-     * Detects RFC 2544 / Clash / Mihomo / Sing-box Fake-IP (`198.18.0.0/15`).
-     * Returned by OS DNS when the device sits behind an upstream transparent Fake-IP soft-router
-     * (e.g., OpenWrt/Mihomo 旁路由) even when Android itself has no active local VPN interface.
+     * Detects proxy Fake-IP ranges:
+     * - RFC 2544 `198.18.0.0/15` (Clash / Mihomo / Sing-box)
+     * - RFC 5737 TEST-NET-2 `198.51.100.0/24` (Surge / Loon / Shadowrocket)
+     * - Sing-box IPv6 Fake-IP ULA `fdfe:dcba:9876::/48`
      */
     internal fun isFakeIpV4(addr: InetAddress): Boolean {
-        if (addr !is Inet4Address) return false
         val b = addr.address
-        val o0 = b[0].toInt() and 0xFF
-        val o1 = b[1].toInt() and 0xFF
-        return o0 == 198 && (o1 == 18 || o1 == 19)
+        if (addr is Inet4Address && b.size == 4) {
+            val o0 = b[0].toInt() and 0xFF
+            val o1 = b[1].toInt() and 0xFF
+            val o2 = b[2].toInt() and 0xFF
+            return (o0 == 198 && (o1 == 18 || o1 == 19)) ||
+                (o0 == 198 && o1 == 51 && o2 == 100)
+        }
+        if (b.size == 16) {
+            return (b[0].toInt() and 0xFF) == 0xFD &&
+                (b[1].toInt() and 0xFF) == 0xFE &&
+                (b[2].toInt() and 0xFF) == 0xDC &&
+                (b[3].toInt() and 0xFF) == 0xBA &&
+                (b[4].toInt() and 0xFF) == 0x98 &&
+                (b[5].toInt() and 0xFF) == 0x76
+        }
+        return false
     }
 
     internal fun isPoisonedDirectIp(addr: InetAddress): Boolean {
         if (addr.isAnyLocalAddress || addr.isLoopbackAddress || addr.isLinkLocalAddress || addr.isMulticastAddress) {
             return true
         }
-        if (addr is Inet4Address) {
-            val b = addr.address
+        val b = addr.address
+        if (addr is Inet4Address && b.size == 4) {
             val o0 = b[0].toInt() and 0xFF
-            // RFC 2544 benchmark / Clash Fake-IP range (198.18.0.0/15) is invalid in public DoH answers
+            val o1 = b[1].toInt() and 0xFF
+            val o2 = b[2].toInt() and 0xFF
+            // RFC 2544 / Surge Fake-IP ranges are invalid in direct public resolution
             if (isFakeIpV4(addr)) return true
-            // Reserved documentation / 0.x / 240+ bogons
+            // RFC 5737 TEST-NET-1 / TEST-NET-3 & reserved 0.x / 240+ bogons
+            if ((o0 == 192 && o1 == 0 && o2 == 2) || (o0 == 203 && o1 == 0 && o2 == 113)) return true
             if (o0 == 0 || o0 >= 240) return true
+        } else if (b.size == 16) {
+            val b0 = b[0].toInt() and 0xFF
+            val b1 = b[1].toInt() and 0xFF
+            val b2 = b[2].toInt() and 0xFF
+            val b3 = b[3].toInt() and 0xFF
+            // Reject IPv6 ULA (`fc00::/7`, including sing-box `fdfe:dcba:9876::2`) and doc `2001:db8::/32`
+            if ((b0 and 0xFE) == 0xFC) return true
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x0D && b3 == 0xB8) return true
         }
         return false
     }
@@ -165,7 +189,7 @@ object SmartDohDns : Dns {
             return dohResolved
         }
 
-        if (!systemResolved.isNullOrEmpty()) {
+        if (!systemResolved.isNullOrEmpty() && systemResolved.none(::isFakeIpV4)) {
             return systemResolved
         }
         throw UnknownHostException("Unable to resolve host $hostname via system DNS or DoH")

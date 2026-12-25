@@ -8,7 +8,7 @@ const read = name => fs.readFileSync(root + name + '.ets','utf8')
 const noop = () => {}
 const defaultMocks = new Proxy({}, {get:()=>noop})
 const lib = {
-  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}},
+  SessionStore:{saveSessionCookies:async()=>{}, refreshSavedAccountCookiesIfPresent:async()=>{}, loadLastUsername:()=>''},
   util:{Base64Helper: class {}}, DiagnosticLogger:defaultMocks, EchGatewayBridge:defaultMocks,
   NotificationItem:class {},
   asRecord:x=>x, readNum:(o,k,d)=>o[k]??d
@@ -3248,6 +3248,62 @@ async function verifySessionStabilityAndCoreGovernance() {
       assert.equal(N.onHealthy2xx(null, false, -1, tBg + 2_000, true), true)
       assert.equal(N.isVerifyAttentionNeeded(), false)
       assert.equal(N.getCfBlockUntilMs(tBg + 2_000), 0)
+
+      // 20. H1 + H2 + H5: Offline DoH 502 never rotates sticky IP, Surge/sing-box FakeIPs recognized,
+      // and cold-start fetchCurrentUser rescues via coldStartFallbackCookiePair even when initial
+      // GET /latest.json already wiped ArkWeb's stale `_t` (leaving initialToken === "").
+      assert.equal(
+        WBC.requiresExternalStickyRotateForLocal502(
+          502,
+          'DoH unavailable and OS DNS failed for linux.do: Name does not resolve'
+        ),
+        false
+      )
+      assert.equal(WBC.requiresExternalStickyRotateForLocal502(502, 'h2 send: connection reset'), true)
+      assert.equal(classifySystemDnsAddresses(['198.51.100.2']), 'FAKE_IP')
+      assert.equal(classifySystemDnsAddresses(['fdfe:dcba:9876::2']), 'FAKE_IP')
+
+      // H5 cold-start rescue: stale `_t` cleared by `/latest.json` before `fetchCurrentUser()`
+      let rescueAttemptedWith = null
+      let currentUserCall = 0
+      const fakeBridge = {
+        getSessionGen: () => 3,
+        readCookies: () => currentUserCall === 0 ? '' : '_t=fresh_session_store_tok',
+        isSigningIn: () => false,
+        accountOwner: () => 'guest',
+        hasFallbackRecoveryCandidate: (u) => u === 'jedilus',
+        peekLastPersistedRuntimeT: () => 'stale_sqlite_tok',
+        tryRecoverSessionWithFallbackCookie: async (gen, failedT, owner) => {
+          rescueAttemptedWith = { gen, failedT, owner }
+          currentUserCall = 1
+          return true
+        },
+        executeHttp: async () => {
+          if (currentUserCall === 0) {
+            return new lib.BridgeHttpResponse(404, '{"error_type":"not_found"}')
+          }
+          return new lib.BridgeHttpResponse(
+            200,
+            JSON.stringify({ current_user: { id: 160733, username: 'jedilus', name: 'Jedilus', trust_level: 3 } })
+          )
+        },
+        peekSameSessionRotatedFromToken: () => '',
+        setCsrfOwner: () => {},
+        persistAuthCookiesToStore: async () => {},
+      }
+      const prevShared = B.shared
+      const prevLoadLast = lib.SessionStore.loadLastUsername
+      try {
+        B.shared = () => fakeBridge
+        lib.SessionStore.loadLastUsername = () => 'jedilus'
+        const rescuedUser = await C.fetchCurrentUser()
+        assert.equal(rescuedUser.ok, true, 'H5: fetchCurrentUser must rescue even when initialToken was wiped empty')
+        assert.equal(rescuedUser.data.username, 'jedilus')
+        assert.deepEqual(rescueAttemptedWith, { gen: 3, failedT: 'stale_sqlite_tok', owner: 'jedilus' })
+      } finally {
+        B.shared = prevShared
+        lib.SessionStore.loadLastUsername = prevLoadLast
+      }
     }
 
     Report('rust_core_behavioral_contracts', {

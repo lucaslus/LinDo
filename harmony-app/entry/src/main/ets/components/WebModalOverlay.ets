@@ -1203,6 +1203,9 @@ export struct WebModalOverlay {
       .cacheMode(CacheMode.Default)
       .fileAccess(false)
       .zoomAccess(true)
+      // Pin text zoom at 100% on login/verification modals so system font scaling (e.g. 1.15x+)
+      // never distorts fixed-dimension Cloudflare Turnstile iframes (aligned with Android).
+      .textZoomRatio(100)
       // Never enable ArkWeb algorithmic dark-mode inversion on login/challenge modals:
       // Cloudflare Turnstile natively respects dark styles and algorithmic inversion
       // corrupts Turnstile SVG/checkbox layers into broken white dots/squares.

@@ -2137,7 +2137,7 @@ object LinuxDoRepository {
         if (status == 429) {
             NetworkPolicyEngine.noteChallenge429ForLoop(now, background = true)
         }
-        if (decision.rotateEchStickyIp) {
+        if (decision.rotateEchStickyIp && !isTelemetryPoll && !url.contains("/topics/timings", ignoreCase = true)) {
             val echSnap = EchRoutingPolicy.snapshot
             if (NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
                     echActive = echSnap.active,

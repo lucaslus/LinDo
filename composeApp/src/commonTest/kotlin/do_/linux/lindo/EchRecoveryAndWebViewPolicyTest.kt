@@ -3,6 +3,7 @@ package do_.linux.lindo
 import do_.linux.lindo.core.network.ApiFailureKind
 import do_.linux.lindo.core.network.ApiReadException
 import do_.linux.lindo.core.network.ApiWebViewRecyclePolicy
+import do_.linux.lindo.core.network.SmartDohDns
 import do_.linux.lindo.core.network.checkedApiBody
 import do_.linux.lindo.core.network.isLocalGatewayTransportFailure502
 import do_.linux.lindo.core.network.requiresExternalStickyRotateForLocal502
@@ -61,14 +62,25 @@ class EchRecoveryAndWebViewPolicyTest {
                 "upstream tcp connect 104.18.11.118:443: connection refused"
             )
         )
-        // DoH bootstrap failure & dead pooled H2 sends still benefit from external sticky rotation.
-        assertTrue(
+        // Offline/DNS-down DoH failures indicate local network outage, NOT a bad Cloudflare edge:
+        // external sticky rotation MUST stay false so transient offline drops never burn healthy `/16` IPs.
+        assertFalse(
             requiresExternalStickyRotateForLocal502(
                 502,
                 "DoH unavailable and OS DNS failed for linux.do: offline"
             )
         )
         assertTrue(requiresExternalStickyRotateForLocal502(502, "pooled h2 send timeout"))
+        assertTrue(requiresExternalStickyRotateForLocal502(502, "h2 send: connection reset"))
+        assertTrue(requiresExternalStickyRotateForLocal502(502, "http1 send: broken pipe"))
+
+        // M3: SmartDohDns blocks Surge/Loon TEST-NET-2 (`198.51.100.2`) and sing-box IPv6 ULA (`fdfe:dcba:9876::2`)
+        assertTrue(SmartDohDns.isFakeIpV4(java.net.InetAddress.getByName("198.51.100.2")))
+        assertTrue(SmartDohDns.isFakeIpV4(java.net.InetAddress.getByName("fdfe:dcba:9876::2")))
+        assertTrue(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("198.51.100.2")))
+        assertTrue(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("fdfe:dcba:9876::2")))
+        assertFalse(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("104.18.10.118")))
+        assertFalse(SmartDohDns.isPoisonedDirectIp(java.net.InetAddress.getByName("2606:4700:4700::1111")))
     }
 
     @Test

@@ -538,3 +538,123 @@ fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_r
     assert_eq!(win_restart["recommendedMode"], "ech_force_direct");
     assert_eq!(win_restart["restartRequired"], true);
 }
+
+#[test]
+fn bdd_fakeip_blocks_surge_and_singbox_ipv6_offline_doh_502_never_rotates_and_bind_errno_64_yields() {
+    // 1. M3: Surge/Loon TEST-NET-2 (`198.51.100.2`) and sing-box IPv6 FakeIP (`fdfe:dcba:9876::2`)
+    // MUST classify as FAKE_IP across all platforms via canonical `ug_classify_system_dns`.
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_classify_system_dns",
+            &json!({ "addresses": ["198.51.100.2"] })
+        )
+        .unwrap(),
+        json!("FAKE_IP")
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_classify_system_dns",
+            &json!({ "addresses": ["fdfe:dcba:9876::2"] })
+        )
+        .unwrap(),
+        json!("FAKE_IP")
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_is_fake_or_tun_ipv4",
+            &json!({ "ip": "198.51.100.2" })
+        )
+        .unwrap(),
+        json!(true)
+    );
+
+    // 2. H2 / M6: Offline DoH+OS DNS 502 MUST NOT trigger external sticky-IP rotation (would burn
+    // healthy `/16` CF edges while device is offline), whereas real upstream H2/H1 resets DO.
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_requires_external_sticky_rotate_502",
+            &json!({
+                "status": 502,
+                "rawBody": "DoH unavailable and OS DNS failed for linux.do: Name does not resolve"
+            })
+        )
+        .unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_requires_external_sticky_rotate_502",
+            &json!({
+                "status": 502,
+                "rawBody": "DoH unavailable under bypass_vpn for linux.do: timeout"
+            })
+        )
+        .unwrap(),
+        json!(false)
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_requires_external_sticky_rotate_502",
+            &json!({ "status": 502, "rawBody": "h2 send: connection reset by peer (os error 104)" })
+        )
+        .unwrap(),
+        json!(true)
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_requires_external_sticky_rotate_502",
+            &json!({ "status": 502, "rawBody": "http1 send: broken pipe" })
+        )
+        .unwrap(),
+        json!(true)
+    );
+
+    // 3. M5: Runtime `bindErrno=64` (ENONET) snapshot propagates cleanly through host ECH sync,
+    // and when physical bind fails/yields (`canBindPhys=false`), `decide_ech_gateway_route_full`
+    // yields bypass_vpn cleanly to SystemTlsBridge.
+    let snap = lindo_core::ech_desktop::parse_host_managed_ech_snapshot(&json!({
+        "supported": true,
+        "active": false,
+        "mode": "ech_force_direct",
+        "vpnActive": true,
+        "vpnYielded": true,
+        "lastBindErrno": 64
+    }))
+    .unwrap();
+    assert_eq!(snap.last_bind_errno, 64);
+    assert!(snap.vpn_yielded);
+
+    let yielded_route = dispatch_sync_command(
+        "ug_decide_ech_gateway_route",
+        &json!({
+            "mode": "ech_force_direct",
+            "vpnNow": true,
+            "hasSysProxy": false,
+            "sysProxySupportedForBridge": true,
+            "upstreamFakeIpDetected": false,
+            "hasIpv4Route": true,
+            "canBindPhys": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(yielded_route["yielded"], true);
+    assert_eq!(yielded_route["wantEchDirect"], false);
+    assert_eq!(yielded_route["wantTlsBridge"], true);
+
+    // 4. H1: Offline / IPv6-only (`hasIpv4Route=false`) cleanly stops EchDirect instead of churning os error 101
+    let offline_route = dispatch_sync_command(
+        "ug_decide_ech_gateway_route",
+        &json!({
+            "mode": "ech_force_direct",
+            "vpnNow": false,
+            "hasSysProxy": false,
+            "sysProxySupportedForBridge": true,
+            "upstreamFakeIpDetected": false,
+            "hasIpv4Route": false,
+            "canBindPhys": false
+        }),
+    )
+    .unwrap();
+    assert_eq!(offline_route["wantEchDirect"], false);
+    assert_eq!(offline_route["wantTlsBridge"], false);
+}

@@ -3130,3 +3130,39 @@ fn challenge_tunnel_aux_shard_failure_never_overwrites_healthy_primary() {
     assert_eq!(proxy::recent_challenge_tunnel_stage(), Some("connect_timeout"));
     proxy::clear_challenge_tunnel_for_test();
 }
+
+#[test]
+fn test_fakeip_test_net_and_ipv6_ula_rejected_and_enetunreach_vs_rst_classification() {
+    // M3: Reject Surge/Loon TEST-NET-2 (`198.51.100.2`), TEST-NET-1/3, and sing-box IPv6 ULA (`fdfe:dcba:9876::2`)
+    assert!(!doh::is_valid_public_ipv4(Ipv4Addr::new(198, 51, 100, 2)));
+    assert!(!doh::is_valid_public_ipv4(Ipv4Addr::new(192, 0, 2, 1)));
+    assert!(!doh::is_valid_public_ipv4(Ipv4Addr::new(203, 0, 113, 5)));
+    assert!(doh::is_valid_public_ipv4(Ipv4Addr::new(104, 18, 10, 118)));
+
+    assert!(!doh::is_valid_public_ipv6("fdfe:dcba:9876::2".parse().unwrap()));
+    assert!(!doh::is_valid_public_ipv6("fe80::1".parse().unwrap()));
+    assert!(!doh::is_valid_public_ipv6("2001:db8::1".parse().unwrap()));
+    assert!(!doh::is_valid_public_ipv6("::1".parse().unwrap()));
+    assert!(doh::is_valid_public_ipv6("2606:4700:4700::1111".parse().unwrap()));
+
+    // H2: Local offline / no-route errors (ENETUNREACH 101 / EHOSTUNREACH 113/65) must be separated
+    // from upstream RST (os error 104) so offline drops never penalize healthy CF sticky IPs.
+    assert!(tls_upstream::is_local_no_route_tcp_error(
+        "Network unreachable (os error 101)"
+    ));
+    assert!(tls_upstream::is_local_no_route_tcp_error(
+        "No route to host (os error 113)"
+    ));
+    assert!(!tls_upstream::is_local_no_route_tcp_error(
+        "Connection reset by peer (os error 104)"
+    ));
+
+    // M6: Fresh-connection H2/H1 reset errors are recognized for edge degradation
+    assert!(tls_upstream::is_upstream_reset_error(
+        "h2 send: Connection reset by peer (os error 104)"
+    ));
+    assert!(tls_upstream::is_upstream_reset_error("http1 send: broken pipe"));
+    assert!(!tls_upstream::is_upstream_reset_error(
+        "Network unreachable (os error 101)"
+    ));
+}

@@ -1054,7 +1054,9 @@ export class EchGatewayBridge {
   private static async inspectDefaultNetwork(): Promise<ResolvedNetworkProps> {
     try {
       if (!connection.hasDefaultNetSync()) {
-        return new ResolvedNetworkProps(null, 0, false, true, '', [], [], '', 'none', '');
+        // Offline / net_lost: MUST report hasIpv4Route=false so decideRoute stops EchDirect
+        // cleanly instead of keeping `ech_direct->ech_direct` alive and churning os error 101.
+        return new ResolvedNetworkProps(null, 0, false, false, '', [], [], '', 'none', '');
       }
       const handle: connection.NetHandle = await connection.getDefaultNet();
       const netId: number = handle.netId;

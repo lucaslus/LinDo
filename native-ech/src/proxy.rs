@@ -2172,7 +2172,7 @@ async fn append_os_dns_tunnel_fallbacks(
                     v4_fallback.push(a);
                 }
             }
-            IpAddr::V6(v6) if !cf_zone && !v6.is_unspecified() => {
+            IpAddr::V6(v6) if !cf_zone && crate::doh::is_valid_public_ipv6(v6) => {
                 if !v6_fallback.contains(&a) {
                     v6_fallback.push(a);
                 }

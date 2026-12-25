@@ -1269,8 +1269,10 @@ pub fn is_fake_or_tun_ipv4(ip: &str) -> bool {
     let Ok(addr) = ip.trim().parse::<Ipv4Addr>() else {
         return false;
     };
-    let [o0, o1, ..] = addr.octets();
-    (o0 == 198 && (o1 == 18 || o1 == 19)) || (o0 == 172 && o1 == 19)
+    let [o0, o1, o2, _] = addr.octets();
+    (o0 == 198 && (o1 == 18 || o1 == 19))
+        || (o0 == 198 && o1 == 51 && o2 == 100)
+        || (o0 == 172 && o1 == 19)
 }
 
 pub(super) fn parse_ipv4_str(raw: &str) -> Option<Ipv4Addr> {
@@ -1305,10 +1307,11 @@ pub fn classify_system_dns_addresses(addresses: &[String]) -> &'static str {
         }
         if let Some(v4) = parse_ipv4_str(trimmed) {
             let [a, b, c, _] = v4.octets();
-            // Strictly RFC 2544 `198.18.0.0/15` for system DNS Fake-IP classification (matching
-            // v1.1.76 across Android/Desktop/Harmony so corporate/campus/Docker `172.19.0.0/16`
-            // DNS resolves to UNKNOWN; local TUN interface helpers still detect `172.19.0.0/16`).
-            if a == 198 && (b == 18 || b == 19) {
+            // RFC 2544 `198.18.0.0/15` (Clash/Mihomo/sing-box) and RFC 5737 TEST-NET-2
+            // `198.51.100.0/24` (Surge/Loon/Shadowrocket) are unambiguous FakeIP pools
+            // (corporate/campus/Docker `172.19.0.0/16` stays UNKNOWN in DNS classification;
+            // local TUN interface helpers still detect `172.19.0.0/16`).
+            if (a == 198 && (b == 18 || b == 19)) || (a == 198 && b == 51 && c == 100) {
                 return "FAKE_IP";
             }
             let public_v4 = (1..=223).contains(&a)
@@ -1331,6 +1334,16 @@ pub fn classify_system_dns_addresses(addresses: &[String]) -> &'static str {
             let second = octets[1];
             let third = octets[2];
             let fourth = octets[3];
+            // Sing-box default IPv6 FakeIP / TUN ULA prefix (`fdfe:dcba:9876::/48`)
+            if first == 0xfd
+                && second == 0xfe
+                && third == 0xdc
+                && fourth == 0xba
+                && octets[4] == 0x98
+                && octets[5] == 0x76
+            {
+                return "FAKE_IP";
+            }
             let global_unicast = (0x20..=0x3f).contains(&first)
                 && !(first == 0x20 && second == 0x01 && third == 0x0d && fourth == 0xb8);
             if !global_unicast {

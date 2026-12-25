@@ -327,3 +327,78 @@ fn bdd_confirmed_expiry_commits_when_404_clears_browser_t_and_blocks_revoked_res
     assert!(sm.is_token_revoked(dead_token));
     assert!(!sm.is_token_revoked("fresh_relogin_token_xyz"));
 }
+
+#[test]
+fn bdd_forced_logout_preserves_active_drafts_in_saved_accounts_and_restores_on_relogin() {
+    use lindo_core::legacy::{
+        apply_logout_state, apply_switch_saved_account_state, LocalDraftRecord, PersistedState,
+        SavedAccountEntry, UserProfile,
+    };
+
+    // Given: an authenticated user composing an unsent reply draft
+    let alice = UserProfile {
+        user_id: 101,
+        username: "alice".to_string(),
+        display_name: "Alice".to_string(),
+        avatar_template: String::new(),
+        animated_avatar: None,
+        trust_level: 3,
+        user_title: None,
+        can_use_templates: None,
+        admin: false,
+        moderator: false,
+    };
+    let mut state = PersistedState::default();
+    state.current_user = Some(alice.clone());
+    state.raw_cookies = "_t=dead_tok_1; cf_clearance=cf_live".to_string();
+    state.saved_accounts.push(SavedAccountEntry {
+        profile: alice,
+        cookies: "_t=dead_tok_1".to_string(),
+        needs_login: false,
+        unread_notifications: 0,
+        read_floors: Default::default(),
+        drafts: Default::default(),
+        pinned_topics: Vec::new(),
+    });
+    state.drafts.insert(
+        "topic_9001".to_string(),
+        LocalDraftRecord {
+            key: "topic_9001".to_string(),
+            action: "REPLY".to_string(),
+            topic_id: Some(9001),
+            post_id: None,
+            reply_to_post_number: Some(3),
+            category_id: None,
+            title: String::new(),
+            raw: "important unsent reply draft".to_string(),
+            tags: Vec::new(),
+            sequence: 2,
+            updated_at: 1_750_000_000_000,
+        },
+    );
+
+    // When: server-confirmed expiry runs `apply_logout_state(&mut state, false)`
+    apply_logout_state(&mut state, false);
+
+    // Then: guest view does not leak Alice's private draft, while Alice's saved_account preserves it intact
+    assert!(state.current_user.is_none());
+    assert!(state.drafts.is_empty(), "guest view must not expose Alice's private draft");
+    let saved_alice = state
+        .saved_accounts
+        .iter()
+        .find(|a| a.profile.username == "alice")
+        .expect("saved account must remain on forced expiry");
+    assert_eq!(
+        saved_alice.drafts.get("topic_9001").map(|d| d.raw.as_str()),
+        Some("important unsent reply draft"),
+        "forced logout MUST snapshot unsent drafts into saved_accounts"
+    );
+
+    // When: user switches/re-authenticates back into Alice's account
+    assert!(apply_switch_saved_account_state(&mut state, "alice").is_some());
+    assert_eq!(
+        state.drafts.get("topic_9001").map(|d| d.raw.as_str()),
+        Some("important unsent reply draft"),
+        "re-entering Alice's account MUST restore the preserved draft verbatim"
+    );
+}

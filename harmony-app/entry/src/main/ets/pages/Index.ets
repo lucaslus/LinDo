@@ -1857,6 +1857,25 @@ struct Index {
         this.feedRefreshing = false;
         this.pendingHomeSessionSeq = sessSeq;
       }
+    } else if (userRes.authRequired) {
+      const lastUser: string = SessionStore.loadLastUsername().trim();
+      DiagnosticLogger.warn(
+        'AUTH',
+        'Startup',
+        'Cold-start /session/current.json returned authRequired (status=' + String(userRes.status) +
+          ', hasCookie=' + (ArkWebApiBridge.shared().hasAuthCookie() ? '1' : '0') +
+          ', lastUser=' + (lastUser.length > 0 ? DiagnosticLogger.secretTag('user', lastUser) : 'none') + ')'
+      );
+      this.currentUser = null;
+      HarmonyLindoWebViewHost.shared().syncHostSessionAuth(
+        false,
+        '',
+        0,
+        ArkWebApiBridge.shared().getSessionGen()
+      );
+      if (loadAfterSession && !this.showWelcome) {
+        await this.loadFeed(true, false);
+      }
     } else if (loadAfterSession && !this.showWelcome) {
       await this.loadFeed(true, false);
     }

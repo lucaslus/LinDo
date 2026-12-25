@@ -189,6 +189,40 @@ pub struct UpstreamPool {
     test_tls_timeout: Option<Duration>,
 }
 
+/// Returns true when a TCP connect failure indicates the local device itself has no route/network
+/// (e.g. `ENETUNREACH` / `os error 101`, `EHOSTUNREACH` / `os error 113/65`, `ENETDOWN`),
+/// meaning the Cloudflare edge IP is NOT at fault and must NOT be penalized or rotated.
+pub(crate) fn is_local_no_route_tcp_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("os error 101")
+        || low.contains("os error 113")
+        || low.contains("os error 65")
+        || low.contains("os error 50")
+        || low.contains("os error 100")
+        || low.contains("os error 10051")
+        || low.contains("os error 10065")
+        || low.contains("network is unreachable")
+        || low.contains("network unreachable")
+        || low.contains("enetunreach")
+        || low.contains("no route to host")
+        || low.contains("ehostunreach")
+        || low.contains("network is down")
+        || low.contains("enetdown")
+}
+
+/// Returns true when a freshly established H2/H1 send fails with an active TCP reset / EOF from
+/// the upstream path (e.g. GFW/ISP `os error 104`), warranting edge rotation away from the node.
+pub(crate) fn is_upstream_reset_error(err: &str) -> bool {
+    let low = err.to_ascii_lowercase();
+    low.contains("os error 104")
+        || low.contains("os error 54")
+        || low.contains("os error 10054")
+        || low.contains("connection reset")
+        || low.contains("econnreset")
+        || low.contains("broken pipe")
+        || low.contains("unexpected eof")
+}
+
 impl UpstreamPool {
     pub fn new(doh: Arc<DohResolver>) -> Result<Arc<Self>, String> {
         let chromium_major = chromium_major_version();
@@ -751,7 +785,11 @@ impl UpstreamPool {
                     }
                     Ok(Err(e)) => {
                         self.evict_h2_sender(&clean_host);
-                        Err(format!("h2 send: {e}"))
+                        let msg = format!("h2 send: {e}");
+                        if is_upstream_reset_error(&msg) && !is_local_no_route_tcp_error(&msg) {
+                            self.rotate_sticky_on_failure(&req_path).await;
+                        }
+                        Err(msg)
                     }
                     Err(_) => {
                         // TLS + H2 to this edge just succeeded, so a response-header timeout is a
@@ -791,7 +829,13 @@ impl UpstreamPool {
                 normalize_for_h1(host, &mut req);
                 match timeout(send_timeout, sender.send_request(req)).await {
                     Ok(Ok(resp)) => Ok(resp.map(|b| b.boxed())),
-                    Ok(Err(e)) => Err(format!("http1 send: {e}")),
+                    Ok(Err(e)) => {
+                        let msg = format!("http1 send: {e}");
+                        if is_upstream_reset_error(&msg) && !is_local_no_route_tcp_error(&msg) {
+                            self.rotate_sticky_on_failure(&req_path).await;
+                        }
+                        Err(msg)
+                    }
                     Err(_) => {
                         // Slow origin on a freshly established connection; see the H2 branch.
                         Err("http1 send timeout".to_string())
@@ -1112,17 +1156,35 @@ impl UpstreamPool {
                             ));
                         }
                         // Fall back to standard OS DNS + TLS 1.3 only when bypass_vpn is off,
-                        // filtering out Clash/Sing-box 198.18.0.0/15 FakeIPs.
-                        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((host, 443))
+                        // filtering out Clash/Sing-box/Surge FakeIPs (198.18/15, 198.51.100/24,
+                        // IPv6 ULA fdfe:dcba:9876::2) and preferring IPv4 to match Turnstile tunnels.
+                        let mut v4_addrs: Vec<SocketAddr> = Vec::new();
+                        let mut v6_addrs: Vec<SocketAddr> = Vec::new();
+                        for addr in tokio::net::lookup_host((host, 443))
                             .await
                             .map_err(|e| format!("DoH unavailable and OS DNS failed for {host}: {e}"))?
-                            .filter(|addr| match addr.ip() {
-                                IpAddr::V4(v4) => {
-                                    v4.is_loopback() || crate::doh::is_valid_public_ipv4(v4)
+                        {
+                            match addr.ip() {
+                                IpAddr::V4(v4)
+                                    if v4.is_loopback() || crate::doh::is_valid_public_ipv4(v4) =>
+                                {
+                                    if !v4_addrs.contains(&addr) {
+                                        v4_addrs.push(addr);
+                                    }
                                 }
-                                IpAddr::V6(v6) => !v6.is_unspecified(),
-                            })
-                            .collect();
+                                IpAddr::V6(v6) if crate::doh::is_valid_public_ipv6(v6) => {
+                                    if !v6_addrs.contains(&addr) {
+                                        v6_addrs.push(addr);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        let resolved: Vec<SocketAddr> = if !v4_addrs.is_empty() {
+                            v4_addrs
+                        } else {
+                            v6_addrs
+                        };
                         let first = resolved
                             .first()
                             .copied()
@@ -1243,7 +1305,11 @@ impl UpstreamPool {
                     continue;
                 }
                 Err(err) => {
-                    if self.test_override.is_none() {
+                    let local_no_route = matches!(
+                        &err,
+                        SingleHandshakeError::Tcp(msg) if is_local_no_route_tcp_error(msg)
+                    );
+                    if self.test_override.is_none() && !local_no_route {
                         if attempt == 0 && !os_fallback_addrs.is_empty() {
                             target_addr = os_fallback_addrs.remove(0);
                             continue;
@@ -1251,6 +1317,8 @@ impl UpstreamPool {
                         if let IpAddr::V4(old_v4) = target_addr.ip() {
                             // Always mark & rotate away from the failed IP even on the final attempt
                             // so sticky_ip never stays pinned to a bad CF edge returning TLS RST (os error 104).
+                            // Local offline / ENETUNREACH (os error 101) errors skip rotation above so
+                            // transient network drops never burn healthy Cloudflare `/16` edges.
                             if let Some(next_ip) = self.doh.rotate_sticky_ip(old_v4).await {
                                 if attempt == 0 {
                                     target_addr = SocketAddr::new(IpAddr::V4(next_ip), 443);

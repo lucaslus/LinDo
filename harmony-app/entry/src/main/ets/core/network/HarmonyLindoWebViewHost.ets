@@ -1470,6 +1470,8 @@ export class HarmonyLindoWebViewHost {
         'cf_clearance=; Max-Age=0; Path=/; Secure',
         'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly',
         'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure',
+        'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None',
+        'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned',
         'cf_clearance=; Max-Age=0; Domain=linux.do; Path=/; Secure; HttpOnly',
       ];
       for (let oi = 0; oi < origins.length; oi++) {

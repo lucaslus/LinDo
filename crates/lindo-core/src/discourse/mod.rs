@@ -309,6 +309,27 @@ pub fn step_discourse_op_with_batch(
                     .filter(|&ms| ms > 0);
                 }
             }
+            // P8 single-track fix: when HTTP 429 carries header-only `Retry-After` /
+            // `X-RateLimit-Reset` (e.g. `Retry-After: 60998` daily action quota with empty or
+            // generic body), format `message_zh` canonically inside core so Desktop, Android,
+            // HarmonyOS, and iOS all render hours/minutes identically without per-platform forks.
+            if error.status == 429 && !error.local_cooldown {
+                if let Some(ms) = error.rate_limited_ms.filter(|&m| m > 0) {
+                    let needs_header_format = if error.is_challenge_429 {
+                        !error.message_zh.contains("秒") && !error.message_zh.contains("分钟")
+                    } else {
+                        ms >= 60_000
+                            || error.message_zh == "请求过于频繁，请稍后重试"
+                            || error.message_zh.trim().is_empty()
+                    };
+                    if needs_header_format {
+                        error.message_zh = crate::discourse::types::format_rate_limit_wait_zh(
+                            ms,
+                            error.is_challenge_429,
+                        );
+                    }
+                }
+            }
         }
         return DiscourseStepOutput::Error { error };
     }

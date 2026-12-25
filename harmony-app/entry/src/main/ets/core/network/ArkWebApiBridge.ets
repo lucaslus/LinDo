@@ -604,7 +604,7 @@ export class ArkWebApiBridge {
     if (!isTelemetryPoll) {
       this.backgroundChallengeUntilMs = Math.max(this.backgroundChallengeUntilMs, now + coolMs);
     }
-    if (decision.rotateEchStickyIp && NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
+    if (!isTelemetryPoll && decision.rotateEchStickyIp && NetworkPolicyEngine.challengeLoopDetector.tryAcquireBackgroundStickyRotate(
       EchGatewayBridge.isEchDirectActive(),
       this.isVerifying(),
       now
@@ -1679,6 +1679,20 @@ export class ArkWebApiBridge {
       this.reloadOriginDocument(true);
       return true;
     }).catch(() => false);
+  }
+
+  hasFallbackRecoveryCandidate(preferredUsername: string = ''): boolean {
+    if (this.coldStartFallbackCookiePair.length > 0) {
+      return true;
+    }
+    if (this.previousValidTToken.length > 0 && this.previousValidTGeneration === this.sessionGen) {
+      return true;
+    }
+    return preferredUsername.trim().length > 0;
+  }
+
+  peekLastPersistedRuntimeT(): string {
+    return this.lastPersistedRuntimeT;
   }
 
   /**

@@ -498,29 +498,39 @@ impl DohResolver {
         Some(next)
     }
 
-    /// Re-races candidate Cloudflare Anycast IPs (excluding degraded IPs whenever healthy
-    /// candidates remain) or re-bootstraps DoH ECH config for the current `network_gen`.
+    /// Re-races candidate Cloudflare Anycast IPs ONLY when the current sticky IP is degraded
+    /// or belongs to a stale `network_gen`, or re-bootstraps DoH ECH config if the cache is
+    /// missing/expired. When `rotate_current_sticky_ip_with_ttl_sync` already landed on a healthy
+    /// non-degraded candidate for the current `network_gen`, keep it pinned so we do not trigger a
+    /// second immediate PoP hop via 4-way TCP racing.
     pub async fn refresh_sticky_ip_after_rotation(self: &Arc<Self>) {
         let target_gen = net_bind::network_gen();
         let degraded = self.snapshot_active_degraded_ips();
+        let mut already_pinned_healthy = false;
         let race_candidates = {
             let mut guard = self.ech_cache.lock();
             if let Some(ref mut cached) = *guard {
                 if !cached.ech_config_list.is_empty()
                     && cached.fetched_at.elapsed() < ECH_CACHE_MAX_STALE
                 {
-                    if cached.network_gen != target_gen {
+                    let gen_changed = cached.network_gen != target_gen;
+                    if gen_changed {
                         let _ = rotate_cached_sticky_ip(cached, &degraded);
                         cached.network_gen = target_gen;
                         *self.last_sticky_ip.lock() = Some((target_gen, cached.sticky_ip));
                     }
-                    let ordered = order_candidates_by_diversity(&cached.candidates, &degraded);
-                    let healthy: Vec<Ipv4Addr> = ordered
-                        .iter()
-                        .copied()
-                        .filter(|ip| !degraded.contains_key(ip))
-                        .collect();
-                    Some(if healthy.is_empty() { ordered } else { healthy })
+                    if !gen_changed && !degraded.contains_key(&cached.sticky_ip) {
+                        already_pinned_healthy = true;
+                        None
+                    } else {
+                        let ordered = order_candidates_by_diversity(&cached.candidates, &degraded);
+                        let healthy: Vec<Ipv4Addr> = ordered
+                            .iter()
+                            .copied()
+                            .filter(|ip| !degraded.contains_key(ip))
+                            .collect();
+                        Some(if healthy.is_empty() { ordered } else { healthy })
+                    }
                 } else {
                     None
                 }
@@ -529,6 +539,9 @@ impl DohResolver {
             }
         };
 
+        if already_pinned_healthy {
+            return;
+        }
         if let Some(ordered) = race_candidates {
             if let Some(fastest) = race_fastest_cf_ip(&ordered).await {
                 let mut guard = self.ech_cache.lock();
@@ -1491,11 +1504,29 @@ pub fn is_valid_public_ipv4(ip: Ipv4Addr) -> bool {
     if o[0] == 198 && (o[1] == 18 || o[1] == 19) {
         return false;
     }
+    // RFC 5737 documentation / Surge / Loon / Shadowrocket FakeIP ranges:
+    // 192.0.2.0/24 (TEST-NET-1), 198.51.100.0/24 (TEST-NET-2), 203.0.113.0/24 (TEST-NET-3)
+    if (o[0] == 192 && o[1] == 0 && o[2] == 2)
+        || (o[0] == 198 && o[1] == 51 && o[2] == 100)
+        || (o[0] == 203 && o[1] == 0 && o[2] == 113)
+    {
+        return false;
+    }
     // Reserved 240.0.0.0/4
     if o[0] >= 240 {
         return false;
     }
     true
+}
+
+/// Validates that an IPv6 address is a globally routable unicast address, rejecting
+/// unspecified (`::`), loopback (`::1`), link-local (`fe80::/10`), multicast (`ff00::/8`),
+/// ULA / sing-box IPv6 FakeIP (`fc00::/7`, e.g. `fdfe:dcba:9876::2`), and RFC 3849 (`2001:db8::/32`).
+pub fn is_valid_public_ipv6(ip: std::net::Ipv6Addr) -> bool {
+    let o = ip.octets();
+    let is_global_unicast = (o[0] & 0xe0) == 0x20;
+    let is_doc_prefix = o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8;
+    is_global_unicast && !is_doc_prefix
 }
 
 fn in_cidr(val: u32, a: u8, b: u8, c: u8, d: u8, prefix: u32) -> bool {

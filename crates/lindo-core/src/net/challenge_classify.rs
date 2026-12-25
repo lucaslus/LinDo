@@ -50,12 +50,12 @@ pub(super) const LOCAL_GATEWAY_502_PREFIXES: &[&str] = &[
 ];
 
 pub(super) const LOCAL_GATEWAY_502_NEEDS_EXTERNAL_ROTATE_PREFIXES: &[&str] = &[
-    "DoH unavailable and OS DNS failed for ",
-    "DoH unavailable under bypass_vpn for ",
     "OS DNS yielded no clean public addresses for ",
     "pooled h2 send ",
     "h2 coalesced send ",
+    "h2 send: ",
     "h2 send timeout",
+    "http1 send: ",
     "http1 send timeout",
 ];
 

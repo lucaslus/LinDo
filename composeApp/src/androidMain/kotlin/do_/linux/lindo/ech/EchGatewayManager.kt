@@ -151,6 +151,7 @@ object EchGatewayManager {
     private var lastAppliedMode: EchRoutingMode? = null
     private var vpnActive: Boolean = false
     private var vpnLockdownYielded: Boolean = false
+    private var runtimeBindYieldHandle: Long = -1L
     private var upstreamFakeIpDetected: Boolean = false
     private var lastFakeIpProbeAtMs: Long = 0L
     private var dnsNetworkKey: String? = null
@@ -953,7 +954,15 @@ object EchGatewayManager {
             }
         }
         val physHandle = bestPhys?.handle ?: 0L
-        val canBindPhys = vpnNow && physHandle != 0L && NativeEchBridge.loaded &&
+        val runtimeBindYielded = synchronized(stateLock) {
+            if (!vpnNow || physHandle == 0L || (runtimeBindYieldHandle != -1L && runtimeBindYieldHandle != physHandle)) {
+                runtimeBindYieldHandle = -1L
+                false
+            } else {
+                runtimeBindYieldHandle == physHandle
+            }
+        }
+        val canBindPhys = !runtimeBindYielded && vpnNow && physHandle != 0L && NativeEchBridge.loaded &&
             runCatching { NativeEchBridge.nativeCanBindNetwork(physHandle) }.getOrDefault(false)
         val routeDecision = decideEchGatewayRoute(
             mode = mode,
@@ -1101,9 +1110,6 @@ object EchGatewayManager {
                 }
                 if (needNetUpdate) {
                     NativeEchBridge.nativeUpdateNetwork(physHandle, bypassVpn)
-                }
-                if (modeChanged) {
-                    NativeEchBridge.nativeRotateStickyIp()
                 }
                 publishStatusFromNative()
                 val portNow = synchronized(stateLock) { activeGatewayPort }
@@ -1281,9 +1287,6 @@ object EchGatewayManager {
                     ech to bridge
                 }
                 val wasAnyRunning = wasEchRunning || wasBridgeRunning
-                if (wasEchRunning || modeChanged) {
-                    NativeEchBridge.nativeRotateStickyIp()
-                }
                 if (wasAnyRunning) {
                     LinDoDiagnosticLogger.info(
                         DiagnosticCategory.NETWORK,
@@ -1567,6 +1570,7 @@ object EchGatewayManager {
                         put("tunActive", vpnNow)
                         put("vpnActive", snap.vpnActive)
                         put("vpnYielded", snap.vpnLockdownYielded)
+                        put("lastBindErrno", snap.lastBindErrno)
                         put("routeIface", snap.physicalIface)
                         put("upstreamFakeIpDetected", snap.upstreamFakeIpDetected)
                         put("lastError", snap.lastError)
@@ -1588,5 +1592,32 @@ object EchGatewayManager {
                 "Live ECH active: ${EchRoutingPolicy.toDiagnosticLine()}"
             )
         }
+        // M5: If `can_bind_network()` preflight succeeded earlier but real TCP/DoH sockets now fail
+        // at runtime with ENONET(64) / EPERM(1) / EACCES(13) / ENETUNREACH(101) while `bypassVpnBound`
+        // is false, actively yield bypass_vpn to SystemTlsBridge so the user gets clean fallback + UI guidance.
+        if (snap.active && snap.bypassVpnRequested && !snap.bypassVpnBound && isRuntimeBindYieldErrno(snap.lastBindErrno)) {
+            val failedHandle = phys?.handle ?: synchronized(stateLock) { lastAppliedHandle }
+            val newlyYielded = synchronized(stateLock) {
+                if (failedHandle > 0L && runtimeBindYieldHandle != failedHandle) {
+                    runtimeBindYieldHandle = failedHandle
+                    true
+                } else {
+                    false
+                }
+            }
+            if (newlyYielded) {
+                LinDoDiagnosticLogger.warn(
+                    DiagnosticCategory.NETWORK,
+                    "EchGateway",
+                    "Runtime physical socket bind failed (bindErrno=${snap.lastBindErrno}, iface=${snap.physicalIface}); yielding bypass_vpn to SystemTlsBridge"
+                )
+                reconcileExecutor.execute {
+                    runCatching { reconcileInternal() }
+                }
+            }
+        }
     }
+
+    internal fun isRuntimeBindYieldErrno(errno: Int): Boolean =
+        errno == 64 || errno == 1 || errno == 13 || errno == 101
 }

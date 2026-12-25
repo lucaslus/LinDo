@@ -832,36 +832,11 @@ export function rethrowDiscourseAsSiteError(err: unknown, fallback = "操作失�
       localChallengeBackoff || (rawIsChallenge429 && waitMs === 0 && !isLocalCd && !detail.rawError)
     );
     const isPureLocalCd = isLocalCd && !rawIsChallenge429 && !detail.isChallenge;
-    const formatQuotaWaitZh = (ms: number, isChallengeLimit: boolean): string => {
-      const totalSecs = Math.max(1, Math.ceil(ms / 1000));
-      if (isChallengeLimit) {
-        return totalSecs >= 60
-          ? `站点安全检查返回 HTTP 429，请约 ${Math.ceil(totalSecs / 60)} 分钟后再试`
-          : `站点安全检查返回 HTTP 429，请在 ${totalSecs} 秒后再试`;
-      }
-      if (totalSecs >= 3600) {
-        const hours = Math.floor(totalSecs / 3600);
-        const mins = Math.floor((totalSecs % 3600) / 60);
-        return mins > 0
-          ? `操作已达到社区每日限额，请约 ${hours} 小时 ${mins} 分钟后再试`
-          : `操作已达到社区每日限额，请约 ${hours} 小时后再试`;
-      }
-      if (totalSecs >= 60) {
-        const mins = Math.floor(totalSecs / 60);
-        const secs = totalSecs % 60;
-        return secs > 0 && mins < 10
-          ? `请求过于频繁，请约 ${mins} 分 ${secs} 秒后再试`
-          : `请求过于频繁，请约 ${mins} 分钟后再试`;
-      }
-      return `请求过于频繁，请在 ${totalSecs} 秒后再试`;
-    };
-    const rateLimitCountdownMsg =
-      is429 && !isChallenge429 && waitMs > 0 && !/(\d+\s*(秒|分钟|小时))/.test(detail.messageZh || "")
-        ? formatQuotaWaitZh(waitMs, rawIsChallenge429)
-        : null;
+    // Canonical 429 hour/minute countdown formatting is owned by Rust `crates/lindo-core`
+    // (`discourse/mod.rs` + `discourse/types.rs::format_rate_limit_wait_zh`); Desktop stays a thin adapter.
     const message = isChallenge429
       ? "站点安全检查返回 HTTP 429，可直接重试"
-      : rateLimitCountdownMsg || detail.messageZh || fallback;
+      : detail.messageZh || fallback;
     throw new SiteError(message, {
       status: detail.status,
       // Strict v1.1.76 invariant (M2): 429 NEVER triggers interactive /challenge verification.

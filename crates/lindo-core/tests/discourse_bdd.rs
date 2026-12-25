@@ -2167,3 +2167,126 @@ fn bdd_muted_category_new_feed_falls_back_to_created_order_and_quota_429_formats
     let cf_msg = lindo_core::discourse::types::format_rate_limit_wait_zh(45_000, true);
     assert!(cf_msg.contains("45 秒"), "unexpected cf msg: {cf_msg}");
 }
+
+#[test]
+fn bdd_header_only_retry_after_429_formats_daily_quota_hours_through_step_discourse_op() {
+    use std::collections::BTreeMap;
+
+    // Given + When: Discourse returns HTTP 429 on `save_bookmark` with ONLY HTTP `Retry-After: 60998`
+    // header and an empty body (no JSON `wait_seconds`).
+    let mut headers = BTreeMap::new();
+    headers.insert("Retry-After".to_string(), "60998".to_string());
+    let err = run_sans_io_script(
+        "bdd_p8_quota",
+        "save_bookmark",
+        json!({ "bookmarkableId": 4242, "bookmarkableType": "Post" }),
+        |_| HttpResponseInput {
+            status: 429,
+            body: String::new(),
+            headers: headers.clone(),
+            is_challenge: false,
+            ..Default::default()
+        },
+    )
+    .expect_err("header-only 429 must return structured DiscourseError");
+
+    // Then: core canonically formats hours/minutes & community daily quota text for ALL 4 platforms
+    assert_eq!(err.code, "rate_limited");
+    assert_eq!(err.status, 429);
+    assert!(!err.is_challenge);
+    assert!(!err.is_challenge_429);
+    assert_eq!(err.rate_limited_ms, Some(60_998_000));
+    assert!(
+        err.message_zh.contains("16 小时 56 分钟"),
+        "header-only 429 must format hours/minutes in core: {}",
+        err.message_zh
+    );
+    assert!(
+        err.message_zh.contains("社区每日限额"),
+        "header-only 429 must distinguish community daily quota from CF: {}",
+        err.message_zh
+    );
+
+    // When: HTTP 429 carries `cf-mitigated: challenge` + Retry-After: 45
+    let mut cf_headers = BTreeMap::new();
+    cf_headers.insert("Retry-After".to_string(), "45".to_string());
+    let cf_err = run_sans_io_script(
+        "bdd_p8_quota",
+        "save_bookmark",
+        json!({ "bookmarkableId": 4242, "bookmarkableType": "Post" }),
+        |_| HttpResponseInput {
+            status: 429,
+            body: "<html>Just a moment</html>".to_string(),
+            headers: cf_headers.clone(),
+            is_challenge: true,
+            is_challenge_429: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("challenge-429 must return structured DiscourseError");
+    assert_eq!(cf_err.code, "rate_limited");
+    assert!(cf_err.is_challenge_429);
+    assert_eq!(cf_err.rate_limited_ms, Some(45_000));
+    assert!(
+        cf_err.message_zh.contains("45 秒"),
+        "challenge 429 with Retry-After must preserve seconds copy: {}",
+        cf_err.message_zh
+    );
+}
+
+#[test]
+fn bdd_post_challenge_404_close_followed_by_non_cf_403_distinguishes_forbidden_vs_unauthenticated() {
+    use lindo_core::domains::verify_routing::{VerifyMainFrameAction, VerifySessionStateMachine};
+
+    // Given: /challenge passes Turnstile and reaches Discourse origin 404 -> settles in place
+    let mut sm = VerifySessionStateMachine::new(
+        "https://linux.do/challenge",
+        false,
+        true,
+        Some("cf_old".to_string()),
+    );
+    assert_eq!(
+        sm.step_main_frame_status(Some(403), true, true, false, true),
+        VerifyMainFrameAction::ContinuePolling
+    );
+    assert_eq!(
+        sm.step_main_frame_status(Some(404), false, true, true, true),
+        VerifyMainFrameAction::HoldMaskAndSettleClearanceInPlace
+    );
+
+    // When: immediately after verify closes, `fetch_private_messages` gets a non-CF 403 `invalid_access`
+    let forbidden = run_sans_io_script(
+        "bdd_p5_403",
+        "fetch_private_messages",
+        json!({ "username": "alice", "box": "inbox", "page": 0 }),
+        |_| HttpResponseInput {
+            status: 403,
+            body: r#"{"errors":["You are not permitted to view the requested resource."],"error_type":"invalid_access"}"#.to_string(),
+            is_challenge: false,
+            is_unauthenticated: false,
+            ..Default::default()
+        },
+    )
+    .expect_err("non-CF 403 invalid_access must return forbidden");
+    assert_eq!(forbidden.code, "forbidden");
+    assert!(!forbidden.is_challenge);
+    assert!(!forbidden.is_unauthenticated);
+
+    // When: the non-CF 403 carries `not_logged_in` (unauthenticated)
+    let unauth = run_sans_io_script(
+        "bdd_p5_403",
+        "fetch_private_messages",
+        json!({ "username": "alice", "box": "inbox", "page": 0 }),
+        |_| HttpResponseInput {
+            status: 403,
+            body: r#"{"errors":["You need to be logged in to do that."],"error_type":"not_logged_in"}"#.to_string(),
+            is_challenge: false,
+            is_unauthenticated: true,
+            ..Default::default()
+        },
+    )
+    .expect_err("non-CF 403 not_logged_in must return unauthenticated");
+    assert_eq!(unauth.code, "unauthenticated");
+    assert!(!unauth.is_challenge);
+    assert!(unauth.is_unauthenticated);
+}

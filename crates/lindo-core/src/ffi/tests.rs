@@ -158,6 +158,7 @@
                 http_proxy: String::new(),
                 route_iface: "en0".into(),
                 vpn_yielded: false,
+                last_bind_errno: 0,
                 ech_handshake_count: 3,
                 last_ech_accepted: true,
                 status_subtitle: "智能 ECH 已激活".into(),

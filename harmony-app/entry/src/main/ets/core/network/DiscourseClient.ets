@@ -410,12 +410,26 @@ export class DiscourseClient {
     let resp = await bridge.executeHttp(DiscourseClient.BASE_URL + '/session/current.json', 'GET');
     let result = DiscourseClient.parseCurrentUser(resp);
 
-    // 冷启动未刷盘旧 SQLite `_t` 或刚轮换前驱 `_t` 遇到 401/404 时，尝试从独立持久化的 SessionStore/AssetStore 单次自愈救援
-    if (result.authRequired && initialToken.length > 0 && generation === bridge.getSessionGen() && !bridge.isSigningIn()) {
-      const preferredOwner: string = bridge.accountOwner() !== 'guest'
-        ? bridge.accountOwner()
-        : SessionStore.loadLastUsername();
-      const rescued: boolean = await bridge.tryRecoverSessionWithFallbackCookie(generation, initialToken, preferredOwner);
+    // 冷启动未刷盘旧 SQLite `_t` 或刚轮换前驱 `_t` 遇到 401/404 时，尝试从独立持久化的 SessionStore/AssetStore 单次自愈救援。
+    // 关键修复：若首拍公开读（如 `GET /latest.json`）已因旧 `_t` 收到 `Set-Cookie: _t=; Max-Age=0` 将浏览器 `_t` 清空，
+    // `initialToken` 此时为空串，但 `coldStartFallbackCookiePair` / `SavedAccounts` 仍持有新票据，严禁被 `initialToken.length > 0` 短路跳过！
+    const preferredOwner: string = bridge.accountOwner() !== 'guest'
+      ? bridge.accountOwner()
+      : SessionStore.loadLastUsername();
+    if (
+      result.authRequired &&
+      (initialToken.length > 0 || bridge.hasFallbackRecoveryCandidate(preferredOwner)) &&
+      generation === bridge.getSessionGen() &&
+      !bridge.isSigningIn()
+    ) {
+      const failedTokenForRescue: string = initialToken.length > 0
+        ? initialToken
+        : bridge.peekLastPersistedRuntimeT();
+      const rescued: boolean = await bridge.tryRecoverSessionWithFallbackCookie(
+        generation,
+        failedTokenForRescue,
+        preferredOwner
+      );
       if (rescued && !bridge.isSigningIn()) {
         const retryGen: number = bridge.getSessionGen();
         const retryInitialT: string = ArkWebApiBridge.extractCookieValue(bridge.readCookies(), '_t');
