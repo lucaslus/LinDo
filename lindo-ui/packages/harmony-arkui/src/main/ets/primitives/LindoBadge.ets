@@ -1,5 +1,6 @@
 // Lindo UI HarmonyOS NEXT — L1 Primitives: LindoBadge & LindoChip (1:1 parity with Android Compose)
 import { LindoMetrics } from '../tokens/LindoTokens';
+import { formatLindoBadgeCount } from '../foundations/LindoExtensibility';
 import { LindoIcon } from '../foundations/LindoFoundations';
 import {
   lindoMetaFp,
@@ -20,9 +21,11 @@ export struct LindoBadge {
   @Prop kind: LindoBadgeKind = 'semantic';
   @Prop tone: LindoBadgeTone = 'neutral';
   @Prop count: number = 0;
+  @Prop maxCount: number = 99;
   @Prop level: number = 0;
   @Prop text: string = '';
   @Prop iconName: string = '';
+  @Prop testId: string = '';
 
   private resolveSemanticBg(): string {
     const p = this.theme.palette;
@@ -70,9 +73,10 @@ export struct LindoBadge {
         .borderRadius(lindoRadiusVp('pill', this.theme))
         .backgroundColor(this.tone === 'accent' ? this.theme.palette.accent : this.theme.palette.semantic.unreadDot)
         .accessibilityText('未读')
+        .id(this.testId.length > 0 ? this.testId : undefined)
     } else if (this.kind === 'count') {
       Row() {
-        Text(this.count > 99 ? '99+' : `${Math.max(0, this.count)}`)
+        Text(formatLindoBadgeCount(this.count, this.maxCount))
           .fontColor(this.theme.palette.semantic.unreadBadgeFg)
           .fontSize(lindoMetaFp(11.5, this.theme))
           .fontWeight(FontWeight.Medium)
@@ -84,6 +88,9 @@ export struct LindoBadge {
       .alignItems(VerticalAlign.Center)
       .borderRadius(lindoRadiusVp('pill', this.theme))
       .backgroundColor(this.theme.palette.unreadBadgeBg)
+      .accessibilityGroup(true)
+      .accessibilityText(`${Math.max(0, this.count)} 条未读`)
+      .id(this.testId.length > 0 ? this.testId : undefined)
     } else if (this.kind === 'trust_level') {
       Row() {
         Text(`Lv.${Math.max(0, this.level)}`)
@@ -96,6 +103,9 @@ export struct LindoBadge {
       .borderRadius(lindoRadiusVp('xs', this.theme))
       .backgroundColor(this.theme.palette.surface.subtleSurface)
       .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
+      .accessibilityGroup(true)
+      .accessibilityText(`信任等级 Lv.${Math.max(0, this.level)}`)
+      .id(this.testId.length > 0 ? this.testId : undefined)
     } else {
       Row({ space: 4 }) {
         if (this.iconName.length > 0) {
@@ -114,6 +124,9 @@ export struct LindoBadge {
       .padding({ left: 6, right: 6, top: 2, bottom: 2 })
       .borderRadius(lindoRadiusVp('xs', this.theme))
       .backgroundColor(this.resolveSemanticBg())
+      .accessibilityGroup(true)
+      .accessibilityText(this.text)
+      .id(this.testId.length > 0 ? this.testId : undefined)
     }
   }
 }
@@ -128,9 +141,11 @@ export struct LindoChip {
   @Consume('lindoTheme') theme: LindoThemeState;
   @Prop label: string = '';
   @Prop iconName: string = '';
+  @Prop dotColor: string = '';
   @Prop selected: boolean = false;
   @Prop showCheckWhenSelected: boolean = false;
   @Prop isEnabled: boolean = true;
+  @Prop testId: string = '';
   onAction?: () => void = undefined;
   onRemove?: () => void = undefined;
 
@@ -146,6 +161,13 @@ export struct LindoChip {
 
   @Builder
   private chipLabelContent(): void {
+    if (this.dotColor.length > 0) {
+      Row()
+        .width(6)
+        .height(6)
+        .borderRadius(lindoRadiusVp('pill', this.theme))
+        .backgroundColor(this.dotColor)
+    }
     if (this.selected && this.showCheckWhenSelected) {
       LindoIcon({ name: 'Check', sizeVp: 12, color: this.resolveFg() })
     } else if (this.iconName.length > 0) {
@@ -186,12 +208,11 @@ export struct LindoChip {
         Row() {
           LindoIcon({ name: 'Close', sizeVp: 11, color: this.resolveFg() })
         }
-        .width(26)
-        .height(26)
+        .constraintSize({ minWidth: 32, minHeight: 26 })
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
         .borderRadius(lindoRadiusVp('xs', this.theme))
-        .responseRegion({ x: 0, y: -9, width: '100%', height: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+        .responseRegion({ x: 0, y: -9, width: 36, height: LindoMetrics.MOBILE_MIN_HIT_TARGET })
         .accessibilityRole(AccessibilityRoleType.BUTTON)
         .accessibilityText(`移除 ${this.label}`)
         .onClick(() => {
@@ -208,6 +229,7 @@ export struct LindoChip {
       .border({ width: LindoMetrics.HAIRLINE, color: this.resolveBorder() })
       .opacity(this.isEnabled ? 1.0 : 0.45)
       .enabled(this.isEnabled)
+      .id(this.testId.length > 0 ? this.testId : undefined)
     } else if (this.onAction !== undefined) {
       Row({ space: 4 }) {
         this.chipLabelContent();
@@ -229,6 +251,7 @@ export struct LindoChip {
           this.onAction();
         }
       })
+      .id(this.testId.length > 0 ? this.testId : undefined)
     } else {
       // Pure static chip: zero interactive BUTTON role or click handler
       Row({ space: 4 }) {
@@ -241,6 +264,7 @@ export struct LindoChip {
       .backgroundColor(this.selected ? this.theme.palette.activeChipBg : this.theme.palette.surface.subtleSurface)
       .border({ width: LindoMetrics.HAIRLINE, color: this.resolveBorder() })
       .opacity(this.isEnabled ? 1.0 : 0.45)
+      .id(this.testId.length > 0 ? this.testId : undefined)
     }
   }
 }

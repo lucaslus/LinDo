@@ -475,26 +475,6 @@ def main() -> int:
     resize_png(mark_src, ENTRY_MEDIA / "lindo_mark.png", 256)
     happy_expr_svg = ENTRY_MEDIA / "mascot_expr_happy.svg"
 
-    # 3b. Sync 6 Android composeResources mascot scene transparent PNGs (v1.1.55+)
-    mascot_names = (
-        "lindo_mascot_greeting.png",
-        "lindo_mascot_reading.png",
-        "lindo_mascot_waiting.png",
-        "lindo_mascot_rest.png",
-        "lindo_mascot_retry.png",
-        "lindo_mascot_success.png",
-    )
-    mascot_synced = 0
-    for name in mascot_names:
-        src_file = MAIN_LINDO_DRAWABLES / name
-        if not src_file.exists():
-            src_file = COMPOSE_DRAWABLES / name
-        if not src_file.exists():
-            print(f"ERROR: Missing mascot PNG: {name}", file=sys.stderr)
-            return 1
-        shutil.copyfile(src_file, ENTRY_MEDIA / name)
-        mascot_synced += 1
-
     # 4. Sync rawfile WebView probe scripts from canonical crates/lindo-core/assets (and Android login-frame-layout.js)
     for script_name in ("visible-forum-page.js", "visible-login-session.js", "login-frame-layout.js"):
         core_src = CORE_ASSETS / script_name
@@ -509,7 +489,6 @@ def main() -> int:
 
     print(
         f"Generated LinDoIconCatalog.ets ({len(icons)} icons: {len(base_icons)}+{len(EXTRA_ICONS)} base + {len(badge_icons)} badges), "
-        f"synced {mascot_synced} mascot scene PNGs, "
         f"HD brand PNG, and Happy-composited HarmonyOS launcher/start icons."
     )
     return 0

@@ -29,6 +29,7 @@ export struct LindoInput {
   @Prop isEnabled: boolean = true;
   @Prop searchEnterKey: boolean = false;
   @Prop hasTrailingSlot: boolean = false;
+  @Prop testId: string = '';
   @BuilderParam trailingSlot: () => void = emptyInputSlot;
   onValueChange?: (next: string) => void = undefined;
   onClear?: () => void = undefined;
@@ -151,6 +152,7 @@ export struct LindoInput {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .opacity(this.isEnabled ? 1.0 : 0.5)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }
 
@@ -165,6 +167,7 @@ export struct LindoSearchInput {
   @Prop shortcutHint: string = '';
   @Prop clearable: boolean = true;
   @Prop isEnabled: boolean = true;
+  @Prop testId: string = '';
   onValueChange?: (next: string) => void = undefined;
   onClear?: () => void = undefined;
   onSubmit?: (submitted: string) => void = undefined;
@@ -186,6 +189,7 @@ export struct LindoSearchInput {
       isEnabled: this.isEnabled,
       searchEnterKey: true,
       hasTrailingSlot: this.shortcutHint.length > 0,
+      testId: this.testId,
       trailingSlot: () => {
         this.shortcutSlot();
       },
@@ -197,7 +201,7 @@ export struct LindoSearchInput {
 }
 
 /**
- * LD-TEXTAREA: Multi-line composer text area with optional counter & error state.
+ * LD-TEXTAREA: Multi-line composer text area with optional counter, Ctrl/Cmd+Enter quick submit & error state.
  */
 @Component
 export struct LindoTextArea {
@@ -211,9 +215,22 @@ export struct LindoTextArea {
   @Prop maxLength: number = 0;
   @Prop showCount: boolean = false;
   @Prop isEnabled: boolean = true;
+  @Prop testId: string = '';
   onValueChange?: (next: string) => void = undefined;
+  onQuickSubmit?: (submitted: string) => void = undefined;
 
   @State private focused: boolean = false;
+
+  private isCtrlModifierDown(event: KeyEvent): boolean {
+    try {
+      if (event.getModifierKeyState !== undefined) {
+        return event.getModifierKeyState(['Ctrl']);
+      }
+    } catch (_err) {
+      return false;
+    }
+    return false;
+  }
 
   private hasError(): boolean {
     return this.errorText.length > 0;
@@ -263,6 +280,18 @@ export struct LindoTextArea {
               this.onValueChange(next);
             }
           })
+          .onKeyEvent((event: KeyEvent) => {
+            if (
+              this.onQuickSubmit !== undefined &&
+              this.isEnabled &&
+              event.type === KeyType.Down &&
+              event.keyCode === 2054 &&
+              (event.metaKey === 1 || this.isCtrlModifierDown(event))
+            ) {
+              event.stopPropagation();
+              this.onQuickSubmit(this.value);
+            }
+          })
       }
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
@@ -292,5 +321,6 @@ export struct LindoTextArea {
     .width('100%')
     .alignItems(HorizontalAlign.Start)
     .opacity(this.isEnabled ? 1.0 : 0.5)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }

@@ -163,12 +163,61 @@ pub fn is_discourse_unauthenticated(status: u16, body: &str, is_challenge: bool)
     false
 }
 
-/// Strip HTML tags linearly in O(n) without regex backtracking.
-pub fn strip_html_tags(input: &str) -> String {
+fn extract_html_attr(tag: &str, attr_name: &str) -> Option<String> {
+    let lower = tag.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let needle = attr_name.as_bytes();
+    let mut pos = 0usize;
+    while pos + needle.len() < bytes.len() {
+        let Some(rel) = lower[pos..].find(attr_name) else {
+            return None;
+        };
+        let idx = pos + rel;
+        let prev_ok = idx == 0
+            || bytes[idx - 1].is_ascii_whitespace()
+            || bytes[idx - 1] == b'<';
+        let after = idx + needle.len();
+        if prev_ok {
+            let mut cur = after;
+            while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                cur += 1;
+            }
+            if cur < bytes.len() && bytes[cur] == b'=' {
+                cur += 1;
+                while cur < bytes.len() && bytes[cur].is_ascii_whitespace() {
+                    cur += 1;
+                }
+                if cur < bytes.len() {
+                    let q = bytes[cur];
+                    if q == b'"' || q == b'\'' {
+                        let start = cur + 1;
+                        if let Some(end_rel) = tag[start..].find(q as char) {
+                            return Some(tag[start..start + end_rel].trim().to_string());
+                        }
+                    } else {
+                        let start = cur;
+                        let end = tag[start..]
+                            .find(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                            .map(|r| start + r)
+                            .unwrap_or(tag.len());
+                        return Some(tag[start..end].trim().to_string());
+                    }
+                }
+            }
+        }
+        pos = after;
+    }
+    None
+}
+
+/// Strip HTML tags linearly in O(n), optionally preserving `<img class="...emoji..." alt=":code:">`
+/// as its `alt` / `title` emoji text so Discourse `fancy_title` & excerpt emojis are never deleted.
+fn strip_html_tags_inner(input: &str, preserve_emoji_alt: bool) -> String {
     let mut out = String::with_capacity(input.len());
     let mut in_tag = false;
     let mut quote: Option<char> = None;
-    for ch in input.chars() {
+    let mut tag_start = 0usize;
+    for (idx, ch) in input.char_indices() {
         if in_tag {
             if let Some(q) = quote {
                 if ch == q {
@@ -178,16 +227,55 @@ pub fn strip_html_tags(input: &str) -> String {
                 quote = Some(ch);
             } else if ch == '>' {
                 in_tag = false;
+                if preserve_emoji_alt {
+                    let tag = &input[tag_start..=idx];
+                    let head = tag.trim_start_matches('<').trim_start();
+                    if head.len() >= 3
+                        && head[..3].eq_ignore_ascii_case("img")
+                        && head
+                            .as_bytes()
+                            .get(3)
+                            .is_some_and(|b| b.is_ascii_whitespace() || *b == b'/' || *b == b'>')
+                    {
+                        let alt = extract_html_attr(tag, "alt")
+                            .filter(|s| !s.is_empty())
+                            .or_else(|| extract_html_attr(tag, "title").filter(|s| !s.is_empty()));
+                        let class_has_emoji = extract_html_attr(tag, "class")
+                            .is_some_and(|c| c.to_ascii_lowercase().contains("emoji"));
+                        if let Some(alt_val) = alt {
+                            let is_shortcode = alt_val.starts_with(':')
+                                && alt_val.ends_with(':')
+                                && alt_val.len() >= 3;
+                            if class_has_emoji || is_shortcode {
+                                out.push_str(&alt_val);
+                                continue;
+                            }
+                        }
+                    }
+                }
                 out.push(' ');
             }
         } else if ch == '<' {
             in_tag = true;
             quote = None;
+            tag_start = idx;
         } else {
             out.push(ch);
         }
     }
     out
+}
+
+/// Strip HTML tags linearly in O(n) without regex backtracking.
+pub fn strip_html_tags(input: &str) -> String {
+    strip_html_tags_inner(input, false)
+}
+
+/// Decode a Discourse HTML title or excerpt snippet into clean plain text while preserving inline emojis.
+pub fn decode_html_snippet(raw: &str) -> String {
+    let stripped = strip_html_tags_inner(raw, true);
+    let decoded = decode_html_entities(&stripped);
+    collapse_whitespace(&decoded)
 }
 
 /// Decode common HTML named & numeric entities (`&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, `&#x...;`, `&#...;`).
@@ -268,13 +356,6 @@ pub fn collapse_whitespace(input: &str) -> String {
         out.pop();
     }
     out
-}
-
-/// Decode a Discourse HTML title or excerpt snippet into clean plain text.
-pub fn decode_html_snippet(raw: &str) -> String {
-    let stripped = strip_html_tags(raw);
-    let decoded = decode_html_entities(&stripped);
-    collapse_whitespace(&decoded)
 }
 
 /// Clean search / notification excerpt snippets (strips tags, decodes entities, removes Discourse `&hellip;` artifacts).

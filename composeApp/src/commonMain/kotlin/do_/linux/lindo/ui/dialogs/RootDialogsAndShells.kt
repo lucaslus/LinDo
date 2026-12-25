@@ -550,8 +550,9 @@ internal fun ReadingSyncVerifyPill(
 internal fun LinDoRootThemeShell(
     palette: LinDoThemePalette,
     homeReady: Boolean,
-    effectiveAnimations: Boolean,
-    enableAnimations: Boolean,
+    effectiveUiMotion: Boolean,
+    effectiveHeavyEffects: Boolean,
+    allowProgressSpin: Boolean,
     isDarkTheme: Boolean,
     effectiveHideMascot: Boolean,
     appIcon: LinDoAppIcon?,
@@ -582,8 +583,9 @@ internal fun LinDoRootThemeShell(
     CompositionLocalProvider(
         LocalPalette provides palette,
         do_.linux.lindo.ui.components.LocalAllowAvatarLookup provides homeReady,
-        LocalLinDoAnimations provides effectiveAnimations,
-        LocalLinDoAllowProgressSpin provides enableAnimations,
+        LocalLinDoAnimations provides effectiveUiMotion,
+        LocalLinDoHeavyEffects provides effectiveHeavyEffects,
+        LocalLinDoAllowProgressSpin provides allowProgressSpin,
         LocalLinDoDarkTheme provides isDarkTheme,
         LocalLinDoHideMascot provides effectiveHideMascot,
         LocalLinDoAppIcon provides appIcon,
@@ -1646,7 +1648,9 @@ internal fun LinDoAuthAndWebOverlays(
                 PlatformWebLoginHost.armOneShotForceRefresh(false)
                 if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.Dismissed)
                 PlatformSessionRecovery.verifying = false
-                do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
+                if (!do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
+                    do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
+                }
                 if (!fromReadingSyncOnly) {
                     do_.linux.lindo.core.network.NetworkPolicyEngine.recordUserDismissedVerify()
                     PlatformSessionRecovery.verifyPillVisible = true
@@ -1660,7 +1664,9 @@ internal fun LinDoAuthAndWebOverlays(
                 PlatformWebLoginHost.armOneShotForceRefresh(false)
                 if (!hasEmbeddedWebLogin) onFinishVerifyWaiters(VerificationDialogResult.OriginReachedWithoutChallenge)
                 PlatformSessionRecovery.verifying = false
-                do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
+                if (!do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
+                    do_.linux.lindo.core.network.NetworkPolicyEngine.onVerificationFinishedWithoutPass()
+                }
             }
         )
     }

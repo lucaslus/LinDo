@@ -132,6 +132,7 @@ internal class AndroidLindoWebViewHost(
     @Volatile var mainFrameStatus: Int = 0
     @Volatile var mainFrameChallenge: Boolean = false
     @Volatile var mainFrameChallengeCount: Int = 0
+    @Volatile private var docChallengeCounted: Boolean = false
     @Volatile var observedMainFrameChallenge: Boolean = false
     @Volatile var originCommitted: Boolean = false
     @Volatile var maskVisible: Boolean = false
@@ -156,10 +157,24 @@ internal class AndroidLindoWebViewHost(
         private set
     var bridgeRescueVisible by mutableStateOf(false)
         private set
-    var bridgeRescueTargetMode by mutableStateOf("ech_force_direct")
+    var bridgeRescueTargetMode by mutableStateOf<String?>(null)
         private set
-    var bridgeRescueLabel by mutableStateOf("切换内置直连")
+    var bridgeRescueVpnYielded by mutableStateOf(false)
         private set
+    var bridgeRescueLabel by mutableStateOf("")
+        private set
+    var bridgeRescueReason by mutableStateOf("widget_blocked")
+        private set
+
+    fun dismissRescueBanner() {
+        rescueBtnVisible = false
+        runUiSafeStateWrite {
+            bridgeRescueVisible = false
+            bridgeRescueTargetMode = null
+            bridgeRescueVpnYielded = false
+            bridgeRescueLabel = ""
+        }
+    }
     var bridgeLoading by mutableStateOf(false)
         private set
     var bridgeCurrentUrl by mutableStateOf("")
@@ -416,19 +431,31 @@ internal class AndroidLindoWebViewHost(
             "lindo://site-window-rescue" -> {
                 val obj = runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
                 val visible = obj?.get("visible")?.jsonPrimitive?.booleanOrNull == true
+                val canForceDirect = obj?.get("canForceDirect")?.jsonPrimitive?.booleanOrNull == true
+                val vpnYielded = obj?.get("vpnYielded")?.jsonPrimitive?.booleanOrNull == true
                 val recMode = obj?.get("recommendedMode")?.jsonPrimitive?.contentOrNull?.trim()
-                    .orEmpty().ifBlank { "ech_force_direct" }
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: if (canForceDirect) "ech_force_direct" else null
+                val reason = obj?.get("reason")?.jsonPrimitive?.contentOrNull?.trim()
+                    .orEmpty().ifBlank { "widget_blocked" }
                 val recLabel = when (recMode) {
-                    "smart_auto" -> "切换代理优先"
-                    "system_default" -> "跟随系统网络"
-                    else -> "切换内置直连"
+                    "ech_force_direct" -> "切内置直连"
+                    "smart_auto" -> "切代理优先"
+                    "system_default" -> "跟随系统"
+                    else -> ""
                 }
-                rescueBtnVisible = visible
+                rescueBtnVisible = visible && recMode != null
                 runUiSafeStateWrite {
-                    bridgeRescueVisible = visible
+                    bridgeRescueVisible = visible && (recMode != null || vpnYielded)
                     if (visible) {
                         bridgeRescueTargetMode = recMode
+                        bridgeRescueVpnYielded = vpnYielded
                         bridgeRescueLabel = recLabel
+                        bridgeRescueReason = reason
+                    } else {
+                        bridgeRescueTargetMode = null
+                        bridgeRescueVpnYielded = false
+                        bridgeRescueLabel = ""
                     }
                 }
             }
@@ -607,6 +634,7 @@ internal class AndroidLindoWebViewHost(
         rendererCrashRecoveryPending.set(false)
         mainFrameStatus = 0
         mainFrameChallenge = false
+        docChallengeCounted = false
         lastNavigationError = ""
         // Fail any in-flight `evaluate` commands from the previous V8 document immediately so
         // BridgeEngine never stalls for 27 seconds waiting on a destroyed context.
@@ -685,7 +713,10 @@ internal class AndroidLindoWebViewHost(
     fun noteModalChallengeDetected(interactive: Boolean) {
         observedMainFrameChallenge = true
         mainFrameChallenge = true
-        mainFrameChallengeCount += 1
+        if (!docChallengeCounted) {
+            docChallengeCounted = true
+            mainFrameChallengeCount += 1
+        }
         origin404 = false
         if (interactive) {
             interactiveRequired = true
@@ -707,11 +738,15 @@ internal class AndroidLindoWebViewHost(
         rendererCrashRecoveryPending.set(false)
         observedMainFrameChallenge = false
         mainFrameChallengeCount = 0
+        docChallengeCounted = false
         runUiSafeStateWrite {
             bridgeModalLoginMode = false
             bridgeModalVisible = false
             bridgeMaskVisible = false
             bridgeRescueVisible = false
+            bridgeRescueTargetMode = null
+            bridgeRescueVpnYielded = false
+            bridgeRescueLabel = ""
         }
         syncAndroidVerifyingFlag()
         scope.launch(Dispatchers.Main) {
@@ -730,12 +765,16 @@ internal class AndroidLindoWebViewHost(
         mainFrameChallenge = false
         observedMainFrameChallenge = false
         mainFrameChallengeCount = 0
+        docChallengeCounted = false
         origin404 = false
         runUiSafeStateWrite {
             bridgeModalLoginMode = false
             bridgeModalVisible = false
             bridgeMaskVisible = false
             bridgeRescueVisible = false
+            bridgeRescueTargetMode = null
+            bridgeRescueVpnYielded = false
+            bridgeRescueLabel = ""
         }
         syncAndroidVerifyingFlag()
     }
@@ -750,7 +789,10 @@ internal class AndroidLindoWebViewHost(
         mainFrameChallenge = isCfChallenge
         if (isCfChallenge) {
             observedMainFrameChallenge = true
-            mainFrameChallengeCount += 1
+            if (!docChallengeCounted) {
+                docChallengeCounted = true
+                mainFrameChallengeCount += 1
+            }
             origin404 = false
             originCommitted = false
         } else {
@@ -821,6 +863,7 @@ internal class AndroidLindoWebViewHost(
                             mainFrameStatus = 0
                             mainFrameChallenge = false
                             mainFrameChallengeCount = 0
+                            docChallengeCounted = false
                             observedMainFrameChallenge = false
                             originCommitted = false
                             lastNavigationError = ""
@@ -994,12 +1037,16 @@ $script
                         rescueBtnVisible = false
                         observedMainFrameChallenge = false
                         mainFrameChallengeCount = 0
+                        docChallengeCounted = false
                         interactiveRequired = false
                         withContext(Dispatchers.Main) {
                             bridgeModalLoginMode = false
                             bridgeModalVisible = false
                             bridgeMaskVisible = false
                             bridgeRescueVisible = false
+                            bridgeRescueTargetMode = null
+                            bridgeRescueVpnYielded = false
+                            bridgeRescueLabel = ""
                             onParkWebViewInTinyHost()
                         }
                         syncAndroidVerifyingFlag()
@@ -1060,21 +1107,27 @@ $script
                     "setRescueButton" -> {
                         val vis = params["visible"]?.jsonPrimitive?.booleanOrNull == true
                         val targetMode = params["targetMode"]?.jsonPrimitive?.contentOrNull?.trim()
-                            .orEmpty().ifBlank { "ech_force_direct" }
-                        val customLabel = params["label"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-                        val resolvedLabel = customLabel.ifBlank {
-                            when (targetMode) {
-                                "smart_auto" -> "切换代理优先"
-                                "system_default" -> "跟随系统网络"
-                                else -> "切换内置直连"
-                            }
+                            ?.takeIf { it.isNotEmpty() }
+                        val reason = params["reason"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                        val resolvedLabel = when (targetMode) {
+                            "ech_force_direct" -> "切内置直连"
+                            "smart_auto" -> "切代理优先"
+                            "system_default" -> "跟随系统"
+                            else -> ""
                         }
-                        rescueBtnVisible = vis
+                        rescueBtnVisible = vis && targetMode != null
                         withContext(Dispatchers.Main) {
-                            bridgeRescueVisible = vis
-                            if (vis) {
+                            if (vis && targetMode != null) {
+                                bridgeRescueVisible = true
                                 bridgeRescueTargetMode = targetMode
                                 bridgeRescueLabel = resolvedLabel
+                                if (reason.isNotEmpty()) bridgeRescueReason = reason
+                            } else if (!vis && !bridgeRescueVpnYielded) {
+                                // Do not clobber a text-only VPN-yielded guidance banner emitted via
+                                // `lindo://site-window-rescue` when `setRescueButton(visible=false)` follows.
+                                bridgeRescueVisible = false
+                                bridgeRescueTargetMode = null
+                                bridgeRescueLabel = ""
                             }
                         }
                         NativeLindoCoreBridge.completeWebViewCommand(reqId, true, "{}")

@@ -115,7 +115,7 @@ enum class LinDoMessagesCopy(override val text: String) : LinDoCopyEntry {
     FONT_SCALE_STANDARD("标准"),
     FONT_SCALE_LARGE("大"),
     FONT_SCALE_MAXIMUM("最大"),
-    ROW_ANIMATIONS("界面与头像动效"),
+    ROW_ANIMATIONS("动态头像与高耗能特效"),
     CLEARED_CACHE_AND_LOGS("已清理缓存与诊断日志"),
     CLEARED_IMAGES_AND_PARSE_CACHE("已清理图片与解析缓存"),
     ROW_CLEAR_LOCAL_CACHE("清理本地缓存"),

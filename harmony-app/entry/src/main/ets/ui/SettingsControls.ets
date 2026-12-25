@@ -92,7 +92,7 @@ export struct SettingsActionRow {
           .fontSize(13)
           .fontColor(this.palette.inkTertiary)
           .maxLines(1)
-          .constraintSize({ maxWidth: 150 })
+          .constraintSize({ maxWidth: 136 })
           .textOverflow({ overflow: TextOverflow.Ellipsis })
       }
       LinDoIcon({ name: 'ChevronRight', sizeVp: 14, color: this.palette.inkTertiary })
@@ -120,34 +120,55 @@ export struct SettingsToggleRow {
   @Prop iconName: string = 'Sliders';
   @Prop title: string = '';
   @Prop hint: string = '';
+  @Prop info: string = '';
   @Prop checked: boolean = false;
   @Prop enabledRow: boolean = true;
   @Prop indentNoIcon: boolean = false;
+  @Prop showDivider: boolean = true;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onChange: (val: boolean) => void = () => {};
   @State private pressed: boolean = false;
+  @State private infoOpen: boolean = false;
+
+  private explanationText(): string {
+    const primary: string = this.info.trim();
+    if (primary.length > 0) {
+      return primary;
+    }
+    return this.hint.trim();
+  }
 
   build() {
     Column() {
-      Row({ space: 14 }) {
+      Row({ space: 10 }) {
         if (this.iconName.length > 0) {
           LinDoIcon({ name: this.iconName, sizeVp: 20, color: this.palette.inkSecondary })
+            .margin({ right: 4 })
         }
-        Column({ space: 2 }) {
-          Text(this.title)
-            .fontSize(15)
-            .fontColor(this.palette.inkPrimary)
-            .width('100%')
-          if (this.hint.trim().length > 0) {
-            Text(this.hint)
-              .fontSize(12)
-              .lineHeight(16.5)
-              .fontColor(this.palette.inkTertiary)
-              .width('100%')
+        Text(this.title)
+          .fontSize(15)
+          .fontColor(this.enabledRow ? this.palette.inkPrimary : this.palette.inkSecondary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+
+        if (this.explanationText().length > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            LinDoIcon({
+              name: 'InfoCircle',
+              sizeVp: 14,
+              color: this.infoOpen ? this.palette.activeChipText : this.palette.inkTertiary
+            })
           }
+          .width(26)
+          .height(26)
+          .borderRadius(13)
+          .backgroundColor(this.infoOpen ? this.palette.activeChipBg : Color.Transparent)
+          .accessibilityText('查看「' + this.title + '」说明')
+          .onClick(() => {
+            this.infoOpen = !this.infoOpen;
+          })
         }
-        .layoutWeight(1)
-        .alignItems(HorizontalAlign.Start)
 
         Toggle({ type: ToggleType.Switch, isOn: this.checked })
           .selectedColor(this.palette.brandGold)
@@ -162,7 +183,7 @@ export struct SettingsToggleRow {
       }
       .width('100%')
       .constraintSize({ minHeight: 50 })
-      .opacity(this.enabledRow ? 1.0 : 0.48)
+      .opacity(this.enabledRow ? 1.0 : 0.65)
       .padding({
         left: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16,
         right: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16,
@@ -188,13 +209,28 @@ export struct SettingsToggleRow {
         }
       })
 
-      Divider()
-        .color(this.palette.hairline)
-        .strokeWidth(0.5)
-        .margin({
-          left: this.iconName.length === 0 ? 0 : 50,
-          right: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16
-        })
+      if (this.infoOpen && this.explanationText().length > 0) {
+        Text(this.explanationText())
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(this.palette.inkSecondary)
+          .width('100%')
+          .padding({
+            left: this.iconName.length === 0 ? 0 : 50,
+            right: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16,
+            bottom: 10
+          })
+      }
+
+      if (this.showDivider) {
+        Divider()
+          .color(this.palette.hairline)
+          .strokeWidth(0.5)
+          .margin({
+            left: this.iconName.length === 0 ? 0 : 50,
+            right: this.iconName.length === 0 && !this.indentNoIcon ? 0 : 16
+          })
+      }
     }
     .width('100%')
   }
@@ -205,6 +241,7 @@ export struct ExpandableSettingRow {
   @Prop iconName: string = 'Settings';
   @Prop title: string = '';
   @Prop valueText: string = '';
+  @Prop info: string = '';
   @Prop swatchHex: string = '';
   @Prop appearanceModeValue: string = '';
   @Prop fontBadgeLabel: string = '';
@@ -217,6 +254,7 @@ export struct ExpandableSettingRow {
   @BuilderParam contentBuilder: () => void = this.defaultEmptyBuilder;
   @State private expanded: boolean = false;
   @State private pressed: boolean = false;
+  @State private infoOpen: boolean = false;
 
   private expandTransition(): TransitionEffect {
     if (!this.enableAnimations) {
@@ -243,6 +281,8 @@ export struct ExpandableSettingRow {
           .fontSize(15)
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.inkPrimary)
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
 
         if (!this.expanded) {
@@ -286,11 +326,30 @@ export struct ExpandableSettingRow {
                 .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
           }
-          .margin({ left: 10 })
+          .margin({ left: 8 })
           .alignItems(VerticalAlign.Center)
         }
 
-        Column().width(8)
+        if (this.info.trim().length > 0) {
+          Stack({ alignContent: Alignment.Center }) {
+            LinDoIcon({
+              name: 'InfoCircle',
+              sizeVp: 14,
+              color: this.infoOpen ? this.palette.activeChipText : this.palette.inkTertiary
+            })
+          }
+          .width(26)
+          .height(26)
+          .borderRadius(13)
+          .margin({ left: 6 })
+          .backgroundColor(this.infoOpen ? this.palette.activeChipBg : Color.Transparent)
+          .accessibilityText('查看「' + this.title + '」说明')
+          .onClick(() => {
+            this.infoOpen = !this.infoOpen;
+          })
+        }
+
+        Column().width(6)
         Stack({ alignContent: Alignment.Center }) {
           LinDoIcon({
             name: 'ChevronDown',
@@ -305,7 +364,7 @@ export struct ExpandableSettingRow {
       }
       .width('100%')
       .constraintSize({ minHeight: 50 })
-      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .alignItems(VerticalAlign.Center)
       .backgroundColor(this.pressed ? this.palette.subtleSurface : Color.Transparent)
       .onTouch((ev: TouchEvent) => {
@@ -318,6 +377,15 @@ export struct ExpandableSettingRow {
       .onClick(() => {
         this.expanded = !this.expanded;
       })
+
+      if (this.infoOpen && this.info.trim().length > 0) {
+        Text(this.info.trim())
+          .fontSize(12)
+          .lineHeight(18)
+          .fontColor(this.palette.inkSecondary)
+          .width('100%')
+          .padding({ left: 50, right: 16, bottom: 10 })
+      }
 
       if (this.expanded) {
         Column() {
@@ -573,43 +641,32 @@ export struct SettingsFontSlider {
 }
 
 /**
- * LD-193: Top-level collapsible settings accordion group following lindo-ui `LD-ACCORDION` spec.
- * Default collapsed with trailing summary value, flat 0.5vp hairline boundary, zero nested bordered cards.
+ * Top-level settings group navigation row on Profile main screen (iOS / WeChat / Telegram pattern).
+ * Tapping pushes a dedicated secondary settings sub-page so Level-1 and Level-2 menus never mix.
  */
 @Component
-export struct SettingsAccordionGroup {
+export struct SettingsGroupEntryRow {
   @Prop groupKey: string = '';
   @Prop iconName: string = 'Settings';
   @Prop title: string = '';
   @Prop summary: string = '';
-  @Prop expanded: boolean = false;
+  @Prop showDivider: boolean = true;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  @Prop enableAnimations: boolean = true;
-  onToggle: () => void = () => {};
-  @BuilderParam contentBuilder: () => void = this.defaultEmptyBuilder;
+  onTap: () => void = () => {};
   @State private pressed: boolean = false;
-
-  @Builder
-  private defaultEmptyBuilder() {
-  }
-
-  private expandTransition(): TransitionEffect {
-    if (!this.enableAnimations) {
-      return TransitionEffect.IDENTITY.animation({ duration: 0 });
-    }
-    return TransitionEffect.asymmetric(
-      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -6 }))
-        .animation({ duration: 170, curve: Curve.EaseOut }),
-      TransitionEffect.OPACITY.combine(TransitionEffect.translate({ y: -4 }))
-        .animation({ duration: 120, curve: Curve.EaseIn })
-    ).combine(TransitionEffect.IDENTITY);
-  }
 
   build() {
     Column({ space: 0 }) {
       Row({ space: 0 }) {
-        LinDoIcon({ name: this.iconName, sizeVp: 20, color: this.palette.inkSecondary })
-        Column().width(14)
+        Stack({ alignContent: Alignment.Center }) {
+          LinDoIcon({ name: this.iconName, sizeVp: 18, color: this.palette.inkSecondary })
+        }
+        .width(32)
+        .height(32)
+        .borderRadius(this.palette.isLightweight ? 0 : 8)
+        .backgroundColor(this.palette.subtleSurface)
+
+        Column().width(12)
         Text(this.title)
           .fontSize(15.5)
           .fontWeight(600)
@@ -618,35 +675,39 @@ export struct SettingsAccordionGroup {
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
 
-        if (!this.expanded && this.summary.trim().length > 0) {
+        if (this.summary.trim().length > 0) {
           Text(this.summary)
             .fontSize(12.5)
             .fontColor(this.palette.inkTertiary)
             .maxLines(1)
-            .constraintSize({ maxWidth: 165 })
+            .constraintSize({ maxWidth: 136 })
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .margin({ left: 10 })
         }
 
-        Column().width(8)
-        Stack({ alignContent: Alignment.Center }) {
+        Column().width(6)
+        Stack() {
           LinDoIcon({
-            name: 'ChevronDown',
+            name: 'ChevronRight',
             sizeVp: 14.5,
             color: this.palette.inkTertiary
           })
         }
-        .width(16)
-        .height(16)
-        .rotate({ angle: this.expanded ? 180 : 0 })
-        .animation(this.enableAnimations ? { duration: 170, curve: Curve.FastOutSlowIn } : { duration: 0 })
+        .translate({ x: !this.palette.isLightweight && this.pressed ? 3 : 0 })
+        .animation(this.palette.isLightweight ? { duration: 0 } : { duration: 140, curve: Curve.EaseOut })
       }
       .id('settings_group_' + this.groupKey)
       .width('100%')
-      .constraintSize({ minHeight: 52 })
-      .padding({ left: 16, right: 16, top: 14, bottom: 14 })
+      .constraintSize({ minHeight: 54 })
+      .padding({ left: 16, right: 16, top: 12, bottom: 12 })
       .alignItems(VerticalAlign.Center)
       .backgroundColor(this.pressed ? this.palette.subtleSurface : this.palette.cardSurface)
+      .scale(
+        !this.palette.isLightweight && this.pressed
+          ? { x: 0.992, y: 0.992 }
+          : { x: 1, y: 1 }
+      )
+      .animation(this.palette.isLightweight ? { duration: 0 } : { duration: 120, curve: Curve.EaseOut })
       .onTouch((ev: TouchEvent) => {
         if (ev.type === TouchType.Down) {
           this.pressed = true;
@@ -655,19 +716,15 @@ export struct SettingsAccordionGroup {
         }
       })
       .onClick(() => {
-        this.onToggle();
+        this.onTap();
       })
 
-      if (this.expanded) {
-        Column({ space: 0 }) {
-          this.contentBuilder()
-        }
-        .width('100%')
-        .backgroundColor(withHexAlpha(this.palette.subtleSurface, '3D'))
-        .transition(this.expandTransition())
+      if (this.showDivider) {
+        Divider()
+          .color(this.palette.hairline)
+          .strokeWidth(0.5)
+          .margin({ left: 60, right: 16 })
       }
-
-      Divider().color(this.palette.hairline).strokeWidth(0.5)
     }
     .width('100%')
   }

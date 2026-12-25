@@ -18,8 +18,10 @@ import type { VerifyPillEvent } from "../lib/verificationStatus";
 import type {
   BootstrapPayload,
   ComposerLaunchRequest,
+  EchDesktopSnapshot,
   SiteWindowRescueEvent,
   UpdateProgressPayload,
+  UserPreferences,
 } from "../lib/types";
 
 export interface UseTauriEventBridgeDeps {
@@ -51,6 +53,7 @@ export interface UseTauriEventBridgeDeps {
   setIsGuestMode: Dispatch<SetStateAction<boolean>>;
   setSiteWindowRescue: Dispatch<SetStateAction<SiteWindowRescueEvent | null>>;
   setRescueSwitching: Dispatch<SetStateAction<boolean>>;
+  setPreferences: Dispatch<SetStateAction<UserPreferences>>;
   setQrDeepLinkPrefill: Dispatch<SetStateAction<{ uri: string; username: string } | null>>;
   setUpdateProgress: Dispatch<SetStateAction<UpdateProgressPayload | null>>;
   setWindowFocusedState: (focused: boolean) => void;
@@ -251,6 +254,18 @@ export function useTauriEventBridge(deps: UseTauriEventBridgeDeps, composerReq: 
           listen<UpdateProgressPayload>("lindo://update-progress", (ev) => {
             if (ev.payload) {
               depsRef.current.setUpdateProgress(ev.payload);
+            }
+          }),
+          listen<EchDesktopSnapshot>("lindo://ech-updated", ({ payload }) => {
+            const nextMode = payload?.mode;
+            if (
+              nextMode === "ech_force_direct" ||
+              nextMode === "smart_auto" ||
+              nextMode === "system_default"
+            ) {
+              depsRef.current.setPreferences((prev) =>
+                prev.echRoutingMode === nextMode ? prev : { ...prev, echRoutingMode: nextMode }
+              );
             }
           }),
           listen<boolean>("lindo://window-focus", (ev) => {

@@ -27,6 +27,7 @@
   },
   "extensions": {
     "atmosphereTint": "transparent",
+    "loadingStyle": "hairline-orbit",
     "surfaceTag": "OLED"
   }
 }

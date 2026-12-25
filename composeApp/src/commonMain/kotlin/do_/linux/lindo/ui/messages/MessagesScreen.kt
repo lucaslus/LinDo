@@ -263,18 +263,35 @@ internal fun CommunityMessagesScreen(
         val (fromCrossTab, crossTabStale) = lists.consumeCrossTabEntry(
             isPrivateMessages = subTab == MessagesSubTab.PRIVATE_MESSAGES
         )
+        val visibleUnreadNotifs = notifications.count { !it.read && !it.isPrivateMessage }
+        val visibleUnreadPm = privateMessages.count { isTopicUnreadInFeed(it) }
         val canResume = when (subTab) {
-            MessagesSubTab.NOTIFICATIONS -> lists.notifications.canResumeNotifications(
-                globalUnreadCount = globalUnreadCount,
-                fromCrossTab = fromCrossTab,
-                crossTabStale = crossTabStale
-            )
+            MessagesSubTab.NOTIFICATIONS ->
+                !(fromCrossTab && hasPendingNewNotifications) &&
+                    lists.notifications.canResumeNotifications(
+                        globalUnreadCount = globalUnreadCount,
+                        fromCrossTab = fromCrossTab,
+                        crossTabStale = crossTabStale
+                    )
             MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox.canResumeMessages(crossTabStale = crossTabStale) &&
-                (!pmListState.isAtStart() || pmUnreadCount <= privateMessages.count { isTopicUnreadInFeed(it) })
+                ((!fromCrossTab && !pmListState.isAtStart()) || pmUnreadCount <= visibleUnreadPm)
             MessagesSubTab.CHAT -> return@LaunchedEffect
         }
         if (!manualRecoveryRequested && reloadToken == 0 && canResume) {
             loadError = null
+            if (fromCrossTab) {
+                if (subTab == MessagesSubTab.NOTIFICATIONS &&
+                    (globalUnreadCount > 0 || visibleUnreadNotifs > 0) &&
+                    !notifListState.isAtStart()
+                ) {
+                    notifListState.scrollToItem(0)
+                } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES &&
+                    (pmUnreadCount > 0 || visibleUnreadPm > 0) &&
+                    !pmListState.isAtStart()
+                ) {
+                    pmListState.scrollToItem(0)
+                }
+            }
             return@LaunchedEffect
         }
         val shouldPrepareRecovery = manualRecoveryRequested
@@ -294,7 +311,7 @@ internal fun CommunityMessagesScreen(
                 lists.notifications.loaded = true
                 onUnreadCountSynced(UserApiKeyAuthManager.cachedUnreadNotificationCount)
                 if (!notifListState.isAtStart()) {
-                    notifListState.requestScrollToItem(0)
+                    notifListState.scrollToItem(0)
                 }
             } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES) {
                 val effectiveUsername = username.ifBlank {
@@ -307,7 +324,7 @@ internal fun CommunityMessagesScreen(
                     pmPage = 0
                     hasMorePm = loadedPm.size >= 20
                     if (!pmListState.isAtStart()) {
-                        pmListState.requestScrollToItem(0)
+                        pmListState.scrollToItem(0)
                     }
                 }
             }
@@ -367,6 +384,14 @@ internal fun CommunityMessagesScreen(
         if (lists.reselectNonce != lastHandledReselectNonce) {
             lastHandledReselectNonce = lists.reselectNonce
             if (isAuthorized && !isLoading && subTab != MessagesSubTab.CHAT) {
+                val hasMissingUnread = when (subTab) {
+                    MessagesSubTab.NOTIFICATIONS ->
+                        hasPendingNewNotifications ||
+                            globalUnreadCount > notifications.count { !it.read && !it.isPrivateMessage }
+                    MessagesSubTab.PRIVATE_MESSAGES ->
+                        pmUnreadCount > privateMessages.count { isTopicUnreadInFeed(it) }
+                    MessagesSubTab.CHAT -> false
+                }
                 if (!activeListState.isAtStart()) {
                     lastScrollToTopAtMs = System.currentTimeMillis()
                     if (animationsEnabled) {
@@ -374,7 +399,10 @@ internal fun CommunityMessagesScreen(
                     } else {
                         activeListState.scrollToItem(0)
                     }
-                } else if (System.currentTimeMillis() - lastScrollToTopAtMs >= 420L) {
+                    if (hasMissingUnread) {
+                        triggerRefreshCurrentSubTab()
+                    }
+                } else if (hasMissingUnread || System.currentTimeMillis() - lastScrollToTopAtMs >= 420L) {
                     triggerRefreshCurrentSubTab()
                 }
             }
@@ -779,39 +807,18 @@ internal fun CommunityMessagesScreen(
                             )
                         }
                         item(key = "notifications_end_footer") {
-                            if (categoryFilter != NotificationCategoryFilter.ALL && more && filteredNotifications.size < 10) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 14.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isLoadingMoreNotifications) {
-                                        LinDoLoadingIndicator(label = LinDoCommonCopy.LOADING.text)
-                                    } else {
-                                        TextButton(onClick = { loadMoreNotifications(isManualRetry = loadMoreNotifError) }) {
-                                            Text(
-                                                text = if (loadMoreNotifError) {
-                                                    LinDoCommonCopy.LOAD_FAILED_TAP_RETRY.text
-                                                } else {
-                                                    LinDoMessagesCopy.LOAD_EARLIER_NOTIFICATIONS.text
-                                                },
-                                                color = palette.activeChipText,
-                                                fontSize = 13.5.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                LinearPulseLoadingFooter(
-                                    isLoadingMore = isLoadingMoreNotifications,
-                                    hasMore = more,
-                                    loadedCount = total,
-                                    isError = loadMoreNotifError,
-                                    onLoadMore = { loadMoreNotifications(isManualRetry = loadMoreNotifError) }
-                                )
-                            }
+                            val sparseFilterWaitScroll =
+                                categoryFilter != NotificationCategoryFilter.ALL &&
+                                    filteredNotifications.size < 10 &&
+                                    notifListState.isAtStart()
+                            LinearPulseLoadingFooter(
+                                isLoadingMore = isLoadingMoreNotifications,
+                                hasMore = more,
+                                loadedCount = total,
+                                isError = loadMoreNotifError,
+                                autoLoadWhenVisible = !sparseFilterWaitScroll,
+                                onLoadMore = { loadMoreNotifications(isManualRetry = loadMoreNotifError) }
+                            )
                         }
                     }
                 }

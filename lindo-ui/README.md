@@ -22,10 +22,10 @@
 
 | 平台 | 技术栈 | 包名 / 坐标 | 路径 | 当前状态 |
 | --- | --- | --- | --- | --- |
-| **Desktop / Web** | React 19 + TypeScript + Tailwind CSS v4 | `@lindo/ui-react` | [`packages/web-react`](./packages/web-react) | ✅ 已实现（61 组件 + 157 图标 + 社区真源 + Vitest + Playground） |
-| **Android / KMP** | Kotlin Multiplatform + Jetpack Compose | `:lindo-ui-compose`<br>`do.linux.lindo:lindo-ui-compose` | [`packages/compose`](./packages/compose) | ✅ 已实现（61 组件 + 157 图标 + 3 主题包 + Headless UI 测试） |
-| **HarmonyOS NEXT** | ArkUI / ArkTS HAR 静态共享包 | `@lindo/ui-arkui` | [`packages/harmony-arkui`](./packages/harmony-arkui) | ✅ 已实现（61 组件 + 157 图标 + 3 主题包 + 严格 ArkTS HAR 实编通过） |
-| **iOS / macOS** | Swift 5.9+ / SwiftUI (Swift Package) | `LindoUI` (`import LindoUI`) | [`packages/ios-swiftui`](./packages/ios-swiftui) | ✅ 已实现（61 组件 + 157 图标 + 3 主题包 + SwiftPM 实编与 XCTest 通过） |
+| **Desktop / Web** | React 19 + TypeScript + Tailwind CSS v4 | `@lindo/ui-react` | [`packages/web-react`](./packages/web-react) | ✅ 已实现（99 组件 + 157 图标 + 富文本 CSS 契约 + 社区真源 + Vitest + Playground） |
+| **Android / KMP** | Kotlin Multiplatform + Jetpack Compose | `:lindo-ui-compose`<br>`do.linux.lindo:lindo-ui-compose` | [`packages/compose`](./packages/compose) | ✅ 已实现（99 组件 + 157 图标 + 3 主题包 + Headless UI 测试） |
+| **HarmonyOS NEXT** | ArkUI / ArkTS HAR 静态共享包 | `@lindo/ui-arkui` | [`packages/harmony-arkui`](./packages/harmony-arkui) | ✅ 已实现（99 组件 + 157 图标 + 3 主题包 + 严格 ArkTS HAR 实编通过） |
+| **iOS / macOS** | Swift 5.9+ / SwiftUI (Swift Package) | `LindoUI` (`import LindoUI`) | [`packages/ios-swiftui`](./packages/ios-swiftui) | ✅ 已实现（99 组件 + 157 图标 + 3 主题包 + SwiftPM 实编与 XCTest 通过） |
 
 ---
 
@@ -38,7 +38,7 @@ lindo-ui/
 ├── package.json                  # 根校验脚本（零外部依赖）
 ├── tokens/                       # L0 设计 Token 单一真相源（JSON）
 ├── tooling/                      # L1 四端 Token 编译器 & 静态设计红线门禁
-├── specs/                        # L2 61 个平台无关组件契约 + 机器可读注册表
+├── specs/                        # L2 99 个平台无关组件契约 + 机器可读注册表
 ├── docs/                         # L3 官方视觉语言、主题、架构、Agent 手册与四端指南
 ├── packages/                     # L4 四端独立原生组件库
 └── playground/                   # L5 交互式组件文档与主题调试站（Step 2 启用）
@@ -72,5 +72,6 @@ npm run verify:ssot
 - **Token 与多维主题体系**：[`docs/02-theming-and-tokens.md`](./docs/02-theming-and-tokens.md)
 - **多端同语异构架构与独立拆仓指南**：[`docs/03-architecture.md`](./docs/03-architecture.md)
 - **AI Agent 协作与评审手册**：[`AGENTS.md`](./AGENTS.md) · [`docs/04-agent-playbook.md`](./docs/04-agent-playbook.md)
-- **全量组件契约（L0–L5，61 件）**：[`specs/component-registry.json`](./specs/component-registry.json) · [`specs/`](./specs/)
+- **全量组件契约（L0–L5，99 件）**：[`specs/component-registry.json`](./specs/component-registry.json) · [`specs/`](./specs/)
+- **全端 Logo & Loading 统一接入说明（必读）**：[`docs/guides/logo-and-loading-unification.md`](./docs/guides/logo-and-loading-unification.md)
 - **四端接入指南**：[`docs/guides/web-react.md`](./docs/guides/web-react.md) · [`docs/guides/compose.md`](./docs/guides/compose.md) · [`docs/guides/harmony-arkui.md`](./docs/guides/harmony-arkui.md) · [`docs/guides/ios-swiftui.md`](./docs/guides/ios-swiftui.md)

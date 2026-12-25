@@ -140,11 +140,40 @@ pub fn decide_rescue_banner_with_proxy(
     vpn_yielded: bool,
     proxy_or_vpn_active: bool,
 ) -> RescueBannerDecision {
+    decide_rescue_banner_with_tried_modes(
+        reason,
+        ech_supported,
+        ech_active,
+        ech_mode,
+        vpn_yielded,
+        proxy_or_vpn_active,
+        &[],
+    )
+}
+
+/// Anti-ping-pong bidirectional verification rescue arbiter.
+/// Behaves identically to [`decide_rescue_banner_with_proxy`], except it refuses to recommend
+/// switching back to a routing mode that was ALREADY tried inside the same verification window
+/// (preventing infinite `ech_force_direct <-> smart_auto` ping-pong when `/challenge` itself loops).
+pub fn decide_rescue_banner_with_tried_modes(
+    reason: RescueReason,
+    ech_supported: bool,
+    ech_active: bool,
+    ech_mode: &str,
+    vpn_yielded: bool,
+    proxy_or_vpn_active: bool,
+    tried_modes: &[String],
+) -> RescueBannerDecision {
     let is_force_direct = ech_mode.eq_ignore_ascii_case("ech_force_direct")
         || ech_mode.eq_ignore_ascii_case("FORCE_DIRECT");
     let can_force_direct =
         ech_supported && !ech_active && !vpn_yielded && !is_force_direct;
-    let recommended_mode = if !ech_supported {
+    let mode_already_tried = |candidate: &str| {
+        tried_modes
+            .iter()
+            .any(|m| normalize_routing_mode_key(m) == candidate)
+    };
+    let primary_candidate = if !ech_supported {
         None
     } else if can_force_direct {
         Some("ech_force_direct")
@@ -155,9 +184,29 @@ pub fn decide_rescue_banner_with_proxy(
     } else {
         None
     };
+    let current_norm = normalize_routing_mode_key(ech_mode);
+    let recommended_mode = primary_candidate.and_then(|cand| {
+        if cand != current_norm && !mode_already_tried(cand) {
+            return Some(cand);
+        }
+        // If the primary recommendation matches the active mode or was already tried in this
+        // verification window, only fall back to an untried distinct mode (e.g. `system_default`),
+        // never ping-pong or recommend a no-op switch to the current mode.
+        if cand != "system_default"
+            && current_norm != "system_default"
+            && !mode_already_tried("system_default")
+        {
+            Some("system_default")
+        } else {
+            None
+        }
+    });
+    if recommended_mode.is_none() && !tried_modes.is_empty() && !vpn_yielded {
+        return RescueBannerDecision::SuppressEmptyBanner;
+    }
     RescueBannerDecision::Emit {
         reason,
-        can_force_direct,
+        can_force_direct: can_force_direct && recommended_mode == Some("ech_force_direct"),
         recommended_mode,
         show_native_button: recommended_mode.is_some(),
         vpn_yielded,
@@ -430,6 +479,15 @@ pub enum InPlaceClearanceDecision {
     KeepPollingCookieStore,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LiveChallengeClearanceDecision {
+    /// Cloudflare already minted a brand-new, unchallenged `cf_clearance` in the native CookieStore
+    /// while `/challenge` is still looping/re-challenging: immediately probe `/session/csrf.json`
+    /// and complete verification if the real Discourse API accepts it.
+    ProbeFreshClearance(String),
+    ContinueWaiting,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BlockedPathReprobeDecision {
     Complete,
@@ -661,6 +719,44 @@ impl VerifySessionStateMachine {
         } else {
             BlockedPathReprobeDecision::Complete
         }
+    }
+
+    pub fn evaluate_live_challenge_clearance<F>(
+        &self,
+        cookie_store_clearances: &[String],
+        initial_jar_clearances: &std::collections::HashSet<String>,
+        failed_probe_clearances: &std::collections::HashSet<String>,
+        is_challenged: F,
+    ) -> LiveChallengeClearanceDecision
+    where
+        F: Fn(&str) -> bool,
+    {
+        if self.needs_user || !self.saw_challenge {
+            return LiveChallengeClearanceDecision::ContinueWaiting;
+        }
+        let target_is_forum = url::Url::parse(self.target_url.trim())
+            .ok()
+            .is_some_and(|u| {
+                u.scheme() == "https"
+                    && u.host_str().is_some_and(crate::is_linux_do_host)
+            });
+        if !target_is_forum {
+            return LiveChallengeClearanceDecision::ContinueWaiting;
+        }
+        let pre = self.pre_verify_cf.as_deref();
+        for raw in cookie_store_clearances.iter().rev() {
+            let cf = raw.trim();
+            if cf.is_empty()
+                || pre == Some(cf)
+                || initial_jar_clearances.contains(cf)
+                || failed_probe_clearances.contains(cf)
+                || is_challenged(cf)
+            {
+                continue;
+            }
+            return LiveChallengeClearanceDecision::ProbeFreshClearance(cf.to_string());
+        }
+        LiveChallengeClearanceDecision::ContinueWaiting
     }
 
     pub fn should_salvage_closed_clearance(

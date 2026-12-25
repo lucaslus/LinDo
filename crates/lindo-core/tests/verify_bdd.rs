@@ -742,3 +742,256 @@ fn bdd_background_or_non_clearing_healthy_2xx_preserves_verify_attention_and_cf_
     assert_eq!(cleared["cfBlockUntilMs"], json!(0));
     assert_eq!(cleared["fgChallenge429CrossOpRemainingMs"], json!(0));
 }
+
+#[test]
+fn bdd_challenge_route_loop_breaks_out_when_fresh_clearance_is_minted_and_skips_failed_or_stale_tickets() {
+    use lindo_core::domains::verify_routing::{
+        decide_rescue_banner_with_tried_modes, LiveChallengeClearanceDecision, RescueBannerDecision,
+        RescueReason,
+    };
+    use std::collections::HashSet;
+
+    // Given: user clicked reading-sync verify -> `/challenge` with distinct persisted (`cf_pre`),
+    // pre-existing jar (`cf_jar_only`), and challenged-authority (`cf_poisoned_only`) tickets so
+    // each exclusion guard is tested independently without masking.
+    let mut sm = VerifySessionStateMachine::new(
+        "https://linux.do/challenge",
+        false,
+        true,
+        Some("cf_pre".to_string()),
+    );
+    let initial_jar: HashSet<String> = ["cf_jar_only".to_string()].into_iter().collect();
+    let mut failed_probes: HashSet<String> = HashSet::new();
+
+    // Before seeing a challenge, live cookie polling must stay idle
+    assert_eq!(
+        sm.evaluate_live_challenge_clearance(
+            &["cf_minted_1".to_string()],
+            &initial_jar,
+            &failed_probes,
+            |_| false,
+        ),
+        LiveChallengeClearanceDecision::ContinueWaiting
+    );
+
+    // When: `/challenge` serves 403 challenge (`saw_challenge = true`), each of `cf_pre`,
+    // `cf_jar_only`, and `cf_poisoned_only` MUST independently be rejected.
+    assert_eq!(
+        sm.step_main_frame_status(Some(403), true, true, false, true),
+        VerifyMainFrameAction::ContinuePolling
+    );
+    assert_eq!(
+        sm.evaluate_live_challenge_clearance(
+            &[
+                "cf_pre".to_string(),
+                "cf_jar_only".to_string(),
+                "cf_poisoned_only".to_string(),
+            ],
+            &initial_jar,
+            &failed_probes,
+            |cf| cf == "cf_poisoned_only",
+        ),
+        LiveChallengeClearanceDecision::ContinueWaiting
+    );
+
+    // When: Cloudflare mints brand-new `cf_minted_1` while `/challenge` is still looping 403 ("Stuck looping?")
+    assert_eq!(
+        sm.evaluate_live_challenge_clearance(
+            &["cf_jar_only".to_string(), "cf_minted_1".to_string()],
+            &initial_jar,
+            &failed_probes,
+            |cf| cf == "cf_poisoned_only",
+        ),
+        LiveChallengeClearanceDecision::ProbeFreshClearance("cf_minted_1".to_string())
+    );
+
+    // If probing `/session/csrf.json` with `cf_minted_1` still hit a challenge, do NOT re-probe it
+    failed_probes.insert("cf_minted_1".to_string());
+    assert_eq!(
+        sm.evaluate_live_challenge_clearance(
+            &["cf_minted_1".to_string()],
+            &initial_jar,
+            &failed_probes,
+            |_| false,
+        ),
+        LiveChallengeClearanceDecision::ContinueWaiting
+    );
+    // Until Cloudflare rotates a newer `cf_minted_2`
+    assert_eq!(
+        sm.evaluate_live_challenge_clearance(
+            &["cf_minted_1".to_string(), "cf_minted_2".to_string()],
+            &initial_jar,
+            &failed_probes,
+            |_| false,
+        ),
+        LiveChallengeClearanceDecision::ProbeFreshClearance("cf_minted_2".to_string())
+    );
+
+    // Anti-ping-pong rescue arbiter (forward): started in `ech_force_direct`, switched to `smart_auto` ->
+    // MUST NOT ping-pong back to `ech_force_direct`!
+    let tried = vec!["ech_force_direct".to_string(), "smart_auto".to_string()];
+    assert_eq!(
+        decide_rescue_banner_with_tried_modes(
+            RescueReason::ChallengeLoop,
+            true,
+            false,
+            "smart_auto",
+            false,
+            true,
+            &tried,
+        ),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::ChallengeLoop,
+            can_force_direct: false,
+            recommended_mode: Some("system_default"),
+            show_native_button: true,
+            vpn_yielded: false,
+        }
+    );
+    // Anti-ping-pong rescue arbiter (reverse): started in `smart_auto`, switched to `ech_force_direct`
+    // while VPN/proxy is active -> MUST NOT ping-pong back to `smart_auto`, degrades to `system_default`.
+    let tried_rev = vec!["smart_auto".to_string(), "ech_force_direct".to_string()];
+    assert_eq!(
+        decide_rescue_banner_with_tried_modes(
+            RescueReason::WidgetBlocked,
+            true,
+            true,
+            "ech_force_direct",
+            false,
+            true,
+            &tried_rev,
+        ),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: false,
+            recommended_mode: Some("system_default"),
+            show_native_button: true,
+            vpn_yielded: false,
+        }
+    );
+    // No-op switch guard (`cand != current_norm`): even when `tried_modes` is empty, already in
+    // `smart_auto` with `vpn_yielded=true` MUST NOT recommend `smart_auto` again.
+    assert_eq!(
+        decide_rescue_banner_with_tried_modes(
+            RescueReason::WidgetBlocked,
+            true,
+            false,
+            "smart_auto",
+            true,
+            true,
+            &[],
+        ),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: false,
+            recommended_mode: Some("system_default"),
+            show_native_button: true,
+            vpn_yielded: true,
+        }
+    );
+    // Once all 3 modes have been tried in this verify window, suppress ping-pong banner when NOT vpn_yielded
+    let all_tried = vec![
+        "ech_force_direct".to_string(),
+        "smart_auto".to_string(),
+        "system_default".to_string(),
+    ];
+    assert_eq!(
+        decide_rescue_banner_with_tried_modes(
+            RescueReason::ChallengeLoop,
+            true,
+            false,
+            "system_default",
+            false,
+            true,
+            &all_tried,
+        ),
+        RescueBannerDecision::SuppressEmptyBanner
+    );
+    // When `vpn_yielded = true` and all 3 modes are exhausted, keep emitting text-only VPN global guidance
+    assert_eq!(
+        decide_rescue_banner_with_tried_modes(
+            RescueReason::WidgetBlocked,
+            true,
+            false,
+            "system_default",
+            true,
+            true,
+            &all_tried,
+        ),
+        RescueBannerDecision::Emit {
+            reason: RescueReason::WidgetBlocked,
+            can_force_direct: false,
+            recommended_mode: None,
+            show_native_button: false,
+            vpn_yielded: true,
+        }
+    );
+
+    // Normal verification on `/` and `/t/3430493` (without escalating to `/challenge`) MUST ALSO
+    // break out as soon as Cloudflare mints a fresh unchallenged `cf_clearance` during a loop.
+    for url in ["https://linux.do/", "https://linux.do/t/3430493"] {
+        let mut normal_sm = VerifySessionStateMachine::new(
+            url,
+            false,
+            false,
+            Some("cf_pre".to_string()),
+        );
+        assert_eq!(
+            normal_sm.step_main_frame_status(Some(403), true, true, false, true),
+            VerifyMainFrameAction::ContinuePolling
+        );
+        assert_eq!(
+            normal_sm.evaluate_live_challenge_clearance(
+                &["cf_jar_only".to_string(), "cf_normal_fresh".to_string()],
+                &initial_jar,
+                &failed_probes,
+                |cf| cf == "cf_poisoned_only",
+            ),
+            LiveChallengeClearanceDecision::ProbeFreshClearance("cf_normal_fresh".to_string())
+        );
+    }
+
+    // Non-forum hosts (e.g. connect.linux.do OAuth) MUST NOT trigger forum live-clearance breakout.
+    let mut non_forum_sm = VerifySessionStateMachine::new(
+        "https://connect.linux.do/oauth2/authorize",
+        false,
+        false,
+        None,
+    );
+    non_forum_sm.saw_challenge = true;
+    assert_eq!(
+        non_forum_sm.evaluate_live_challenge_clearance(
+            &["cf_non_forum_fresh".to_string()],
+            &HashSet::new(),
+            &HashSet::new(),
+            |_| false,
+        ),
+        LiveChallengeClearanceDecision::ContinueWaiting
+    );
+
+    // Login / OTP windows (`needs_user = true`) MUST NEVER auto-complete on `cf_clearance` alone.
+    let mut login_sm = VerifySessionStateMachine::new("https://linux.do/login", true, false, None);
+    login_sm.saw_challenge = true;
+    assert_eq!(
+        login_sm.evaluate_live_challenge_clearance(
+            &["cf_login_fresh".to_string()],
+            &HashSet::new(),
+            &HashSet::new(),
+            |_| false,
+        ),
+        LiveChallengeClearanceDecision::ContinueWaiting
+    );
+}
+
+#[test]
+fn bdd_decode_html_snippet_preserves_discourse_emoji_img_alt_shortcodes() {
+    use lindo_core::discourse::error_codec::decode_html_snippet;
+
+    let fancy = r#"分享工具 <img src="https://cdn3.linux.do/images/emoji/twemoji/tada.png?v=12" title=":tada:" class="emoji" alt=":tada:" width="20" height="20"> <img src="https://cdn3.linux.do/uploads/default/original/3X/a.png" title=":bili_01:" class="emoji emoji-custom" alt=":bili_01:"> &amp; 教程"#;
+    assert_eq!(decode_html_snippet(fancy), "分享工具 :tada: :bili_01: & 教程");
+    // Non-emoji images are still stripped cleanly
+    assert_eq!(
+        decode_html_snippet(r#"标题 <img src="https://example.com/a.png" alt="banner"> 结束"#),
+        "标题 结束"
+    );
+}

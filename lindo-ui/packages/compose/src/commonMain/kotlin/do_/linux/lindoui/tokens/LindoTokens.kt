@@ -282,6 +282,12 @@ object LindoTokens {
     const val MotionFastMs = 120
     const val MotionNormalMs = 200
     const val MotionSheetMs = 260
+    const val MotionSpinnerMs = 720
+    const val MotionRefreshSpinMs = 760
+    const val MotionSkeletonPulseMs = 900
+    const val MotionBrandPulseMs = 1400
+    const val MotionCometSpinMs = 1350
+    const val MotionWaveDotMs = 960
 
     val DisplaySize = 22.sp
     val TitleSize = 17.sp
@@ -456,7 +462,7 @@ object LindoTokens {
         inkPrimary = Color(0xFFECEEF2),
         inkBody = Color(0xFFD4D7DD),
         inkSecondary = Color(0xFF949BA8),
-        inkTertiary = Color(0xFF7D8492),
+        inkTertiary = Color(0xFF7E8593),
         hairline = Color(0xFF23262E),
         hairlineSoft = Color(0xFF1C1F26),
         codeBg = Color(0xFF1A1D22),

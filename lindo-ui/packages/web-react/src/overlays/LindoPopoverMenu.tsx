@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { LindoDivider } from "../foundations/LindoDivider";
 import { LindoIcon } from "../foundations/LindoIcon";
@@ -23,38 +23,142 @@ export interface LindoMenuItem {
   readonly onSelect: () => void;
 }
 
+export interface LindoAnchorPoint {
+  readonly x: number;
+  readonly y: number;
+}
+
 export interface LindoPopoverMenuProps {
-  trigger: (props: {
+  trigger?: (props: {
     ref: React.RefObject<HTMLButtonElement | null>;
     onClick: () => void;
     "aria-expanded": boolean;
     "aria-haspopup": "menu";
   }) => React.ReactNode;
   items: readonly LindoMenuItem[];
+  /** Optional controlled open state (e.g. for right-click context menus anchored at `anchorPoint`). */
+  open?: boolean;
+  onOpenChange?: (nextOpen: boolean) => void;
+  /** Optional explicit viewport coordinates (e.g. right-click `clientX` / `clientY`). */
+  anchorPoint?: LindoAnchorPoint | null;
   align?: "start" | "end";
   minWidth?: number;
   testId?: string;
 }
 
-/** Portal-anchored lightweight popover menu (sm 10px radius) participating in the shared LIFO Escape stack. */
+const VIEWPORT_MARGIN = 8;
+const ANCHOR_GAP = 6;
+
+/** Portal-anchored lightweight popover menu (sm 10px radius) with auto-flip, scroll/resize tracking, anchorPoint, and LIFO Escape stack. */
 export function LindoPopoverMenu({
   trigger,
   items,
+  open: controlledOpen,
+  onOpenChange,
+  anchorPoint,
   align = "start",
   minWidth = 176,
   testId,
 }: LindoPopoverMenuProps): React.ReactElement {
-  const [open, setOpen] = useState(false);
+  const [innerOpen, setInnerOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : innerOpen;
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
-  const [pos, setPos] = useState({ top: 0, left: 0 });
+  const focusRestoreRafRef = useRef<number | null>(null);
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  const anchorX = anchorPoint ? anchorPoint.x : null;
+  const anchorY = anchorPoint ? anchorPoint.y : null;
+  const [pos, setPos] = useState<{ top: number; left: number; placement: "bottom" | "top" }>({
+    top: 0,
+    left: 0,
+    placement: "bottom",
+  });
 
-  const closeMenu = (restoreFocus: boolean) => {
-    setOpen(false);
-    if (restoreFocus) {
-      requestAnimationFrame(() => triggerRef.current?.focus({ preventScroll: true }));
+  const setOpenState = useCallback(
+    (next: boolean) => {
+      if (!isControlled) setInnerOpen(next);
+      onOpenChangeRef.current?.(next);
+    },
+    [isControlled]
+  );
+
+  const cancelFocusRestoreRaf = useCallback(() => {
+    if (focusRestoreRafRef.current !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(focusRestoreRafRef.current);
+      focusRestoreRafRef.current = null;
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    if (open) cancelFocusRestoreRaf();
+  }, [open, cancelFocusRestoreRaf]);
+
+  useEffect(() => {
+    return () => {
+      cancelFocusRestoreRaf();
+    };
+  }, [cancelFocusRestoreRaf]);
+
+  const closeMenu = useCallback(
+    (restoreFocus: boolean) => {
+      cancelFocusRestoreRaf();
+      setOpenState(false);
+      if (restoreFocus && triggerRef.current) {
+        focusRestoreRafRef.current = requestAnimationFrame(() => {
+          focusRestoreRafRef.current = null;
+          triggerRef.current?.focus({ preventScroll: true });
+        });
+      }
+    },
+    [cancelFocusRestoreRaf, setOpenState]
+  );
+
+  const computePosition = useCallback(() => {
+    if (typeof window === "undefined") return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const menuRect = menuRef.current?.getBoundingClientRect();
+    const measuredW = menuRect && menuRect.width > 0 ? menuRect.width : minWidth;
+    const measuredH = menuRect && menuRect.height > 0 ? menuRect.height : Math.max(80, items.length * 38 + 12);
+
+    let anchorTop: number;
+    let anchorBottom: number;
+    let anchorLeft: number;
+    let anchorRight: number;
+
+    if (anchorX !== null && anchorY !== null) {
+      anchorTop = anchorY;
+      anchorBottom = anchorY;
+      anchorLeft = anchorX;
+      anchorRight = anchorX;
+    } else {
+      const rect = triggerRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      anchorTop = rect.top;
+      anchorBottom = rect.bottom;
+      anchorLeft = rect.left;
+      anchorRight = rect.right;
+    }
+
+    const gap = anchorX !== null && anchorY !== null ? 2 : ANCHOR_GAP;
+    const spaceBelow = vh - anchorBottom - gap - VIEWPORT_MARGIN;
+    const spaceAbove = anchorTop - gap - VIEWPORT_MARGIN;
+    const shouldFlipTop = spaceBelow < measuredH && spaceAbove > spaceBelow;
+
+    const rawTop = shouldFlipTop ? anchorTop - gap - measuredH : anchorBottom + gap;
+    const clampedTop = Math.max(VIEWPORT_MARGIN, Math.min(vh - measuredH - VIEWPORT_MARGIN, rawTop));
+
+    const rawLeft = align === "end" ? anchorRight - measuredW : anchorLeft;
+    const clampedLeft = Math.max(VIEWPORT_MARGIN, Math.min(vw - measuredW - VIEWPORT_MARGIN, rawLeft));
+
+    setPos({
+      top: Math.round(clampedTop),
+      left: Math.round(clampedLeft),
+      placement: shouldFlipTop ? "top" : "bottom",
+    });
+  }, [anchorX, anchorY, align, minWidth, items.length]);
 
   useOverlayBehavior({
     open,
@@ -64,31 +168,43 @@ export function LindoPopoverMenu({
     lockScroll: false,
   });
 
+  // Initial focus only runs on open transition — never steals focus back on parent re-renders or anchor moves.
   useEffect(() => {
     if (!open) return;
-    const rect = triggerRef.current?.getBoundingClientRect();
-    if (rect) {
-      const left = align === "end" ? rect.right - minWidth : rect.left;
-      setPos({
-        top: Math.min(window.innerHeight - 200, rect.bottom + 6),
-        left: Math.max(8, Math.min(window.innerWidth - minWidth - 8, left)),
-      });
-    }
+    const raf = requestAnimationFrame(() => {
+      const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])');
+      first?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    computePosition();
+  }, [open, computePosition]);
+
+  useEffect(() => {
+    if (!open) return;
+    computePosition();
+
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
       if (triggerRef.current?.contains(t) || menuRef.current?.contains(t)) return;
       closeMenu(false);
     };
+    const onReposition = () => computePosition();
+
     document.addEventListener("mousedown", onDown);
-    const raf = requestAnimationFrame(() => {
-      const first = menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not([disabled])');
-      first?.focus({ preventScroll: true });
-    });
+    window.addEventListener("resize", onReposition);
+    window.addEventListener("scroll", onReposition, true);
+    const raf = requestAnimationFrame(computePosition);
     return () => {
       cancelAnimationFrame(raf);
       document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("resize", onReposition);
+      window.removeEventListener("scroll", onReposition, true);
     };
-  }, [open, align, minWidth]);
+  }, [open, computePosition, closeMenu]);
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const nodes = Array.from(
@@ -115,9 +231,9 @@ export function LindoPopoverMenu({
 
   return (
     <>
-      {trigger({
+      {trigger?.({
         ref: triggerRef,
-        onClick: () => setOpen((v) => !v),
+        onClick: () => setOpenState(!open),
         "aria-expanded": open,
         "aria-haspopup": "menu",
       })}
@@ -129,6 +245,7 @@ export function LindoPopoverMenu({
             ref={menuRef}
             role="menu"
             data-testid={testId}
+            data-lindo-placement={pos.placement}
             onKeyDown={handleMenuKeyDown}
             className="fixed py-1"
             style={{

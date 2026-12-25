@@ -56,6 +56,9 @@ export struct LindoStatusBanner {
   @Prop hideIcon: boolean = false;
   @Prop busy: boolean = false;
   @Prop actionLabel: string = '';
+  @Prop hasActionSlot: boolean = false;
+  @Prop testId: string = '';
+  @BuilderParam actionSlot: () => void = emptyFeedbackSlot;
   onAction?: () => void = undefined;
   onDismiss?: () => void = undefined;
 
@@ -149,7 +152,9 @@ export struct LindoStatusBanner {
       .layoutWeight(1)
       .alignItems(HorizontalAlign.Start)
 
-      if (this.actionLabel.length > 0 && this.onAction !== undefined) {
+      if (this.hasActionSlot) {
+        this.actionSlot();
+      } else if (this.actionLabel.length > 0 && this.onAction !== undefined) {
         if (this.isInline()) {
           Row({ space: 2 }) {
             Text(this.actionLabel)
@@ -164,7 +169,11 @@ export struct LindoStatusBanner {
               })
             }
           }
-          .constraintSize({ minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+          .constraintSize({
+            minWidth: LindoMetrics.MOBILE_MIN_HIT_TARGET,
+            minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET
+          })
+          .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .padding({ left: 6, right: 6 })
           .borderRadius(lindoRadiusVp('xs', this.theme))
@@ -209,11 +218,12 @@ export struct LindoStatusBanner {
         ? { width: 0 }
         : { width: LindoMetrics.HAIRLINE, color: this.colors().border }
     )
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }
 
 /**
- * LD-EMPTY: Calm restrained empty state — clear message + optional description + optional action buttons.
+ * LD-EMPTY: Calm restrained empty state — clear message + optional illustration/icon + description + actions.
  */
 @Component
 export struct LindoEmptyState {
@@ -222,14 +232,19 @@ export struct LindoEmptyState {
   @Prop description: string = '';
   @Prop iconName: string = '';
   @Prop compact: boolean = false;
+  @Prop hasIllustration: boolean = false;
   @Prop hasAction: boolean = false;
   @Prop hasSecondaryAction: boolean = false;
+  @Prop testId: string = '';
+  @BuilderParam illustrationSlot: () => void = emptyFeedbackSlot;
   @BuilderParam action: () => void = emptyFeedbackSlot;
   @BuilderParam secondaryAction: () => void = emptyFeedbackSlot;
 
   build() {
     Column({ space: 8 }) {
-      if (this.iconName.length > 0) {
+      if (this.hasIllustration) {
+        this.illustrationSlot();
+      } else if (this.iconName.length > 0) {
         LindoIcon({
           name: this.iconName,
           sizeVp: this.compact ? 20 : 24,
@@ -269,24 +284,33 @@ export struct LindoEmptyState {
       top: this.compact ? 24 : 40,
       bottom: this.compact ? 24 : 40
     })
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }
 
 export type LindoToastTone = 'neutral' | 'success' | 'danger';
+export type LindoToastPosition = 'bottom-center' | 'bottom-left';
 
 export interface LindoToastItem {
   readonly id: string;
   readonly message: string;
   readonly tone?: LindoToastTone;
+  readonly actionLabel?: string;
+  readonly onAction?: () => void;
+  readonly secondaryActionLabel?: string;
+  readonly onSecondaryAction?: () => void;
+  readonly durationMs?: number;
 }
 
 /**
- * Single-line pill toast host paired with `LindoOverlayStack`.
+ * Single-line pill toast / snackbar host paired with `LindoOverlayStack`.
  */
 @Component
 export struct LindoToastHost {
   @Consume('lindoTheme') theme: LindoThemeState;
   @Prop toasts: LindoToastItem[] = [];
+  @Prop toastPosition: LindoToastPosition = 'bottom-center';
+  @Prop testId: string = '';
   onDismiss?: (id: string) => void = undefined;
 
   private resolveFg(tone?: LindoToastTone): string {
@@ -316,6 +340,56 @@ export struct LindoToastHost {
               .fontWeight(FontWeight.Medium)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .flexShrink(1)
+            if (t.actionLabel !== undefined && t.actionLabel.length > 0 && t.onAction !== undefined) {
+              Row() {
+                Text(t.actionLabel)
+                  .fontColor(this.theme.palette.accent)
+                  .fontSize(lindoMetaFp(12.5, this.theme))
+                  .fontWeight(FontWeight.Medium)
+                  .maxLines(1)
+              }
+              .constraintSize({
+                minWidth: LindoMetrics.MOBILE_MIN_HIT_TARGET,
+                minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET
+              })
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 6, right: 6 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(t.actionLabel)
+              .onClick(() => {
+                if (t.onAction !== undefined) {
+                  t.onAction();
+                }
+              })
+            }
+            if (
+              t.secondaryActionLabel !== undefined &&
+              t.secondaryActionLabel.length > 0 &&
+              t.onSecondaryAction !== undefined
+            ) {
+              Row() {
+                Text(t.secondaryActionLabel)
+                  .fontColor(this.theme.palette.surface.inkSecondary)
+                  .fontSize(lindoMetaFp(12.5, this.theme))
+                  .maxLines(1)
+              }
+              .constraintSize({
+                minWidth: LindoMetrics.MOBILE_MIN_HIT_TARGET,
+                minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET
+              })
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 6, right: 6 })
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(t.secondaryActionLabel)
+              .onClick(() => {
+                if (t.onSecondaryAction !== undefined) {
+                  t.onSecondaryAction();
+                }
+              })
+            }
             if (this.onDismiss !== undefined) {
               Row() {
                 LindoIcon({
@@ -340,7 +414,8 @@ export struct LindoToastHost {
             }
           }
           .alignItems(VerticalAlign.Center)
-          .padding({ left: 14, right: 14, top: 8, bottom: 8 })
+          .padding({ left: 14, right: 8, top: 2, bottom: 2 })
+          .constraintSize({ minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
           .borderRadius(lindoRadiusVp('pill', this.theme))
           .backgroundColor(this.theme.palette.surface.elevatedSurface)
           .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
@@ -348,7 +423,8 @@ export struct LindoToastHost {
       }
       .width('100%')
       .padding({ left: 16, right: 16 })
-      .alignItems(HorizontalAlign.Center)
+      .alignItems(this.toastPosition === 'bottom-left' ? HorizontalAlign.Start : HorizontalAlign.Center)
+      .id(this.testId.length > 0 ? this.testId : undefined)
     }
   }
 }
@@ -360,9 +436,11 @@ export struct LindoToastHost {
 @Component
 export struct LindoOverlayStack {
   @Prop toasts: LindoToastItem[] = [];
+  @Prop toastPosition: LindoToastPosition = 'bottom-center';
   @Prop hasTopBanner: boolean = false;
   @Prop hasFloatingPill: boolean = false;
   @Prop hasReaderNav: boolean = false;
+  @Prop testId: string = '';
   @BuilderParam topBanner: () => void = emptyFeedbackSlot;
   @BuilderParam floatingPill: () => void = emptyFeedbackSlot;
   @BuilderParam readerNav: () => void = emptyFeedbackSlot;
@@ -373,6 +451,7 @@ export struct LindoOverlayStack {
       if (this.toasts.length > 0) {
         LindoToastHost({
           toasts: this.toasts,
+          toastPosition: this.toastPosition,
           onDismiss: this.onDismissToast
         })
       }
@@ -401,5 +480,6 @@ export struct LindoOverlayStack {
     .width('100%')
     .padding({ left: 16, right: 16 })
     .alignItems(HorizontalAlign.Center)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }

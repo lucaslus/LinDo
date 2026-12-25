@@ -1,18 +1,22 @@
 // Lindo UI iOS / macOS SwiftUI — L3 Layout: LindoExpandableSettingRow & LindoSwitchSettingRow (1:1 parity with Android Compose)
 import SwiftUI
 
-/// LD-SETTING-EXPAND: Signature Lindo inline expandable setting row:
+/// LD-SETTING-EXPAND: Signature Lindo inline expandable setting row supporting both uncontrolled (`initialExpanded`)
+/// and controlled (`expanded` + `onExpandedChange`) expansion:
 /// `[Icon?] [Title + Subtitle?] [valueVisual? value?] [Chevron]` → inline indented controls.
 public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, Content: View>: View {
     @Environment(\.lindoTheme) private var theme
-    @State private var expanded: Bool
+    @State private var innerExpanded: Bool
 
     public let title: String
     public let iconName: String?
     public let subtitle: String?
     public let value: String?
+    public let expanded: Bool?
+    public let onExpandedChange: ((Bool) -> Void)?
     public let fullWidth: Bool
     public let showDivider: Bool
+    public let accessibilityId: String?
 
     private let hasValueVisual: Bool
     private let hasHeaderAction: Bool
@@ -20,14 +24,18 @@ public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, C
     private let headerAction: HeaderAction
     private let content: Content
 
+    /// Creates an expandable setting row with value visual, header action, and body content slots.
     public init(
         _ title: String,
         iconName: String? = nil,
         subtitle: String? = nil,
         value: String? = nil,
         initialExpanded: Bool = false,
+        expanded: Bool? = nil,
+        onExpandedChange: ((Bool) -> Void)? = nil,
         fullWidth: Bool = false,
         showDivider: Bool = true,
+        accessibilityId: String? = nil,
         @ViewBuilder valueVisual: () -> ValueVisual,
         @ViewBuilder headerAction: () -> HeaderAction,
         @ViewBuilder content: () -> Content
@@ -36,9 +44,12 @@ public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, C
         self.iconName = iconName
         self.subtitle = subtitle
         self.value = value
-        self._expanded = State(initialValue: initialExpanded)
+        self._innerExpanded = State(initialValue: expanded ?? initialExpanded)
+        self.expanded = expanded
+        self.onExpandedChange = onExpandedChange
         self.fullWidth = fullWidth
         self.showDivider = showDivider
+        self.accessibilityId = accessibilityId
         self.hasValueVisual = ValueVisual.self != EmptyView.self
         self.hasHeaderAction = HeaderAction.self != EmptyView.self
         self.valueVisual = valueVisual()
@@ -46,14 +57,18 @@ public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, C
         self.content = content()
     }
 
+    /// Creates an expandable setting row with body content slot only.
     public init(
         _ title: String,
         iconName: String? = nil,
         subtitle: String? = nil,
         value: String? = nil,
         initialExpanded: Bool = false,
+        expanded: Bool? = nil,
+        onExpandedChange: ((Bool) -> Void)? = nil,
         fullWidth: Bool = false,
         showDivider: Bool = true,
+        accessibilityId: String? = nil,
         @ViewBuilder content: () -> Content
     ) where ValueVisual == EmptyView, HeaderAction == EmptyView {
         self.init(
@@ -62,30 +77,47 @@ public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, C
             subtitle: subtitle,
             value: value,
             initialExpanded: initialExpanded,
+            expanded: expanded,
+            onExpandedChange: onExpandedChange,
             fullWidth: fullWidth,
             showDivider: showDivider,
+            accessibilityId: accessibilityId,
             valueVisual: { EmptyView() },
             headerAction: { EmptyView() },
             content: content
         )
     }
 
+    private var isExpanded: Bool {
+        expanded ?? innerExpanded
+    }
+
+    private func toggleExpanded() {
+        let next = !isExpanded
+        let apply = {
+            if expanded == nil {
+                innerExpanded = next
+            }
+            onExpandedChange?(next)
+        }
+        if theme.reduceMotion {
+            apply()
+        } else {
+            withAnimation(.easeOut(duration: 0.18)) {
+                apply()
+            }
+        }
+    }
+
     public var body: some View {
         let p = theme.palette
         let hasSub = !(subtitle?.isEmpty ?? true)
         let inset: CGFloat = iconName != nil ? 50 : LindoTokens.pageHorizontalPadding
+        let currentlyExpanded = isExpanded
 
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Button(action: {
-                    if theme.reduceMotion {
-                        expanded.toggle()
-                    } else {
-                        withAnimation(.easeOut(duration: 0.18)) {
-                            expanded.toggle()
-                        }
-                    }
-                }) {
+                Button(action: toggleExpanded) {
                     HStack(spacing: 14) {
                         if let iconName {
                             LindoIcon(iconName, size: 19, color: p.surface.inkSecondary)
@@ -104,7 +136,7 @@ public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, C
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
 
-                        if !expanded && (!(value?.isEmpty ?? true) || hasValueVisual) {
+                        if !currentlyExpanded && (!(value?.isEmpty ?? true) || hasValueVisual) {
                             HStack(spacing: 6) {
                                 if hasValueVisual { valueVisual }
                                 if let value, !value.isEmpty {
@@ -117,23 +149,23 @@ public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, C
                             }
                         }
 
-                        LindoIcon(expanded ? "ChevronUp" : "ChevronDown", size: 14, color: p.surface.inkTertiary)
+                        LindoIcon(currentlyExpanded ? "ChevronUp" : "ChevronDown", size: 14, color: p.surface.inkTertiary)
                     }
                     .frame(minHeight: LindoTokens.settingRowMinHeight)
                     .padding(.leading, LindoTokens.pageHorizontalPadding)
-                    .padding(.trailing, (expanded && hasHeaderAction) ? 4 : LindoTokens.pageHorizontalPadding)
+                    .padding(.trailing, (currentlyExpanded && hasHeaderAction) ? 4 : LindoTokens.pageHorizontalPadding)
                     .padding(.vertical, 12)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
 
-                if expanded && hasHeaderAction {
+                if currentlyExpanded && hasHeaderAction {
                     headerAction
                         .padding(.trailing, LindoTokens.pageHorizontalPadding)
                 }
             }
 
-            if expanded {
+            if currentlyExpanded {
                 VStack(alignment: .leading, spacing: 8) {
                     content
                 }
@@ -141,16 +173,19 @@ public struct LindoExpandableSettingRow<ValueVisual: View, HeaderAction: View, C
                 .padding(.leading, inset)
                 .padding(.trailing, LindoTokens.pageHorizontalPadding)
                 .padding(.bottom, 14)
+                .transition(theme.reduceMotion ? .identity : .opacity)
             }
 
             if showDivider {
                 LindoDivider(soft: true, insetStart: inset)
             }
         }
+        .lindoAccessibilityId(accessibilityId)
     }
 }
 
-/// LD-SETTING-SWITCH: Whole-row tappable instant switch setting row (`minHeight >= 48pt`).
+/// LD-SETTING-SWITCH: Whole-row tappable instant switch setting row (`minHeight >= 48pt`),
+/// supporting single-line `inlineStatusNote` and `reduceMotion`-aware animated `info` disclosure.
 public struct LindoSwitchSettingRow: View {
     @Environment(\.lindoTheme) private var theme
     @State private var infoOpen = false
@@ -161,10 +196,13 @@ public struct LindoSwitchSettingRow: View {
     public let description: String?
     public let info: String?
     public let statusNote: String?
+    public let inlineStatusNote: String?
     public let enabled: Bool
     public let showDivider: Bool
+    public let accessibilityId: String?
     public let onChange: ((Bool) -> Void)?
 
+    /// Creates a switch setting row.
     public init(
         _ title: String,
         isOn: Binding<Bool>,
@@ -172,8 +210,10 @@ public struct LindoSwitchSettingRow: View {
         description: String? = nil,
         info: String? = nil,
         statusNote: String? = nil,
+        inlineStatusNote: String? = nil,
         enabled: Bool = true,
         showDivider: Bool = true,
+        accessibilityId: String? = nil,
         onChange: ((Bool) -> Void)? = nil
     ) {
         self.title = title
@@ -182,8 +222,10 @@ public struct LindoSwitchSettingRow: View {
         self.description = description
         self.info = info
         self.statusNote = statusNote
+        self.inlineStatusNote = inlineStatusNote
         self.enabled = enabled
         self.showDivider = showDivider
+        self.accessibilityId = accessibilityId
         self.onChange = onChange
     }
 
@@ -205,10 +247,15 @@ public struct LindoSwitchSettingRow: View {
                         }
 
                         VStack(alignment: .leading, spacing: hasSecondary ? 2 : 0) {
-                            Text(title)
-                                .font(theme.readingFont(15, weight: .medium))
-                                .foregroundStyle(p.surface.inkPrimary)
-                                .lineLimit(1)
+                            HStack(spacing: 6) {
+                                Text(title)
+                                    .font(theme.readingFont(15, weight: .medium))
+                                    .foregroundStyle(p.surface.inkPrimary)
+                                    .lineLimit(1)
+                                if let inlineStatusNote, !inlineStatusNote.isEmpty {
+                                    LindoBadge(tone: .accent, text: inlineStatusNote)
+                                }
+                            }
                             if let description, !description.isEmpty {
                                 Text(description)
                                     .font(theme.metaFont(12))
@@ -229,7 +276,15 @@ public struct LindoSwitchSettingRow: View {
                 .disabled(!enabled)
 
                 if let info, !info.isEmpty {
-                    Button(action: { infoOpen.toggle() }) {
+                    Button(action: {
+                        if theme.reduceMotion {
+                            infoOpen.toggle()
+                        } else {
+                            withAnimation(.easeOut(duration: LindoTokens.motionNormalSeconds)) {
+                                infoOpen.toggle()
+                            }
+                        }
+                    }) {
                         LindoIcon("InfoCircle", size: 15, color: p.surface.inkTertiary, accessibilityLabel: "查看说明")
                             .frame(minWidth: LindoTokens.mobileMinHitTarget, minHeight: LindoTokens.mobileMinHitTarget)
                             .contentShape(Rectangle())
@@ -252,11 +307,13 @@ public struct LindoSwitchSettingRow: View {
                     .padding(.leading, inset)
                     .padding(.trailing, LindoTokens.pageHorizontalPadding)
                     .padding(.bottom, 12)
+                    .transition(theme.reduceMotion ? .identity : .opacity.combined(with: .move(edge: .top)))
             }
 
             if showDivider {
                 LindoDivider(soft: true, insetStart: inset)
             }
         }
+        .lindoAccessibilityId(accessibilityId)
     }
 }

@@ -12,7 +12,11 @@ export interface LindoBadgeProps {
   kind?: LindoBadgeKind;
   tone?: LindoBadgeTone;
   count?: number;
+  /** Maximum count before formatting as `"{maxCount}+"` (default `99`). */
+  maxCount?: number;
   level?: number;
+  ariaLabel?: string;
+  testId?: string;
   children?: React.ReactNode;
   className?: string;
 }
@@ -21,14 +25,18 @@ export function LindoBadge({
   kind = "semantic",
   tone = "neutral",
   count,
+  maxCount = 99,
   level,
+  ariaLabel,
+  testId,
   children,
   className,
 }: LindoBadgeProps): React.ReactElement {
   if (kind === "dot") {
     return (
       <span
-        aria-label="未读"
+        aria-label={ariaLabel ?? "未读"}
+        data-testid={testId}
         className={cn("inline-block shrink-0", className)}
         style={{
           width: "7px",
@@ -41,10 +49,13 @@ export function LindoBadge({
   }
 
   if (kind === "count") {
-    const n = count ?? 0;
-    const text = n > 99 ? "99+" : String(n);
+    const n = Math.max(0, Math.floor(count ?? 0));
+    const cap = Math.max(1, Math.floor(maxCount));
+    const text = n > cap ? `${cap}+` : String(n);
     return (
       <span
+        aria-label={ariaLabel ?? `${n} 条未读`}
+        data-testid={testId}
         className={cn("inline-flex items-center justify-center font-semibold tabular-nums whitespace-nowrap", className)}
         style={{
           minWidth: "18px",
@@ -63,9 +74,12 @@ export function LindoBadge({
   }
 
   if (kind === "trustLevel") {
-    const formatted = `Lv.${Math.max(0, Math.floor(level ?? 0))}`;
+    const lvl = Math.max(0, Math.floor(level ?? 0));
+    const formatted = `Lv.${lvl}`;
     return (
       <span
+        aria-label={ariaLabel ?? `信任等级 ${formatted}`}
+        data-testid={testId}
         className={cn("inline-flex items-center px-1.5 py-0.5 lindo-text-caption tabular-nums whitespace-nowrap", className)}
         style={{
           borderRadius: "var(--lindo-radius-xs)",
@@ -97,6 +111,8 @@ export function LindoBadge({
 
   return (
     <span
+      aria-label={ariaLabel}
+      data-testid={testId}
       className={cn("inline-flex items-center gap-1 px-1.5 py-0.5 lindo-text-caption whitespace-nowrap", className)}
       style={{
         borderRadius: "var(--lindo-radius-xs)",
@@ -111,6 +127,8 @@ export function LindoBadge({
 export interface LindoChipProps {
   children: React.ReactNode;
   icon?: LindoIconName;
+  /** Optional 6px leading semantic/category color dot rendered before the label. */
+  dotColor?: string;
   selected?: boolean;
   showCheckWhenSelected?: boolean;
   onClick?: () => void;
@@ -124,6 +142,7 @@ export interface LindoChipProps {
 export function LindoChip({
   children,
   icon,
+  dotColor,
   selected = false,
   showCheckWhenSelected = false,
   onClick,
@@ -144,6 +163,20 @@ export function LindoChip({
     minHeight: "28px",
   };
 
+  const dotNode = dotColor ? (
+    <span
+      aria-hidden="true"
+      data-lindo-chip-dot="true"
+      className="inline-block shrink-0"
+      style={{
+        width: "6px",
+        height: "6px",
+        borderRadius: "var(--lindo-radius-pill)",
+        backgroundColor: dotColor,
+      }}
+    />
+  ) : null;
+
   if (onRemove) {
     return (
       <span
@@ -162,11 +195,13 @@ export function LindoChip({
             onClick={onClick}
             className="inline-flex items-center gap-1 bg-transparent border-0 p-0 text-inherit cursor-pointer lindo-focus-ring lindo-touch-target min-w-0"
           >
+            {dotNode}
             {icon && <LindoIcon name={icon} size={12} />}
             <span className="truncate">{children}</span>
           </button>
         ) : (
           <span className="inline-flex items-center gap-1 min-w-0">
+            {dotNode}
             {icon && <LindoIcon name={icon} size={12} />}
             <span className="truncate">{children}</span>
           </span>
@@ -206,6 +241,8 @@ export function LindoChip({
       >
         {selected && showCheckWhenSelected ? (
           <LindoIconSvg spec={CheckIcon} size={12} />
+        ) : dotNode ? (
+          dotNode
         ) : icon ? (
           <LindoIcon name={icon} size={12} />
         ) : null}
@@ -220,6 +257,7 @@ export function LindoChip({
       className={cn("inline-flex items-center gap-1 px-2 py-0.5 lindo-text-caption whitespace-nowrap min-w-0", className)}
       style={baseStyle}
     >
+      {dotNode}
       {icon && <LindoIcon name={icon} size={12} />}
       <span className="truncate">{children}</span>
     </span>

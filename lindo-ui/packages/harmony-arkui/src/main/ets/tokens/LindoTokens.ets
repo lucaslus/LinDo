@@ -254,7 +254,7 @@ const STD_DARK_DEFAULT: LindoSurfacePalette = new LindoSurfacePalette('#161A23',
 const STD_DARK_WEB: LindoSurfacePalette = new LindoSurfacePalette('#222222', '#1E1E1E', '#2A2A2A', '#2F2F2F', '#222222', '#313131', '#1C1C1C', '#1C1C1C', '#363636', '#DDDDDD', '#DDDDDD', '#D2D2D2', '#ADADAD', '#969696', '#383838', '#2F2F2F', '#1B1B1B', '#0DFFFFFF', '#16FFFFFF');
 const STD_DARK_CHARCOAL: LindoSurfacePalette = new LindoSurfacePalette('#1C2128', '#191E24', '#22272E', '#272D36', '#1C2128', '#292F38', '#272D36', '#171B21', '#2D333B', '#DCE3EA', '#DCE3EA', '#CDD5DF', '#9CAAB8', '#8B98A6', '#373E47', '#2D333B', '#191E24', '#0DDCE3EA', '#16DCE3EA');
 const LW_LIGHT: LindoSurfacePalette = new LindoSurfacePalette('#FFFFFF', '#FAFAFB', '#FFFFFF', '#FFFFFF', '#FAFAFB', '#F2F4F7', '#F3F4F6', '#F7F8FA', '#EEF0F4', '#111827', '#111827', '#1F2937', '#525866', '#687080', '#E9ECF0', '#F0F2F5', '#F3F4F6', '#090F172A', '#110F172A');
-const LW_DARK: LindoSurfacePalette = new LindoSurfacePalette('#111214', '#111214', '#111214', '#17191E', '#141619', '#1C1F24', '#1A1D22', '#141619', '#22252C', '#ECEEF2', '#ECEEF2', '#D4D7DD', '#949BA8', '#7D8492', '#23262E', '#1C1F26', '#1A1D22', '#0BECEEF2', '#14ECEEF2');
+const LW_DARK: LindoSurfacePalette = new LindoSurfacePalette('#111214', '#111214', '#111214', '#17191E', '#141619', '#1C1F24', '#1A1D22', '#141619', '#22252C', '#ECEEF2', '#ECEEF2', '#D4D7DD', '#949BA8', '#7E8593', '#23262E', '#1C1F26', '#1A1D22', '#0BECEEF2', '#14ECEEF2');
 
 export function findLindoBrandTheme(key: LindoBrandThemeKey): LindoBrandThemeSpec {
   for (let i: number = 0; i < LINDO_BRAND_THEMES.length; i++) {
@@ -338,6 +338,12 @@ export function resolveLindoPalette(
   );
 }
 
+export class LindoTokens {
+  /** Dedicated high-contrast foreground tokens for fixed dark/light media scrims & bright swatches (decoupled from semantic.onDanger). */
+  static readonly ON_DARK_INK: string = '#F8FAFC';
+  static readonly ON_LIGHT_INK: string = '#111827';
+}
+
 export class LindoMetrics {
   static readonly SPACING_XS: number = 4;
   static readonly SPACING_SM: number = 8;
@@ -359,4 +365,10 @@ export class LindoMetrics {
   static readonly MOTION_FAST_MS: number = 120;
   static readonly MOTION_NORMAL_MS: number = 200;
   static readonly MOTION_SHEET_MS: number = 260;
+  static readonly MOTION_SPINNER_MS: number = 720;
+  static readonly MOTION_REFRESH_SPIN_MS: number = 760;
+  static readonly MOTION_SKELETON_PULSE_MS: number = 900;
+  static readonly MOTION_BRAND_PULSE_MS: number = 1400;
+  static readonly MOTION_COMET_SPIN_MS: number = 1350;
+  static readonly MOTION_WAVE_DOT_MS: number = 960;
 }

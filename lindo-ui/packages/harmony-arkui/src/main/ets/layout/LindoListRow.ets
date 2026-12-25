@@ -31,6 +31,8 @@ export struct LindoListRow {
   @Prop hasLeading: boolean = false;
   @Prop hasTrailing: boolean = false;
   @Prop hasCustomContent: boolean = false;
+  @Prop hasInteractiveChildren: boolean = false;
+  @Prop testId: string = '';
   @BuilderParam leading: () => void = emptyRowSlot;
   @BuilderParam trailing: () => void = emptyRowSlot;
   @BuilderParam content: () => void = emptyRowSlot;
@@ -111,7 +113,11 @@ export struct LindoListRow {
       .backgroundColor(this.resolveRowBg())
       .opacity(this.isEnabled ? 1.0 : 0.45)
       .enabled(this.isEnabled)
-      .accessibilityRole(this.onAction !== undefined ? AccessibilityRoleType.BUTTON : AccessibilityRoleType.LIST_ITEM)
+      .accessibilityRole(
+        this.onAction !== undefined && !this.hasInteractiveChildren
+          ? AccessibilityRoleType.BUTTON
+          : AccessibilityRoleType.LIST_ITEM
+      )
       .onClick(() => {
         if (this.isEnabled && this.onAction !== undefined) {
           this.onAction();
@@ -123,13 +129,16 @@ export struct LindoListRow {
       }
     }
     .width('100%')
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }
 
 export type LindoSectionHeaderSize = 'compact' | 'title';
+export type LindoSectionDensity = 'default' | 'compact';
 
 /**
  * LD-SECTION: Restrained list/settings section header with optional icon, count, subtitle & trailing action.
+ * Supports `density: 'default' | 'compact'` (compact absorbs AccountSection / LinDoGroupHeader).
  */
 @Component
 export struct LindoSectionHeader {
@@ -139,12 +148,18 @@ export struct LindoSectionHeader {
   @Prop iconName: string = '';
   @Prop count: string = '';
   @Prop headerSize: LindoSectionHeaderSize = 'compact';
+  @Prop density: LindoSectionDensity = 'default';
   @Prop showDivider: boolean = false;
   @Prop hasAction: boolean = false;
+  @Prop testId: string = '';
   @BuilderParam action: () => void = emptyRowSlot;
 
   private hasSub(): boolean {
     return this.subtitle.length > 0;
+  }
+
+  private isCompactDensity(): boolean {
+    return this.density === 'compact';
   }
 
   build() {
@@ -155,13 +170,21 @@ export struct LindoSectionHeader {
             if (this.iconName.length > 0) {
               LindoIcon({
                 name: this.iconName,
-                sizeVp: this.headerSize === 'title' ? 16 : 14,
-                color: this.theme.palette.accent
+                sizeVp: this.headerSize === 'title' && !this.isCompactDensity() ? 16 : 14,
+                color: this.isCompactDensity() ? this.theme.palette.surface.inkTertiary : this.theme.palette.accent
               })
             }
             Text(this.title)
-              .fontColor(this.headerSize === 'title' ? this.theme.palette.surface.inkPrimary : this.theme.palette.surface.inkSecondary)
-              .fontSize(this.headerSize === 'title' ? lindoReadingFp(17, this.theme) : lindoMetaFp(12.5, this.theme))
+              .fontColor(
+                this.isCompactDensity()
+                  ? this.theme.palette.surface.inkTertiary
+                  : (this.headerSize === 'title' ? this.theme.palette.surface.inkPrimary : this.theme.palette.surface.inkSecondary)
+              )
+              .fontSize(
+                this.isCompactDensity()
+                  ? lindoMetaFp(12, this.theme)
+                  : (this.headerSize === 'title' ? lindoReadingFp(17, this.theme) : lindoMetaFp(12.5, this.theme))
+              )
               .fontWeight(FontWeight.Medium)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -192,7 +215,7 @@ export struct LindoSectionHeader {
         left: LindoMetrics.PAGE_HORIZONTAL,
         right: LindoMetrics.PAGE_HORIZONTAL,
         top: 10,
-        bottom: 10
+        bottom: this.isCompactDensity() ? 4 : 10
       })
 
       if (this.showDivider) {
@@ -200,5 +223,6 @@ export struct LindoSectionHeader {
       }
     }
     .width('100%')
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }

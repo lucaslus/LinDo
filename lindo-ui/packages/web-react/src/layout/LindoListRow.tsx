@@ -135,7 +135,10 @@ export interface LindoSectionHeaderProps {
   count?: number | string;
   action?: React.ReactNode;
   size?: "compact" | "title";
+  /** `"compact"` reduces vertical padding for dense settings/account group headers. */
+  density?: "default" | "compact";
   showDivider?: boolean;
+  testId?: string;
   className?: string;
 }
 
@@ -146,14 +149,18 @@ export function LindoSectionHeader({
   count,
   action,
   size = "compact",
+  density = "default",
   showDivider = false,
+  testId,
   className,
 }: LindoSectionHeaderProps): React.ReactElement {
+  const isCompactDensity = density === "compact";
   return (
-    <div className={cn("w-full", className)}>
+    <div className={cn("w-full", className)} data-testid={testId} data-lindo-section-density={density}>
       <div
         className={cn(
-          "flex justify-between gap-3 px-4 pt-4 pb-2",
+          "flex justify-between gap-3 px-4",
+          isCompactDensity ? "pt-2.5 pb-1" : "pt-4 pb-2",
           subtitle ? "items-start" : "items-center"
         )}
       >
@@ -162,13 +169,27 @@ export function LindoSectionHeader({
             {icon && (
               <LindoIcon
                 name={icon}
-                size={size === "title" ? 16 : 14}
+                size={size === "title" ? 16 : isCompactDensity ? 13 : 14}
                 style={{ color: "var(--lindo-accent)" }}
               />
             )}
             <h3
-              className={cn("m-0 truncate", size === "title" ? "lindo-text-title" : "lindo-text-meta font-semibold")}
-              style={{ color: size === "title" ? "var(--lindo-ink-primary)" : "var(--lindo-ink-secondary)" }}
+              className={cn(
+                "m-0 truncate",
+                size === "title"
+                  ? "lindo-text-title"
+                  : isCompactDensity
+                    ? "lindo-text-caption font-semibold uppercase tracking-wide"
+                    : "lindo-text-meta font-semibold"
+              )}
+              style={{
+                color:
+                  size === "title"
+                    ? "var(--lindo-ink-primary)"
+                    : isCompactDensity
+                      ? "var(--lindo-ink-tertiary)"
+                      : "var(--lindo-ink-secondary)",
+              }}
             >
               {title}
             </h3>

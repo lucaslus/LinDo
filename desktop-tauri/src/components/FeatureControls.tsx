@@ -312,11 +312,32 @@ export function DiagnosticExportModal({
         </label>
       )}
 
-      {localNotice && (
-        <p role="status" className="mt-2.5 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-          {localNotice}
-        </p>
-      )}
+      {localNotice && (() => {
+        const isFailureNotice = /未发送|失败|验证|已切换|异常/.test(localNotice);
+        return (
+          <div
+            role="status"
+            className="mt-2.5 flex items-center gap-2 rounded-lg px-3 py-2 text-[12.5px] leading-snug"
+            style={
+              isFailureNotice
+                ? {
+                    backgroundColor: "rgba(239, 68, 68, 0.10)",
+                    border: "1px solid rgba(239, 68, 68, 0.35)",
+                    color: "#EF4444",
+                    fontWeight: 500,
+                  }
+                : {
+                    backgroundColor: "var(--subtle-surface)",
+                    border: "0.5px solid var(--hairline)",
+                    color: "var(--ink-secondary)",
+                  }
+            }
+          >
+            {isFailureNotice && <I.InfoCircle size={14} className="shrink-0" />}
+            <span>{localNotice}</span>
+          </div>
+        );
+      })()}
 
       <div className="lindo-settings-actions">
         <button type="button" className="lindo-settings-button" disabled={busy} onClick={safeClose}>

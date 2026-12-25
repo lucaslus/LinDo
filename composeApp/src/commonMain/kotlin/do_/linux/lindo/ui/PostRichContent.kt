@@ -107,7 +107,7 @@ import do_.linux.lindo.ui.components.LinDoIcons
 @Composable
 private fun Modifier.postImageSkeleton(palette: LinDoThemePalette): Modifier {
     val base = background(palette.subtleSurface.copy(alpha = 0.78f))
-    if (!LocalLinDoAnimations.current || !LocalWindowInfo.current.isWindowFocused) return base
+    if (!LocalLinDoHeavyEffects.current || !LocalWindowInfo.current.isWindowFocused) return base
 
     val progress = rememberInfiniteTransition(label = "postImageLoading").animateFloat(
         initialValue = 0f,

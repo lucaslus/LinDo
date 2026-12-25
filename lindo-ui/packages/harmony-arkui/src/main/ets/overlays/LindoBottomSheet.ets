@@ -28,6 +28,7 @@ export struct LindoBottomSheet {
   @Prop hideCloseButton: boolean = false;
   @Prop hasHeaderActions: boolean = false;
   @Prop hasFooter: boolean = false;
+  @Prop testId: string = '';
   @BuilderParam headerActions: () => void = emptySheetSlot;
   @BuilderParam footer: () => void = emptySheetSlot;
   @BuilderParam content: () => void = emptySheetSlot;
@@ -150,6 +151,7 @@ export struct LindoBottomSheet {
     .backgroundColor(this.theme.palette.surface.elevatedSurface)
     .border({ width: { top: LindoMetrics.HAIRLINE }, color: this.theme.palette.surface.hairline })
     .accessibilityRole(AccessibilityRoleType.DIALOG)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 
   build() {

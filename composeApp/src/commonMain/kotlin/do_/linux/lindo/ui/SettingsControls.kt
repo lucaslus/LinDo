@@ -55,21 +55,35 @@ import do_.linux.lindo.core.copy.ReaderFontScalePreset
 import kotlin.math.roundToInt
 
 /**
- * LD-193: Top-level collapsible settings accordion group following lindo-ui `LD-ACCORDION` spec.
- * Default collapsed with trailing summary value, flat 0.5dp hairline boundary, zero nested bordered cards.
+ * Formats verbose preview version strings (e.g. `1.1.77-beta.4-preview.20261225.1857`)
+ * into a concise row badge (`v1.1.77-beta.4 内测`) so trailing version text never squeezes the menu title.
+ */
+internal fun compactSettingVersionLabel(versionName: String): String {
+    val trimmed = versionName.trim().removePrefix("v").removePrefix("V")
+    if (trimmed.isEmpty()) return ""
+    val previewIdx = trimmed.indexOf("-preview.")
+    return if (previewIdx > 0) {
+        "v${trimmed.substring(0, previewIdx)} 内测"
+    } else {
+        "v$trimmed"
+    }
+}
+
+/**
+ * Top-level settings group navigation row on Profile main screen (iOS / WeChat / Telegram pattern).
+ * Tapping pushes a dedicated secondary settings sub-page so Level-1 and Level-2 menus never mix.
  */
 @Composable
-internal fun SettingsAccordionGroup(
+internal fun SettingsGroupEntryRow(
     groupKey: String,
     icon: ImageVector,
     title: String,
     summary: String,
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    content: @Composable ColumnScope.() -> Unit
+    showDivider: Boolean = true,
+    onClick: () -> Unit
 ) {
     val palette = LocalPalette.current
-    val animations = LocalLinDoAnimations.current
+    val iconShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(8.dp)
     Column(
         Modifier
             .fillMaxWidth()
@@ -78,12 +92,86 @@ internal fun SettingsAccordionGroup(
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 52.dp)
+                .heightIn(min = 54.dp)
                 .testTag("settings_group_$groupKey")
+                .pointerHoverIcon(PointerIcon.Hand)
+                .rowClickable(role = Role.Button, onClickLabel = "进入$title") { onClick() }
+                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(iconShape)
+                    .background(palette.subtleSurface),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, null, Modifier.size(18.dp), tint = palette.inkSecondary)
+            }
+            Spacer(Modifier.width(12.dp))
+            Text(
+                text = title,
+                modifier = Modifier.weight(1f),
+                fontSize = 15.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (summary.isNotBlank()) {
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = summary,
+                    modifier = Modifier.widthIn(max = 136.dp),
+                    fontSize = 12.5.sp,
+                    color = palette.inkTertiary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Icon(
+                imageVector = LinDoIcons.ChevronRight,
+                contentDescription = null,
+                modifier = Modifier.size(14.5.dp),
+                tint = palette.inkTertiary
+            )
+        }
+        if (showDivider) {
+            HorizontalDivider(
+                modifier = Modifier.padding(start = 60.dp, end = LinDoTokens.PageHorizontalPadding),
+                thickness = 0.5.dp,
+                color = palette.hairline
+            )
+        }
+    }
+}
+
+/** Inline choices start collapsed; optional description is disclosed via an (i) info icon beside the title. */
+@Composable
+internal fun ExpandableSetting(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    valueVisual: (@Composable () -> Unit)? = null,
+    info: String? = null,
+    fullWidth: Boolean = false,
+    initialExpanded: Boolean = false,
+    showDivider: Boolean = true,
+    share: NativeFeature? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val palette = LocalPalette.current
+    val animations = LocalLinDoAnimations.current
+    var expanded by remember { mutableStateOf(initialExpanded) }
+    var infoOpen by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
                 .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
                 .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { onToggle() }
-                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
+                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
+                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
@@ -91,86 +179,67 @@ internal fun SettingsAccordionGroup(
             Text(
                 text = title,
                 modifier = Modifier.weight(1f),
-                fontSize = 15.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = palette.inkPrimary
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
-            if (!expanded && summary.isNotBlank()) {
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    text = summary,
-                    modifier = Modifier.widthIn(max = 160.dp),
-                    fontSize = 12.5.sp,
-                    color = palette.inkTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            Icon(
-                imageVector = if (expanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
-                contentDescription = null,
-                modifier = Modifier.size(14.5.dp),
-                tint = palette.inkTertiary
-            )
-        }
-        AnimatedVisibility(
-            visible = expanded,
-            enter = if (animations) expandVertically(expandFrom = Alignment.Top) + fadeIn() else EnterTransition.None,
-            exit = if (animations) shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut() else ExitTransition.None
-        ) {
-            Column(
-                Modifier
-                    .fillMaxWidth()
-                    .background(palette.subtleSurface.copy(alpha = 0.24f)),
-                content = content
-            )
-        }
-        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-    }
-}
-
-/** Inline choices start collapsed; presentation and motion are shared by every platform. */
-@Composable
-internal fun ExpandableSetting(
-    icon: ImageVector,
-    title: String,
-    value: String,
-    valueVisual: (@Composable () -> Unit)? = null,
-    fullWidth: Boolean = false,
-    initialExpanded: Boolean = false,
-    share: NativeFeature? = null,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    val palette = LocalPalette.current
-    val animations = LocalLinDoAnimations.current
-    var expanded by remember { mutableStateOf(initialExpanded) }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = LinDoTokens.SettingRowHeight)
-                .semantics { stateDescription = if (expanded) "已展开" else "已收起" }
-                .pointerHoverIcon(PointerIcon.Hand)
-                .rowClickable(role = Role.Button, onClickLabel = if (expanded) "收起" else "展开") { expanded = !expanded }
-                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
-            Spacer(Modifier.width(14.dp))
-            Text(title, modifier = Modifier.weight(1f), fontSize = 15.sp,
-                fontWeight = FontWeight.Medium, color = palette.inkPrimary)
             if (!expanded) {
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.width(8.dp))
                 if (valueVisual != null) {
                     valueVisual()
-                    Spacer(Modifier.width(7.dp))
+                    Spacer(Modifier.width(6.dp))
                 }
-                Text(value, modifier = Modifier.widthIn(max = 120.dp), fontSize = 13.sp,
+                Text(value, modifier = Modifier.widthIn(max = 124.dp), fontSize = 13.sp,
                     color = palette.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            Spacer(Modifier.width(8.dp))
+            if (!info.isNullOrBlank()) {
+                Spacer(Modifier.width(6.dp))
+                Box(
+                    modifier = Modifier
+                        .size(26.dp)
+                        .clip(CircleShape)
+                        .background(if (infoOpen) palette.activeChipBg else Color.Transparent)
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(
+                            role = Role.Button,
+                            onClickLabel = if (infoOpen) "收起说明" else "查看说明"
+                        ) { infoOpen = !infoOpen }
+                        .semantics { contentDescription = "查看「$title」说明" },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.InfoCircle,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = if (infoOpen) palette.activeChipText else palette.inkTertiary
+                    )
+                }
+            }
+            Spacer(Modifier.width(6.dp))
             if (expanded && share != null && !initialExpanded) CopyFeatureLink(share)
             Icon(if (expanded) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
                 null, Modifier.size(14.dp), tint = palette.inkTertiary)
+        }
+        if (!info.isNullOrBlank()) {
+            AnimatedVisibility(
+                visible = infoOpen,
+                enter = if (animations) expandVertically(expandFrom = Alignment.Top) + fadeIn() else EnterTransition.None,
+                exit = if (animations) shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut() else ExitTransition.None
+            ) {
+                Text(
+                    text = info,
+                    fontSize = 12.sp,
+                    lineHeight = 18.sp,
+                    color = palette.inkSecondary,
+                    modifier = Modifier.padding(
+                        start = 50.dp,
+                        end = LinDoTokens.PageHorizontalPadding,
+                        bottom = 10.dp
+                    )
+                )
+            }
         }
         AnimatedVisibility(
             visible = expanded,
@@ -185,8 +254,10 @@ internal fun ExpandableSetting(
                 content = content
             )
         }
-        HorizontalDivider(Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
-            thickness = 0.5.dp, color = palette.hairline)
+        if (showDivider) {
+            HorizontalDivider(Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
+                thickness = 0.5.dp, color = palette.hairline)
+        }
     }
 }
 
@@ -315,7 +386,12 @@ internal fun SettingsToggleRow(
     val palette = LocalPalette.current
     val animations = LocalLinDoAnimations.current
     var infoOpen by remember { mutableStateOf(false) }
-    val explanation = info ?: hint
+    val baseExplanation = info ?: hint
+    val explanation = when {
+        !statusNote.isNullOrBlank() && !baseExplanation.isNullOrBlank() -> "$statusNote。$baseExplanation"
+        !statusNote.isNullOrBlank() -> statusNote
+        else -> baseExplanation
+    }
     val inset = if (icon == null) 0.dp else LinDoTokens.PageHorizontalPadding
     val dividerStart = if (icon == null) 0.dp else 50.dp
 
@@ -345,16 +421,6 @@ internal fun SettingsToggleRow(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            if (!statusNote.isNullOrBlank()) {
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = statusNote,
-                    fontSize = 11.5.sp,
-                    color = palette.inkTertiary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
             if (!explanation.isNullOrBlank()) {
                 Spacer(Modifier.width(6.dp))
                 Box(

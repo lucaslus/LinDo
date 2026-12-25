@@ -8,6 +8,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -101,7 +102,10 @@ class LightweightThemeAndMascotUiTest {
 
             waitForIdle()
             onNodeWithText("隐藏看板娘形象").assertIsDisplayed()
-            onNodeWithText("轻量主题已联动").assertIsDisplayed()
+            onAllNodesWithText("轻量主题已联动", substring = true).assertCountEquals(0)
+            onNodeWithContentDescription("查看「隐藏看板娘形象」说明").performClick()
+            waitForIdle()
+            onNodeWithText("轻量主题已联动", substring = true).assertIsDisplayed()
             // Clicking locked toggle under lightweight does not mutate user's independent standard preference
             onNodeWithText("隐藏看板娘形象").performClick()
             waitForIdle()
@@ -158,15 +162,24 @@ class LightweightThemeAndMascotUiTest {
                     )
                 }
             }
-            // LD-193: all 5 canonical groups start collapsed; expand 外观与主题 to verify lightweight linkage
+            // LD-193: all 5 canonical groups render as Level-1 navigation entries; tapping 外观与主题 enters dedicated sub-page
             for (groupKey in listOf("appearance", "reading", "navigation", "account", "network")) {
                 onNodeWithTag("settings_group_$groupKey").assertExists()
             }
             onAllNodesWithText("轻量主题下已关闭").assertCountEquals(0)
             onNodeWithTag("settings_group_appearance").performClick()
             waitForIdle()
-            onNodeWithText("轻量主题下已关闭").assertIsDisplayed()
+            onNodeWithTag("settings_subpage_back").assertIsDisplayed()
+            onAllNodesWithTag("settings_group_network").assertCountEquals(0)
             onNodeWithText(BrandThemeOption.WARM_ORANGE.label).assertIsDisplayed()
+            // Descriptions/notes are disclosed cleanly via (i) info icon instead of crowding menu titles
+            onAllNodesWithText("轻量主题下已关闭", substring = true).assertCountEquals(0)
+            onNodeWithContentDescription("查看「动态头像与高耗能特效」说明").performClick()
+            waitForIdle()
+            onNodeWithText("轻量主题下已关闭", substring = true).assertIsDisplayed()
+            // Compact preview version label keeps 检查更新 title intact on narrow screens
+            assertEquals("v1.1.77-beta.4 内测", compactSettingVersionLabel("1.1.77-beta.4-preview.20261225.1857"))
+            assertEquals("v1.1.77", compactSettingVersionLabel("v1.1.77"))
         }
 
     @Test

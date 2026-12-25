@@ -1,82 +1,180 @@
 // Lindo UI iOS / macOS SwiftUI — L2 Forms: SegmentedControl, RadioGroup, DiscreteSlider, ThemeSwatchPicker (1:1 parity with Android Compose)
 import SwiftUI
 
-public struct LindoSegmentOption<Value: Hashable & Sendable>: Identifiable, Sendable {
+/// Layout mode for `LindoSegmentedControl`.
+public enum LindoSegmentedLayout: String, Sendable, Equatable, Hashable, CaseIterable {
+    case inline
+    case grid
+}
+
+/// Option descriptor for `LindoSegmentedControl`.
+public struct LindoSegmentOption<Value: Hashable & Sendable>: Identifiable, Sendable, Equatable {
     public let value: Value
     public let label: String
     public let iconName: String?
+    public let symbolText: String?
+    public let badgeText: String?
     public let enabled: Bool
     public var id: Value { value }
 
-    public init(value: Value, label: String, iconName: String? = nil, enabled: Bool = true) {
+    public init(
+        value: Value,
+        label: String,
+        iconName: String? = nil,
+        symbolText: String? = nil,
+        badgeText: String? = nil,
+        enabled: Bool = true
+    ) {
         self.value = value
         self.label = label
         self.iconName = iconName
+        self.symbolText = symbolText
+        self.badgeText = badgeText
         self.enabled = enabled
     }
 }
 
-/// LD-SEGMENT: Single canonical segmented track (2-5 exclusive modes).
-public struct LindoSegmentedControl<Value: Hashable & Sendable>: View {
+/// LD-SEGMENT: Single canonical segmented track (2-5 exclusive modes) supporting `inline`, wrapping, `grid`,
+/// and optional per-option `optionVisual` custom preview slot.
+public struct LindoSegmentedControl<Value: Hashable & Sendable, OptionVisual: View>: View {
     @Environment(\.lindoTheme) private var theme
 
     public let options: [LindoSegmentOption<Value>]
     @Binding public var selected: Value
     public let fullWidth: Bool
+    public let layout: LindoSegmentedLayout
+    public let columns: Int
+    public let wrap: Bool
+    public let accessibilityId: String?
     public let onSelect: ((Value) -> Void)?
+    private let hasOptionVisual: Bool
+    private let optionVisual: ((LindoSegmentOption<Value>, Bool) -> OptionVisual)?
 
+    /// Creates a segmented control with a custom per-option visual preview builder.
     public init(
         options: [LindoSegmentOption<Value>],
         selected: Binding<Value>,
         fullWidth: Bool = false,
-        onSelect: ((Value) -> Void)? = nil
+        layout: LindoSegmentedLayout = .inline,
+        columns: Int = 2,
+        wrap: Bool = false,
+        accessibilityId: String? = nil,
+        onSelect: ((Value) -> Void)? = nil,
+        @ViewBuilder optionVisual: @escaping (LindoSegmentOption<Value>, Bool) -> OptionVisual
     ) {
         self.options = options
         self._selected = selected
         self.fullWidth = fullWidth
+        self.layout = layout
+        self.columns = max(1, columns)
+        self.wrap = wrap
+        self.accessibilityId = accessibilityId
         self.onSelect = onSelect
+        self.hasOptionVisual = OptionVisual.self != EmptyView.self
+        self.optionVisual = optionVisual
+    }
+
+    /// Creates a standard segmented control without custom per-option visual views.
+    public init(
+        options: [LindoSegmentOption<Value>],
+        selected: Binding<Value>,
+        fullWidth: Bool = false,
+        layout: LindoSegmentedLayout = .inline,
+        columns: Int = 2,
+        wrap: Bool = false,
+        accessibilityId: String? = nil,
+        onSelect: ((Value) -> Void)? = nil
+    ) where OptionVisual == EmptyView {
+        self.options = options
+        self._selected = selected
+        self.fullWidth = fullWidth
+        self.layout = layout
+        self.columns = max(1, columns)
+        self.wrap = wrap
+        self.accessibilityId = accessibilityId
+        self.onSelect = onSelect
+        self.hasOptionVisual = false
+        self.optionVisual = nil
+    }
+
+    @ViewBuilder
+    private func segmentButton(_ opt: LindoSegmentOption<Value>, expandWidth: Bool) -> some View {
+        let p = theme.palette
+        let r = p.radius(.xs)
+        let active = opt.value == selected
+        let fg = active ? p.activeChipFg : p.surface.inkSecondary
+
+        Button(action: {
+            guard opt.enabled else { return }
+            selected = opt.value
+            onSelect?(opt.value)
+        }) {
+            HStack(spacing: 5) {
+                if hasOptionVisual, let optionVisual {
+                    optionVisual(opt, active)
+                } else if let iconName = opt.iconName {
+                    LindoIcon(iconName, size: 14, color: fg)
+                } else if let symbolText = opt.symbolText, !symbolText.isEmpty {
+                    Text(symbolText)
+                        .font(theme.metaFont(12, weight: .semibold))
+                        .foregroundStyle(fg)
+                }
+                Text(opt.label)
+                    .font(theme.chromeFont(13, weight: active ? .semibold : .regular))
+                    .foregroundStyle(fg)
+                    .lineLimit(1)
+                if let badgeText = opt.badgeText, !badgeText.isEmpty {
+                    Text(badgeText)
+                        .font(theme.metaFont(11.5))
+                        .foregroundStyle(active ? p.accent : p.surface.inkTertiary)
+                }
+            }
+            .frame(maxWidth: expandWidth ? .infinity : nil, minHeight: LindoTokens.mobileMinHitTarget)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(active ? p.activeChipBg : .clear, in: RoundedRectangle(cornerRadius: r, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!opt.enabled)
+        .opacity(opt.enabled ? 1.0 : 0.45)
+        .accessibilityAddTraits(active ? [.isSelected] : [])
     }
 
     public var body: some View {
         let p = theme.palette
         let r = p.radius(.xs)
 
-        HStack(spacing: 2) {
-            ForEach(options) { opt in
-                let active = opt.value == selected
-                let fg = active ? p.activeChipFg : p.surface.inkSecondary
-                Button(action: {
-                    guard opt.enabled else { return }
-                    selected = opt.value
-                    onSelect?(opt.value)
-                }) {
-                    HStack(spacing: 5) {
-                        if let iconName = opt.iconName {
-                            LindoIcon(iconName, size: 14, color: fg)
-                        }
-                        Text(opt.label)
-                            .font(theme.chromeFont(13, weight: active ? .semibold : .regular))
-                            .foregroundStyle(fg)
-                            .lineLimit(1)
+        Group {
+            if layout == .grid {
+                let gridColumns = Array(repeating: GridItem(.flexible(), spacing: 4), count: columns)
+                LazyVGrid(columns: gridColumns, spacing: 4) {
+                    ForEach(options) { opt in
+                        segmentButton(opt, expandWidth: true)
                     }
-                    .frame(maxWidth: fullWidth ? .infinity : nil, minHeight: 36)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(active ? p.activeChipBg : .clear, in: RoundedRectangle(cornerRadius: r, style: .continuous))
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .disabled(!opt.enabled)
-                .opacity(opt.enabled ? 1.0 : 0.45)
+            } else if wrap {
+                LindoFlowLayout(horizontalSpacing: 4, verticalSpacing: 4) {
+                    ForEach(options) { opt in
+                        segmentButton(opt, expandWidth: false)
+                    }
+                }
+            } else {
+                HStack(spacing: 2) {
+                    ForEach(options) { opt in
+                        segmentButton(opt, expandWidth: fullWidth)
+                    }
+                }
             }
         }
         .padding(2)
-        .frame(maxWidth: fullWidth ? .infinity : nil)
+        .frame(maxWidth: (fullWidth || layout == .grid) ? .infinity : nil)
         .background(p.surface.subtleSurface, in: RoundedRectangle(cornerRadius: r, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: r, style: .continuous)
                 .stroke(p.surface.hairline, lineWidth: LindoTokens.hairlineWidth)
         }
+        .lindoAccessibilityId(accessibilityId)
     }
 }
 
@@ -204,8 +302,9 @@ public struct LindoDiscreteStep: Sendable, Hashable, Identifiable {
     }
 }
 
-/// LD-SLIDER: Ordered discrete slider (live local preview during drag, global commit on release).
-public struct LindoDiscreteSlider: View {
+/// LD-SLIDER: Ordered discrete slider (live local preview during drag, global commit on release,
+/// optional discrete tick dots, edge labels, and live `previewContent` slot).
+public struct LindoDiscreteSlider<PreviewContent: View>: View {
     @Environment(\.lindoTheme) private var theme
     @State private var sliderIndex: Double = 0
     @State private var isDragging = false
@@ -214,26 +313,73 @@ public struct LindoDiscreteSlider: View {
     public let value: CGFloat
     public let label: String?
     public let showLabels: Bool
+    public let showTicks: Bool
+    public let startLabel: String?
+    public let endLabel: String?
     public let enabled: Bool
+    public let accessibilityId: String?
     public let onPreviewChange: ((CGFloat) -> Void)?
     public let onCommit: (CGFloat) -> Void
+    private let hasPreviewContent: Bool
+    private let previewContent: ((CGFloat) -> PreviewContent)?
 
+    /// Creates a discrete slider with a live preview view driven by the active/dragged value.
     public init(
         steps: [LindoDiscreteStep],
         value: CGFloat,
         label: String? = nil,
         showLabels: Bool = true,
+        showTicks: Bool = true,
+        startLabel: String? = nil,
+        endLabel: String? = nil,
         enabled: Bool = true,
+        accessibilityId: String? = nil,
         onPreviewChange: ((CGFloat) -> Void)? = nil,
-        onCommit: @escaping (CGFloat) -> Void
+        onCommit: @escaping (CGFloat) -> Void,
+        @ViewBuilder previewContent: @escaping (CGFloat) -> PreviewContent
     ) {
         self.steps = steps
         self.value = value
         self.label = label
         self.showLabels = showLabels
+        self.showTicks = showTicks
+        self.startLabel = startLabel
+        self.endLabel = endLabel
         self.enabled = enabled
+        self.accessibilityId = accessibilityId
         self.onPreviewChange = onPreviewChange
         self.onCommit = onCommit
+        self.hasPreviewContent = PreviewContent.self != EmptyView.self
+        self.previewContent = previewContent
+    }
+
+    /// Creates a standard discrete slider without a custom preview slot.
+    public init(
+        steps: [LindoDiscreteStep],
+        value: CGFloat,
+        label: String? = nil,
+        showLabels: Bool = true,
+        showTicks: Bool = true,
+        startLabel: String? = nil,
+        endLabel: String? = nil,
+        enabled: Bool = true,
+        accessibilityId: String? = nil,
+        onPreviewChange: ((CGFloat) -> Void)? = nil,
+        onCommit: @escaping (CGFloat) -> Void
+    ) where PreviewContent == EmptyView {
+        self.steps = steps
+        self.value = value
+        self.label = label
+        self.showLabels = showLabels
+        self.showTicks = showTicks
+        self.startLabel = startLabel
+        self.endLabel = endLabel
+        self.enabled = enabled
+        self.accessibilityId = accessibilityId
+        self.onPreviewChange = onPreviewChange
+        self.onCommit = onCommit
+        self.hasPreviewContent = false
+        self.previewContent = nil
     }
 
     private func closestIndex(for target: CGFloat) -> Int {
@@ -255,32 +401,68 @@ public struct LindoDiscreteSlider: View {
         if !steps.isEmpty {
             let maxIdx = max(1, steps.count - 1)
             let activeIdx = min(steps.count - 1, max(0, Int(sliderIndex.rounded())))
+            let liveValue = steps[activeIdx].value
 
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 if let label, !label.isEmpty {
                     Text(label)
                         .font(theme.metaFont(12.5, weight: .medium))
                         .foregroundStyle(p.surface.inkSecondary)
                 }
 
-                Slider(
-                    value: $sliderIndex,
-                    in: 0...Double(maxIdx),
-                    step: 1,
-                    onEditingChanged: { editing in
-                        isDragging = editing
-                        let idx = min(steps.count - 1, max(0, Int(sliderIndex.rounded())))
-                        if !editing {
-                            onCommit(steps[idx].value)
+                if hasPreviewContent, let previewContent {
+                    previewContent(liveValue)
+                }
+
+                HStack(spacing: 8) {
+                    if let startLabel, !startLabel.isEmpty {
+                        Text(startLabel)
+                            .font(theme.metaFont(12, weight: .medium))
+                            .foregroundStyle(p.surface.inkSecondary)
+                    }
+
+                    VStack(spacing: 2) {
+                        Slider(
+                            value: $sliderIndex,
+                            in: 0...Double(maxIdx),
+                            step: 1,
+                            onEditingChanged: { editing in
+                                isDragging = editing
+                                let idx = min(steps.count - 1, max(0, Int(sliderIndex.rounded())))
+                                if !editing {
+                                    onCommit(steps[idx].value)
+                                }
+                            }
+                        )
+                        .tint(p.accent)
+                        .disabled(!enabled)
+                        .onChange(of: sliderIndex) { next in
+                            let idx = min(steps.count - 1, max(0, Int(next.rounded())))
+                            if isDragging {
+                                onPreviewChange?(steps[idx].value)
+                            }
+                        }
+
+                        if showTicks && steps.count > 1 {
+                            HStack(spacing: 0) {
+                                ForEach(Array(steps.enumerated()), id: \.element.id) { idx, _ in
+                                    Circle()
+                                        .fill(idx <= activeIdx ? p.accent : p.surface.inkTertiary.opacity(0.45))
+                                        .frame(width: idx == activeIdx ? 6 : 4, height: idx == activeIdx ? 6 : 4)
+                                    if idx < steps.count - 1 {
+                                        Spacer(minLength: 0)
+                                    }
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .accessibilityHidden(true)
                         }
                     }
-                )
-                .tint(p.accent)
-                .disabled(!enabled)
-                .onChange(of: sliderIndex) { next in
-                    let idx = min(steps.count - 1, max(0, Int(next.rounded())))
-                    if isDragging {
-                        onPreviewChange?(steps[idx].value)
+
+                    if let endLabel, !endLabel.isEmpty {
+                        Text(endLabel)
+                            .font(theme.metaFont(12, weight: .medium))
+                            .foregroundStyle(p.surface.inkSecondary)
                     }
                 }
 
@@ -297,8 +479,9 @@ public struct LindoDiscreteSlider: View {
                                 Text(step.label)
                                     .font(theme.metaFont(12, weight: current ? .semibold : .regular))
                                     .foregroundStyle(current ? p.accent : p.surface.inkTertiary)
+                                    .frame(minWidth: LindoTokens.mobileMinHitTarget, minHeight: LindoTokens.mobileMinHitTarget)
                                     .padding(.horizontal, 4)
-                                    .padding(.vertical, 4)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             if idx < steps.count - 1 {
@@ -309,6 +492,7 @@ public struct LindoDiscreteSlider: View {
                 }
             }
             .opacity(enabled ? 1.0 : 0.45)
+            .lindoAccessibilityId(accessibilityId)
             .onAppear {
                 sliderIndex = Double(closestIndex(for: value))
             }

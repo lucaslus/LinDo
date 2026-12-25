@@ -1645,6 +1645,90 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
     expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()).toBe(
       "验证反复跳转"
     );
+
+    // Reverse rescue on macOS verify window is hosted in native sheet; browser_callback and Windows/Linux render clickable card
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "verify",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          recommendedMode: "smart_auto",
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: false,
+        },
+      })
+    );
+    expect(document.body.querySelector('[data-testid="site-window-rescue-card"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+    node.remove();
+  }
+});
+
+it("supports reverse rescue switching to smart_auto on non-macOS and dismisses narrow reading-sync pill via backend command", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.stubGlobal("IntersectionObserver", class { observe() {} unobserve() {} disconnect() {} });
+  Object.defineProperty(window, "innerWidth", { value: 640, configurable: true, writable: true });
+  const calls: Array<{ cmd: string; args: unknown }> = [];
+  invoke.mockReset().mockImplementation(async (cmd: string, args?: unknown) => {
+    calls.push({ cmd, args });
+    if (cmd === "bootstrap_state") {
+      return {
+        platform: "windows",
+        isAuthorized: true,
+        state: {
+          currentUser: { id: 1, username: "reader", name: "Reader", trustLevel: 2 },
+          preferences: { echRoutingMode: "ech_force_direct" },
+        },
+      };
+    }
+    if (cmd === "switch_network_mode_and_retry_site_window") {
+      return { mode: "smart_auto", active: false, vpnYielded: false };
+    }
+    if (cmd === "dismiss_reading_sync_verify_hint") return true;
+    if (cmd === "site_request") return { status: 200, body: "{}" };
+    return {};
+  });
+  const node = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(node);
+  try {
+    await act(async () => root.render(React.createElement(App)));
+    await act(async () =>
+      listeners.get("lindo://site-window-rescue")!({
+        payload: {
+          visible: true,
+          mode: "verify",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          recommendedMode: "smart_auto",
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: false,
+        },
+      })
+    );
+    const card = document.body.querySelector('[data-testid="site-window-rescue-card"]');
+    expect(card?.getAttribute("role")).toBe("status");
+    expect(card?.textContent).toContain("验证反复跳转，可切换代理优先重试");
+    const btn = card?.querySelector<HTMLButtonElement>('[data-testid="site-window-rescue-force-direct-btn"]');
+    expect(btn?.textContent).toBe("切换代理优先");
+    await act(async () => btn!.click());
+    expect(calls).toContainEqual({
+      cmd: "switch_network_mode_and_retry_site_window",
+      args: { targetMode: "smart_auto" },
+    });
+
+    // Narrow window shows floating reading-sync pill and dispatches dismiss command on close
+    await act(async () => listeners.get("lindo://reading-sync-verify-needed")!({ payload: true }));
+    expect(node.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeTruthy();
+    const dismissBtn = node.querySelector<HTMLButtonElement>('[data-testid="reading-sync-verify-dismiss"]');
+    expect(dismissBtn).toBeTruthy();
+    await act(async () => dismissBtn!.click());
+    expect(calls.some((c) => c.cmd === "dismiss_reading_sync_verify_hint")).toBe(true);
+    expect(node.querySelector('[data-testid="reading-sync-verify-pill"]')).toBeNull();
   } finally {
     await act(async () => root.unmount());
     node.remove();

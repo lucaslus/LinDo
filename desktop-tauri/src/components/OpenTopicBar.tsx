@@ -3,6 +3,7 @@ import { handleTitlebarMouseDown } from "../lib/bootstrap";
 import { isImeComposingEvent, matchesShortcutKey } from "../lib/imeGuard";
 import type { TopicSummary } from "../lib/types";
 import { LinDoIcons } from "./LinDoIcons";
+import { TopicTitleText, resolvePlainTopicTitle } from "./TopicTitleText";
 
 export function OpenTopicBar({ topics, activeId, onSelect, onRemove, onRemoveAll, blocked = false, topEdge = false }: {
   blocked?: boolean;
@@ -122,8 +123,8 @@ export function OpenTopicBar({ topics, activeId, onSelect, onRemove, onRemoveAll
         {topics.map(topic => {
           const active = activeId === topic.id;
           return <div key={topic.id} ref={active ? selected : undefined} data-active={active} className="lindo-no-drag lindo-topic-tab lindo-glass-pill">
-            <button type="button" aria-current={active ? "page" : undefined} title={topic.title}
-              className="lindo-tab-title" onClick={() => { if (!active) onSelect(topic); }}>{topic.title}</button>
+            <button type="button" aria-current={active ? "page" : undefined} title={resolvePlainTopicTitle(topic.title, topic.fancyTitle)}
+              className="lindo-tab-title" onClick={() => { if (!active) onSelect(topic); }}><TopicTitleText title={topic.title} fancyTitle={topic.fancyTitle} /></button>
             <button type="button" aria-label={`关闭帖子：${topic.title}`} title={active ? `关闭帖子（${mac ? "⌘W" : "Ctrl+W"}）` : "关闭帖子"} className="lindo-tab-close"
               aria-keyshortcuts={active ? (mac ? "Meta+W" : "Control+W") : undefined}
               onClick={() => onRemove(topic.id)}><LinDoIcons.Close size={15} /></button>

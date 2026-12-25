@@ -713,7 +713,7 @@ export struct GlobalSearchOverlay {
 
     const targetPage: number = reset ? 1 : (this.searchPage + 1);
     const res: ApiResult<GlobalSearchBundle> = this.userScope
-      ? await DiscourseClient.searchDirectoryUsers(composed)
+      ? await DiscourseClient.searchDirectoryUsers(composed, 20, true)
       : await DiscourseClient.searchFullSite(composed, targetPage);
     if (reqSeq !== this.searchReqSeq) {
       return;

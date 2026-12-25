@@ -1,6 +1,6 @@
 {
   "name": "@lindo/ui-arkui",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "Lindo UI native ArkUI HAR component library for HarmonyOS NEXT",
   "main": "Index.ets",
   "license": "GPL-3.0-only",

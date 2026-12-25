@@ -79,7 +79,7 @@ export struct QrLoginSheet {
   }
 
   private animEnabled(): boolean {
-    return this.enableAnimations && this.storedAnimationsEnabled;
+    return this.enableAnimations;
   }
 
   private noticeTransition(): TransitionEffect {

@@ -411,6 +411,7 @@ export interface TopicPoster {
 export interface TopicSummary {
   id: number;
   title: string;
+  fancyTitle?: string;
   slug: string;
   excerpt?: string;
   postsCount: number;
@@ -631,6 +632,7 @@ export interface TopicMapInfo {
 export interface TopicDetailModel {
   id: number;
   title: string;
+  fancyTitle?: string;
   archetype?: string;
   categoryId?: number;
   categoryName?: string;

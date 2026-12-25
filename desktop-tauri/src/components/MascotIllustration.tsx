@@ -1,14 +1,9 @@
-import greeting from "../assets/lindo_mascot_greeting.png?url";
-import rest from "../assets/lindo_mascot_rest.png?url";
-import retry from "../assets/lindo_mascot_retry.png?url";
-import success from "../assets/lindo_mascot_success.png?url";
-import waiting from "../assets/lindo_mascot_waiting.png?url";
 import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
 import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
 import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoIcons } from "./LinDoIcons";
 
-const illustrations = { greeting, rest, retry, success, waiting };
+export type MascotPose = "greeting" | "rest" | "retry" | "success" | "waiting";
 
 export function BrandMarkIcon({
   sizePx = 30,
@@ -78,7 +73,7 @@ export function MascotIllustration({
   alt = "",
   className = "",
 }: {
-  pose: keyof typeof illustrations;
+  pose: MascotPose;
   sizePx: number;
   alt?: string;
   className?: string;
@@ -86,30 +81,10 @@ export function MascotIllustration({
   const { hideMascot } = useUiVisualMode();
   const appIconKey = useDesktopAppIcon();
   const selectedArtwork = parseDesktopAppIcon(appIconKey).artwork;
+  const useOfficeIconForState =
+    !selectedArtwork.isMascot && !(hideMascot && selectedArtwork.id === "official");
 
-  if (!selectedArtwork.isMascot && !(hideMascot && selectedArtwork.id === "official")) {
-    const iconSize =
-      pose === "greeting"
-        ? Math.min(Math.max(Math.round(sizePx * 0.62), 36), 80)
-        : Math.max(sizePx, pose === "waiting" ? 20 : 18);
-    return (
-      <span
-        data-office-mascot={selectedArtwork.id}
-        data-office-mascot-pose={pose}
-        className={`inline-flex shrink-0 items-center justify-center select-none pointer-events-none ${className}`}
-        style={{ width: iconSize, height: iconSize }}
-      >
-        <AppIconArtworkImg
-          artwork={selectedArtwork}
-          sizePx={iconSize}
-          alt={alt || selectedArtwork.description}
-          respectHideMascot={false}
-        />
-      </span>
-    );
-  }
-
-  if (hideMascot) {
+  if (hideMascot && !useOfficeIconForState) {
     const cleanAlt = alt.replace(/零度娘/g, "").trim();
     if (pose === "greeting") {
       const emblemPx = Math.min(Math.max(Math.round(sizePx * 0.62), 36), 80);
@@ -137,10 +112,7 @@ export function MascotIllustration({
     if (pose === "waiting") {
       const spinnerPx = Math.min(Math.max(Math.round(sizePx * 0.8), 16), 34);
       const wrapPx = Math.min(Math.max(sizePx, 18), 40);
-      const fallbackClass = className
-        .split(/\s+/)
-        .filter((token) => token && token !== "lindo-mascot-sway")
-        .join(" ");
+      const fallbackClass = className.trim();
       return (
         <span
           role={cleanAlt ? "img" : undefined}
@@ -241,14 +213,85 @@ export function MascotIllustration({
     );
   }
 
+  const effectiveArtwork = resolveDisplayedDesktopArtwork(selectedArtwork, false);
+  const markKind = effectiveArtwork.isMascot ? "mascot" : "standard";
+  const officeAttrs = !selectedArtwork.isMascot
+    ? { "data-office-mascot": selectedArtwork.id, "data-office-mascot-pose": pose }
+    : {};
+  const cleanClass = className.trim();
+
+  if (pose === "waiting") {
+    const isCompact = sizePx <= 28;
+    const ringPx = isCompact ? Math.max(sizePx + 8, 28) : sizePx + 18;
+    const logoPx = isCompact
+      ? Math.max(Math.round(ringPx * 0.64), 16)
+      : Math.max(Math.round(sizePx * 0.72), 24);
+    return (
+      <span
+        {...officeAttrs}
+        data-brand-mark={markKind}
+        data-logo-loader="1"
+        className={`relative inline-flex shrink-0 items-center justify-center select-none pointer-events-none${cleanClass ? ` ${cleanClass}` : ""}`}
+        style={{ width: ringPx, height: ringPx }}
+      >
+        <svg
+          width={ringPx}
+          height={ringPx}
+          viewBox="0 0 60 60"
+          fill="none"
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0"
+          style={{ color: "var(--brand-gold)" }}
+        >
+          <circle
+            cx="30"
+            cy="30"
+            r="26"
+            stroke="var(--hairline)"
+            strokeWidth={isCompact ? "2.4" : "1.8"}
+          />
+          <g className="lindo-logo-loader-orbit">
+            <circle
+              cx="30"
+              cy="30"
+              r="26"
+              stroke="currentColor"
+              strokeWidth={isCompact ? "2.8" : "2.2"}
+              strokeLinecap="round"
+              strokeDasharray="46 140"
+              className="lindo-logo-loader-arc"
+            />
+          </g>
+        </svg>
+        <span className="lindo-logo-loader-core inline-flex items-center justify-center">
+          <AppIconArtworkImg
+            artwork={effectiveArtwork}
+            sizePx={logoPx}
+            alt={alt || effectiveArtwork.description}
+            respectHideMascot={false}
+          />
+        </span>
+      </span>
+    );
+  }
+
+  const iconSize =
+    pose === "greeting"
+      ? Math.min(Math.max(Math.round(sizePx * 0.72), 48), 96)
+      : Math.max(sizePx, 18);
   return (
-    <img
-      src={illustrations[pose]}
-      width={sizePx}
-      height={sizePx}
-      alt={alt}
-      draggable={false}
-      className={`inline-block shrink-0 select-none object-contain pointer-events-none ${className}`}
-    />
+    <span
+      {...officeAttrs}
+      data-brand-mark={markKind}
+      className={`inline-flex shrink-0 items-center justify-center select-none pointer-events-none${cleanClass ? ` ${cleanClass}` : ""}`}
+      style={{ width: iconSize, height: iconSize }}
+    >
+      <AppIconArtworkImg
+        artwork={effectiveArtwork}
+        sizePx={iconSize}
+        alt={alt || effectiveArtwork.description}
+        respectHideMascot={false}
+      />
+    </span>
   );
 }

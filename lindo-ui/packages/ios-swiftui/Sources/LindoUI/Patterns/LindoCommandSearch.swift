@@ -54,6 +54,9 @@ public struct LindoCommandSearch: View {
     public let showScopeBar: Bool
     public let showSortBar: Bool
     public let maxCollapsedRecent: Int
+    public let hideCloseButton: Bool
+    public let ariaLabel: String
+    public let accessibilityId: String?
 
     public init(
         open: Bool,
@@ -69,7 +72,10 @@ public struct LindoCommandSearch: View {
         onOpenDirectUrl: ((String) -> Void)? = nil,
         showScopeBar: Bool = true,
         showSortBar: Bool = true,
-        maxCollapsedRecent: Int = 6
+        maxCollapsedRecent: Int = 6,
+        hideCloseButton: Bool = true,
+        ariaLabel: String = "全站搜索",
+        accessibilityId: String? = nil
     ) {
         self.open = open
         self.onDismiss = onDismiss
@@ -85,6 +91,9 @@ public struct LindoCommandSearch: View {
         self.showScopeBar = showScopeBar
         self.showSortBar = showSortBar
         self.maxCollapsedRecent = maxCollapsedRecent
+        self.hideCloseButton = hideCloseButton
+        self.ariaLabel = ariaLabel
+        self.accessibilityId = accessibilityId
     }
 
     private func triggerSearch(_ raw: String) {
@@ -107,8 +116,9 @@ public struct LindoCommandSearch: View {
             open: open,
             onDismiss: onDismiss,
             size: .search,
-            hideCloseButton: true,
-            showHeaderDivider: false
+            hideCloseButton: hideCloseButton,
+            showHeaderDivider: false,
+            accessibilityId: (accessibilityId?.isEmpty == false ? accessibilityId : nil) ?? "lindo.command_search"
         ) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(spacing: 8) {
@@ -188,7 +198,8 @@ public struct LindoCommandSearch: View {
                                             .buttonStyle(.plain)
                                             .font(theme.metaFont(12, weight: .medium))
                                             .foregroundStyle(p.surface.inkSecondary)
-                                            .padding(4)
+                                            .frame(minWidth: LindoTokens.mobileMinHitTarget, minHeight: LindoTokens.mobileMinHitTarget)
+                                            .padding(.horizontal, 4)
                                     }
                                 }
                                 LindoFlowLayout(horizontalSpacing: 6, verticalSpacing: 6) {
@@ -228,5 +239,6 @@ public struct LindoCommandSearch: View {
                 }
             }
         }
+        .accessibilityLabel(ariaLabel)
     }
 }

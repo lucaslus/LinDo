@@ -50,6 +50,7 @@
   },
   "extensions": {
     "atmosphereTint": "rgba(217, 148, 48, 0.04)",
+    "loadingStyle": "ink-pulse",
     "surfaceTag": "PAPER"
   }
 }

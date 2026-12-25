@@ -1,16 +1,18 @@
 import { LengthMetricsUnit } from '@kit.ArkUI';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DEFAULT_LIGHT_PALETTE, LinDoPalette } from '../core/theme/LinDoPalette';
+import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
 
 /**
- * 阅读区未选帖空态背景与角色组合（1:1 对齐 Android `ReaderEmptyState.kt`）：
+ * 阅读区未选帖空态背景与统一 App Logo 组合（1:1 对齐 Android `ReaderEmptyState.kt`）：
  * - 限宽 560×400vp Canvas：径向 brandGold 柔光 (0.07 -> 0) + 圆形衰减 18vp 点阵；
  * - 居中两张倾斜 (-17° / +13°) 纸页（fill=lerp(canvas, brandGold, 0.08)，3 条淡入行线，brandGold V-notch 书签）；
- * - 132×132vp `lindo_mascot_reading` + `"选一篇帖子，开始阅读"`。
+ * - 92×92vp 统一 App Logo（`LinDoIconArtworkView`）+ `"选一篇帖子，开始阅读"`。
  */
 @Component
 export struct ReaderEmptyState {
   @Prop @Watch('onPaletteChange') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
+  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
 
   private bgSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private bgCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.bgSettings, LengthMetricsUnit.PX);
@@ -222,10 +224,10 @@ export struct ReaderEmptyState {
               this.drawTiltedPapers();
             })
 
-          Image($r('app.media.lindo_mascot_reading'))
-            .width(132)
-            .height(132)
-            .objectFit(ImageFit.Contain)
+          LinDoIconArtworkView({
+            artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
+            sizeVp: 92
+          })
         }
         .width(220)
         .height(133)

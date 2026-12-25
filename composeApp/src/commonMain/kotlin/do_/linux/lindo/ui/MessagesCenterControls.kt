@@ -274,8 +274,7 @@ internal fun MessagesPullRefreshBox(
                         state = LinDoMascotState.Loading,
                         compact = true,
                         size = 20.dp,
-                        animate = isRefreshing || showPullOverlay,
-                        useIconArtwork = true
+                        animate = isRefreshing || showPullOverlay
                     )
                     Text(
                         text = pillText,

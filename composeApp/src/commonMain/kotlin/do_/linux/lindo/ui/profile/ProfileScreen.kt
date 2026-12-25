@@ -17,6 +17,17 @@ import do_.linux.lindo.ui.overlays.*
 import do_.linux.lindo.ui.theme.*
 import do_.linux.lindo.core.links.NativeFeature
 import do_.linux.lindo.core.update.AppUpdateManager
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -169,9 +180,16 @@ internal fun CommunityProfileScreen(
     onRequestLogin: () -> Unit,
     onRequestGuestLogin: (String, String) -> Unit = { _, _ -> onRequestLogin() },
     onLogout: () -> Unit,
+    activeSettingsGroup: String? = null,
+    onSelectSettingsGroup: ((String?) -> Unit)? = null,
     listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState()
 ) {
     val palette = LocalPalette.current
+    var localSettingsGroup by remember { mutableStateOf<String?>(null) }
+    val selectedSettingsGroupKey = if (onSelectSettingsGroup != null) activeSettingsGroup else localSettingsGroup
+    val setSelectedSettingsGroupKey: (String?) -> Unit = { next ->
+        if (onSelectSettingsGroup != null) onSelectSettingsGroup(next) else localSettingsGroup = next
+    }
 
     // 进入个人中心按冷却节流拉取个人资料，避免频繁切换底栏反复请求
     LaunchedEffect(isAuthorized, currentUser?.username) {
@@ -234,11 +252,63 @@ internal fun CommunityProfileScreen(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(palette.cardSurface)
-    ) {
+    val activeGroup = ProfileSettingsGroup.fromKey(selectedSettingsGroupKey)
+    val uiMotion = LocalLinDoAnimations.current && !palette.isLightweight
+    AnimatedContent(
+        targetState = activeGroup,
+        transitionSpec = { profileL1L2TransitionSpec(uiMotion, initialState, targetState) },
+        modifier = Modifier.fillMaxSize().background(palette.cardSurface),
+        label = "profile_l1_l2_transition"
+    ) { group ->
+        if (group != null) {
+            val accountSummary = if (isAuthorized) {
+                currentUser?.username?.let { "@$it" }.orEmpty()
+            } else if (SavedAccounts.accounts.isNotEmpty()) {
+                "已保存 ${SavedAccounts.accounts.size} 个账号"
+            } else {
+                "未登录"
+            }
+            ProfileSettingsSubPage(
+                group = group,
+                isDarkTheme = isDarkTheme,
+                wideSplitEnabled = wideSplitEnabled,
+                showWideLayoutOption = showWideLayoutOption,
+                onToggleWideSplit = onToggleWideSplit,
+                themeOption = themeOption,
+                themeStyle = themeStyle,
+                isCompactFeed = isCompactFeed,
+                fontScale = fontScale,
+                enableAnimations = enableAnimations,
+                isAuthorized = isAuthorized,
+                currentUser = currentUser,
+                fullProfile = fullProfile,
+                accountSummary = accountSummary,
+                onSelectThemeOption = onSelectThemeOption,
+                onSelectThemeStyle = onSelectThemeStyle,
+                onOpenAppIcon = onOpenAppIcon,
+                onToggleCompactFeed = onToggleCompactFeed,
+                onChangeFontScale = onChangeFontScale,
+                onToggleAnimations = onToggleAnimations,
+                onOpenBadgesCenter = onOpenBadgesCenter,
+                onOpenFollowSheet = onOpenFollowSheet,
+                onOpenAuthSheet = onOpenAuthSheet,
+                onGenerateQrLogin = onGenerateQrLogin,
+                onScanQrLogin = onScanQrLogin,
+                onOpenPrivateMessages = onOpenPrivateMessages,
+                onOpenWebUrl = onOpenWebUrl,
+                onOpenFeedbackTopic = onOpenFeedbackTopic,
+                onMessageAuthor = onMessageAuthor,
+                onOpenDebugDiagnostics = onOpenDebugDiagnostics,
+                onOpenAboutSheet = onOpenAboutSheet,
+                onPromptGuest = ::promptGuest,
+                onBack = { setSelectedSettingsGroupKey(null) }
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.cardSurface)
+            ) {
         // Eagerly touch singleton snapshot holders in regular composition so LazyColumn scroll measure subcomposition never triggers lazy <clinit> inside an unapplied measure snapshot.
         remember {
             do_.linux.lindo.core.network.EchRoutingPolicy.mode
@@ -550,15 +620,10 @@ internal fun CommunityProfileScreen(
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
             }
 
-            // LD-193: 5 canonical default-collapsed top-level Accordion groups
-            item(key = "settings_accordion_groups") {
+            // LD-193: 5 canonical top-level setting group entries pushing dedicated secondary pages
+            item(key = "settings_group_entries") {
                 val customPrefs = CommunityCustomization.preferences
                 val fontScalePreset = ReaderFontScalePreset.fromScale(fontScale)
-                var openAppearance by remember { mutableStateOf(false) }
-                var openReading by remember { mutableStateOf(false) }
-                var openNavigation by remember { mutableStateOf(false) }
-                var openAccount by remember { mutableStateOf(false) }
-                var openNetwork by remember { mutableStateOf(false) }
 
                 val appearanceSummary = "${appearanceLabel(AppAppearance.appearance)} · ${
                     if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) "轻量" else themeOption.label
@@ -583,425 +648,42 @@ internal fun CommunityProfileScreen(
                 val networkSummary = do_.linux.lindo.core.network.EchRoutingPolicy.mode.labelZh
 
                 Column(Modifier.fillMaxWidth().background(palette.cardSurface)) {
-                    // 1. 外观与主题
-                    SettingsAccordionGroup(
-                        groupKey = "appearance",
+                    SettingsGroupEntryRow(
+                        groupKey = ProfileSettingsGroup.APPEARANCE.key,
                         icon = LinDoIcons.Palette,
-                        title = "外观与主题",
+                        title = ProfileSettingsGroup.APPEARANCE.title,
                         summary = appearanceSummary,
-                        expanded = openAppearance,
-                        onToggle = { openAppearance = !openAppearance }
-                    ) {
-                        ExpandableSetting(LinDoIcons.Sun, "外观", appearanceLabel(AppAppearance.appearance),
-                            valueVisual = { SettingsAppearanceVisual(AppAppearance.appearance, palette.inkSecondary) }) {
-                            AppearanceChoices(AppAppearance.appearance, AppAppearance::selectAppearance)
-                        }
-                        ExpandableSetting(
-                            LinDoIcons.Layers,
-                            "界面主题",
-                            themeStyle.label, share = NativeFeature.APPEARANCE
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SettingsChoices(
-                                    options = LinDoVisualStyle.entries,
-                                    selected = themeStyle,
-                                    label = { it.label },
-                                    optionVisual = { style, tint ->
-                                        Icon(
-                                            imageVector = if (style == LinDoVisualStyle.LIGHTWEIGHT) LinDoIcons.Layers else LinDoIcons.Sparkles,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(15.dp),
-                                            tint = tint
-                                        )
-                                    },
-                                    onSelect = onSelectThemeStyle
-                                )
-                                Text(
-                                    text = if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) {
-                                        "保留主题色，自动关闭装饰动效并隐藏看板娘形象"
-                                    } else {
-                                        "标准主题（默认）：保留毛玻璃层次、品牌主题色与社区视觉细节"
-                                    },
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    color = palette.inkTertiary
-                                )
-                            }
-                        }
-                        val currentPreset = customPrefs.colorSchemePreset
-                        ExpandableSetting(
-                            LinDoIcons.Sliders,
-                            "配色预设",
-                            currentPreset.label,
-                            valueVisual = {
-                                Box(
-                                    modifier = Modifier
-                                        .size(16.dp)
-                                        .clip(CircleShape)
-                                        .background(if (isDarkTheme) currentPreset.darkSwatch else currentPreset.lightSwatch)
-                                        .border(0.5.dp, palette.hairline, CircleShape)
-                                )
-                            }
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                SettingsChoices(
-                                    options = LinDoColorSchemePreset.entries,
-                                    selected = currentPreset,
-                                    label = { it.label },
-                                    optionVisual = { preset, _ ->
-                                        Box(
-                                            modifier = Modifier
-                                                .size(13.dp)
-                                                .clip(CircleShape)
-                                                .background(if (isDarkTheme) preset.darkSwatch else preset.lightSwatch)
-                                                .border(0.5.dp, palette.hairline, CircleShape)
-                                        )
-                                    },
-                                    onSelect = { nextPreset ->
-                                        CommunityCustomization.update(
-                                            CommunityCustomization.preferences.copy(colorSchemePreset = nextPreset)
-                                        )
-                                    }
-                                )
-                                Text(
-                                    text = currentPreset.description,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    color = palette.inkTertiary
-                                )
-                            }
-                        }
-                        ExpandableSetting(
-                            LinDoIcons.Palette,
-                            LinDoMessagesCopy.ROW_THEME_COLOR.text,
-                            themeOption.label,
-                            valueVisual = { SettingsThemeSwatch(themeOption) }
-                        ) {
-                            SettingsThemeChoices(themeOption, onSelectThemeOption)
-                        }
-                        if (onOpenAppIcon != null) {
-                            val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
-                            LinDoSettingRow(
-                                icon = LinDoIcons.AppsGrid,
-                                title = LinDoMessagesCopy.ROW_APP_ICON.text,
-                                showDivider = true,
-                                onClick = onOpenAppIcon,
-                                trailing = {
-                                    val hideMascotNow = LocalLinDoHideMascot.current
-                                    val displayedArtwork = icon.artwork.resolveDisplayedArtwork(hideMascotNow)
-                                    LinDoLauncherIconTile(icon, Modifier.size(28.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text(
-                                        displayedArtwork.label,
-                                        fontSize = 13.sp,
-                                        color = palette.inkTertiary
-                                    )
-                                    Spacer(Modifier.width(8.dp))
-                                    Icon(LinDoIcons.ChevronRight, null, Modifier.size(14.dp), tint = palette.inkTertiary)
-                                }
-                            )
-                        }
-                        AppearanceMotionSwitchesSection(
-                            enableAnimations = enableAnimations,
-                            onToggleAnimations = onToggleAnimations,
-                            showBottomDivider = false
-                        )
-                    }
-
-                    // 2. 阅读与排版
-                    SettingsAccordionGroup(
-                        groupKey = "reading",
+                        onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.APPEARANCE.key) }
+                    )
+                    SettingsGroupEntryRow(
+                        groupKey = ProfileSettingsGroup.READING.key,
                         icon = LinDoIcons.BookOpen,
-                        title = "阅读与排版",
+                        title = ProfileSettingsGroup.READING.title,
                         summary = readingSummary,
-                        expanded = openReading,
-                        onToggle = { openReading = !openReading }
-                    ) {
-                        ExpandableSetting(
-                            if (isCompactFeed) LinDoIcons.LayoutCompact else LinDoIcons.LayoutCards,
-                            LinDoMessagesCopy.ROW_HOME_FEED_VIEW.text,
-                            FeedDensityMode.entries.first { it.isCompact == isCompactFeed }.labelCopy.text,
-                            valueVisual = { Icon(if (isCompactFeed) LinDoIcons.LayoutCompact else LinDoIcons.LayoutCards,
-                                null, Modifier.size(18.dp), tint = palette.inkSecondary) }
-                        ) {
-                            SettingsChoices(FeedDensityMode.entries, FeedDensityMode.entries.first { it.isCompact == isCompactFeed },
-                                label = { it.labelCopy.text },
-                                optionVisual = { mode, tint -> Icon(if (mode.isCompact) LinDoIcons.LayoutCompact else LinDoIcons.LayoutCards,
-                                    null, Modifier.size(16.dp), tint = tint) },
-                                onSelect = { if (it.isCompact != isCompactFeed) onToggleCompactFeed() })
-                        }
-                        if (showWideLayoutOption) {
-                            val wideMode = if (wideSplitEnabled) WideLayoutMode.SPLIT else WideLayoutMode.SINGLE
-                            ExpandableSetting(LinDoIcons.KanbanBoard, "宽屏布局", wideMode.label) {
-                                SettingsChoices(WideLayoutMode.entries, wideMode,
-                                    label = { it.label },
-                                    onSelect = { if (it.split != wideSplitEnabled) onToggleWideSplit() })
-                            }
-                        }
-                        ExpandableSetting(LinDoIcons.Sliders, LinDoMessagesCopy.ROW_READING_FONT_SCALE.text, fontScalePreset.labelCopy.text,
-                            valueVisual = { SettingsFontPreview(fontScalePreset.scale, palette.inkSecondary) }) {
-                            SettingsFontSlider(fontScalePreset) { onChangeFontScale(it.scale) }
-                        }
-                        ReadingPreferencesSwitchesSection()
-                    }
-
-                    // 3. 导航与交互
-                    SettingsAccordionGroup(
-                        groupKey = "navigation",
+                        onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.READING.key) }
+                    )
+                    SettingsGroupEntryRow(
+                        groupKey = ProfileSettingsGroup.NAVIGATION.key,
                         icon = LinDoIcons.Compass,
-                        title = "导航与交互",
+                        title = ProfileSettingsGroup.NAVIGATION.title,
                         summary = defaultSortSummary,
-                        expanded = openNavigation,
-                        onToggle = { openNavigation = !openNavigation }
-                    ) {
-                        NavigationInteractionSettingsSection()
-                    }
-
-                    // 4. 账号与社区
-                    SettingsAccordionGroup(
-                        groupKey = "account",
+                        onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.NAVIGATION.key) }
+                    )
+                    SettingsGroupEntryRow(
+                        groupKey = ProfileSettingsGroup.ACCOUNT.key,
                         icon = LinDoIcons.User,
-                        title = "账号与社区",
+                        title = ProfileSettingsGroup.ACCOUNT.title,
                         summary = accountSummary,
-                        expanded = openAccount,
-                        onToggle = { openAccount = !openAccount }
-                    ) {
-                        if (!isAuthorized || fullProfile?.badges.isNullOrEmpty()) {
-                            LinDoSettingRow(
-                                icon = LinDoIcons.Trophy,
-                                title = LinDoMessagesCopy.ROW_BADGE_WALL.text,
-                                onClick = onOpenBadgesCenter
-                            )
-                        }
-                        LinDoSettingRow(
-                            icon = LinDoIcons.Users,
-                            title = LinDoMessagesCopy.ROW_FOLLOW_NETWORK.text,
-                            onClick = {
-                                if (isAuthorized) onOpenFollowSheet()
-                                else promptGuest(GuestGateScenario.FOLLOW_LIST)
-                            }
-                        )
-                        LinDoSettingRow(
-                            icon = LinDoIcons.Sparkles,
-                            title = "个人资料与站点偏好",
-                            onClick = {
-                                if (isAuthorized) onOpenWebUrl("https://linux.do/my/preferences")
-                                else promptGuest(GuestGateScenario.PREFERENCES)
-                            }
-                        )
-                        LinDoSettingRow(
-                            icon = LinDoIcons.Globe,
-                            title = LinDoAuthCopy.ACCOUNT_SESSION_TITLE.text,
-                            value = accountSummary,
-                            showDivider = true,
-                            onClick = onOpenAuthSheet
-                        )
-                        LinDoSettingRow(
-                            icon = LinDoIcons.QrCode,
-                            title = "登录二维码",
-                            value = if (isAuthorized) "生成登录码" else "扫码 / 口令登录",
-                            showDivider = false,
-                            onClick = {
-                                if (isAuthorized) onGenerateQrLogin()
-                                else onScanQrLogin()
-                            }
-                        )
-                    }
-
-                    // 5. 网络与系统
-                    SettingsAccordionGroup(
-                        groupKey = "network",
-                        icon = LinDoIcons.Globe,
-                        title = "网络与系统",
+                        onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.ACCOUNT.key) }
+                    )
+                    SettingsGroupEntryRow(
+                        groupKey = ProfileSettingsGroup.NETWORK.key,
+                        icon = LinDoIcons.Sliders,
+                        title = ProfileSettingsGroup.NETWORK.title,
                         summary = networkSummary,
-                        expanded = openNetwork,
-                        onToggle = { openNetwork = !openNetwork }
-                    ) {
-                        if (!isAuthorized) GuestPreferenceRow()
-                        NetworkRoutingSetting()
-
-                        var showClearCacheDialog by remember { mutableStateOf(false) }
-                        var cacheClearedStatus by remember { mutableStateOf<String?>(null) }
-                        val context = coil3.compose.LocalPlatformContext.current
-                        LaunchedEffect(cacheClearedStatus) {
-                            if (cacheClearedStatus != null) {
-                                delay(2800L)
-                                cacheClearedStatus = null
-                            }
-                        }
-                        suspend fun performLocalCacheClear() {
-                            val imageLoader = coil3.SingletonImageLoader.get(context)
-                            withContext(Dispatchers.IO) { imageLoader.diskCache?.clear() }
-                            imageLoader.memoryCache?.clear()
-                            LinuxDoRepository.clearAllLocalCaches()
-                            cacheClearedStatus = "已清理"
-                        }
-                        LinDoSettingRow(
-                            icon = LinDoIcons.Trash,
-                            title = LinDoMessagesCopy.ROW_CLEAR_LOCAL_CACHE.text,
-                            value = cacheClearedStatus.orEmpty(),
-                            onClick = { showClearCacheDialog = true }
-                        )
-                        if (showClearCacheDialog) {
-                            ClearCacheOptionsDialog(
-                                onDismiss = { showClearCacheDialog = false },
-                                onClearCache = { performLocalCacheClear() }
-                            )
-                        }
-
-                        if (isAuthorized && currentUser != null) {
-                            UserArchiveExportRow(currentUser.username, onOpenPrivateMessages, onOpenWebUrl)
-                        }
-
-                        var showFeedbackGuideDialog by remember { mutableStateOf(false) }
-                        LinDoSettingRow(
-                            icon = LinDoIcons.MessageCircle,
-                            title = "问题与建议反馈",
-                            value = "主贴 / @${AuthorFeedbackSpec.AUTHOR_USERNAME} / GitHub",
-                            modifier = Modifier.testTag("profile_feedback_row"),
-                            onClick = { showFeedbackGuideDialog = true }
-                        )
-                        if (showFeedbackGuideDialog) {
-                            FeedbackGuideDialog(
-                                onDismiss = { showFeedbackGuideDialog = false },
-                                onOpenFeedbackTopic = onOpenFeedbackTopic,
-                                onMessageAuthor = onMessageAuthor,
-                                onOpenGitHubIssues = { onOpenWebUrl(LINDO_GITHUB_ISSUES_URL) }
-                            )
-                        }
-
-                        LinDoSettingRow(
-                            icon = LinDoIcons.FileText,
-                            title = LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text,
-                            onClick = onOpenDebugDiagnostics
-                        )
-
-                        var updateCheckFeedback by remember { mutableStateOf<String?>(null) }
-                        val settingScope = rememberCoroutineScope()
-                        val latestUpdateInfo = AppUpdateManager.latestInfo
-                        val isCheckingUpdate = AppUpdateManager.checking
-                        LaunchedEffect(updateCheckFeedback) {
-                            if (updateCheckFeedback != null) {
-                                delay(2800L)
-                                updateCheckFeedback = null
-                            }
-                        }
-                        LinDoSettingRow(
-                            icon = LinDoIcons.Download,
-                            title = "检查更新",
-                            onClick = {
-                                settingScope.launch {
-                                    val res = AppUpdateManager.checkForUpdates(openDialogWhenAvailable = true)
-                                    res.onSuccess { info ->
-                                        if (!info.hasUpdate) {
-                                            updateCheckFeedback = "已是最新版本"
-                                        }
-                                    }.onFailure {
-                                        if (AppUpdateManager.latestInfo?.hasUpdate != true) {
-                                            updateCheckFeedback = AppUpdateManager.checkFailureLabel(it, "检查失败")
-                                        }
-                                    }
-                                }
-                            },
-                            trailing = {
-                                when {
-                                    isCheckingUpdate -> {
-                                        Text("检查中...", fontSize = 13.sp, color = palette.inkTertiary)
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    latestUpdateInfo?.hasUpdate == true -> {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(6.dp)
-                                                .clip(CircleShape)
-                                                .background(palette.brandGold)
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                        Text(
-                                            text = "v${latestUpdateInfo.latestVersionName}",
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = palette.inkPrimary
-                                        )
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    updateCheckFeedback != null -> {
-                                        Text(updateCheckFeedback.orEmpty(), fontSize = 13.sp, color = palette.inkTertiary)
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                    else -> {
-                                        Text("v${LinDoDiagnosticLogger.APP_VERSION_NAME}", fontSize = 13.sp, color = palette.inkTertiary)
-                                        Spacer(Modifier.width(6.dp))
-                                    }
-                                }
-                                Icon(LinDoIcons.ChevronRight, null, Modifier.size(14.dp), tint = palette.inkTertiary)
-                            }
-                        )
-
-                        var showBetaConfirmDialog by remember { mutableStateOf(false) }
-                        var betaCheckFeedback by remember { mutableStateOf<String?>(null) }
-                        val isCheckingBeta = AppUpdateManager.betaChecking
-                        LaunchedEffect(betaCheckFeedback) {
-                            if (betaCheckFeedback != null) {
-                                delay(4500L)
-                                betaCheckFeedback = null
-                            }
-                        }
-                        LinDoSettingRow(
-                            icon = LinDoIcons.Sparkles,
-                            title = "Beta 版本",
-                            showDivider = betaCheckFeedback.isNullOrBlank(),
-                            modifier = Modifier.testTag("profile_beta_update_row"),
-                            onClick = {
-                                if (!isCheckingBeta && !AppUpdateManager.downloading) {
-                                    showBetaConfirmDialog = true
-                                }
-                            },
-                            trailing = {
-                                val betaTrailing = when {
-                                    isCheckingBeta -> "检查中..."
-                                    AppUpdateManager.downloading && AppUpdateManager.betaDialogVisible -> "下载中..."
-                                    else -> "抢先体验"
-                                }
-                                Text(
-                                    text = betaTrailing,
-                                    fontSize = 13.sp,
-                                    color = palette.inkTertiary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Icon(LinDoIcons.ChevronRight, null, Modifier.size(14.dp), tint = palette.inkTertiary)
-                            }
-                        )
-                        if (!betaCheckFeedback.isNullOrBlank()) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = betaCheckFeedback.orEmpty(),
-                                    fontSize = 12.sp,
-                                    color = palette.inkSecondary,
-                                    modifier = Modifier
-                                        .testTag("profile_beta_feedback")
-                                        .padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding, bottom = 10.dp)
-                                )
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(start = 50.dp),
-                                    thickness = 0.5.dp,
-                                    color = palette.hairline
-                                )
-                            }
-                        }
-                        if (showBetaConfirmDialog) {
-                            BetaCheckPrompt({ showBetaConfirmDialog = false }) { betaCheckFeedback = it }
-                        }
-
-                        LinDoSettingRow(
-                            icon = LinDoIcons.InfoCircle,
-                            title = "关于 Lindo",
-                            showDivider = false,
-                            onClick = onOpenAboutSheet
-                        )
-                    }
+                        showDivider = isAuthorized,
+                        onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.NETWORK.key) }
+                    )
                 }
             }
 
@@ -1051,6 +733,30 @@ internal fun CommunityProfileScreen(
         ) {
             renderProfileHeader(transparentBackground = true)
         }
+            }
+        }
+    }
+}
+
+private fun profileL1L2TransitionSpec(
+    uiMotion: Boolean,
+    initialState: ProfileSettingsGroup?,
+    targetState: ProfileSettingsGroup?
+): ContentTransform {
+    if (!uiMotion) {
+        return EnterTransition.None togetherWith ExitTransition.None
+    }
+    val ease = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+    return if (targetState != null && initialState == null) {
+        (slideInHorizontally(animationSpec = tween(210, easing = ease)) { w -> (w * 0.14f).toInt() } +
+            fadeIn(animationSpec = tween(180))) togetherWith
+            (slideOutHorizontally(animationSpec = tween(190, easing = ease)) { w -> -(w * 0.06f).toInt() } +
+                fadeOut(animationSpec = tween(140)))
+    } else {
+        (slideInHorizontally(animationSpec = tween(195, easing = ease)) { w -> -(w * 0.10f).toInt() } +
+            fadeIn(animationSpec = tween(170))) togetherWith
+            (slideOutHorizontally(animationSpec = tween(185, easing = ease)) { w -> (w * 0.14f).toInt() } +
+                fadeOut(animationSpec = tween(140)))
     }
 }
 

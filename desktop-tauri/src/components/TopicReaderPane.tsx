@@ -1,11 +1,11 @@
 import { copyTextSafely } from "../lib/clipboard";
 import { cookedHtmlToMarkdown, cookedHtmlToPlainText } from "../lib/topicExporter";
-import { MascotIllustration } from "./MascotIllustration";
+import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
+import { TopicTitleText } from "./TopicTitleText";
 import { InPlaceNetworkSwitchBar } from "./InPlaceNetworkSwitchBar";
 import { useUiVisualMode } from "../lib/uiVisualMode";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import readingMascot from "../assets/lindo_mascot_reading.png?url";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { usePaneHeader } from "../lib/usePaneHeader";
 import { isImeComposingEvent, matchesShortcutKey } from "../lib/imeGuard";
@@ -3058,7 +3058,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             ) : (
               <div className="lindo-reader-pages" aria-hidden="true">
                 <span className="lindo-reader-sheet" /><span className="lindo-reader-sheet" />
-                <img src={readingMascot} alt="" draggable={false} />
+                <BrandMarkIcon sizePx={88} alt="" className="relative z-10" />
               </div>
             )}
             <p>{emptyPlaceholderText}</p>
@@ -3286,6 +3286,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               <ToolbarTopicTitle
                 key={summary.id}
                 title={topicTitle}
+                fancyTitle={detail?.fancyTitle || summary.fancyTitle}
                 expanded={titleDetailExpanded}
                 onToggle={() => setTitleDetailExpanded((v) => !v)}
               />
@@ -4104,7 +4105,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 style={{ color: "var(--ink-tertiary)" }}
               />
             )}
-            {topicTitle}
+            <TopicTitleText title={topicTitle} fancyTitle={detail?.fancyTitle || summary.fancyTitle} />
           </h1>
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2.5">
@@ -6978,7 +6979,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     className="pointer-events-none absolute inset-x-0 top-0 flex h-11 items-center justify-center gap-1.5 whitespace-nowrap text-[12px]"
                     style={{ color: "var(--ink-secondary)" }}
                   >
-                    <MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />
+                    <MascotIllustration pose="waiting" sizePx={22} />
                     <span>加载中</span>
                   </div>
                 </div>

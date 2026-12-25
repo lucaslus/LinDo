@@ -73,6 +73,7 @@ export class CategoryMeta {
 export class TopicSummary {
   id: number = 0;
   title: string = '';
+  fancyTitle: string = '';
   slug: string = '';
   postsCount: number = 1;
   highestPostNumber: number = 1;
@@ -436,6 +437,7 @@ export class TopicMapInfo {
 export class TopicDetail {
   id: number = 0;
   title: string = '';
+  fancyTitle: string = '';
   slug: string = '';
   opUsername: string = '';
   categoryId: number = 0;
@@ -584,6 +586,7 @@ export class UserActivityRow {
   topicId: number = 0;
   postNumber: number = 1;
   title: string = '';
+  fancyTitle: string = '';
   excerpt: string = '';
   categoryId: number = 0;
   createdAtIso: string = '';
@@ -599,6 +602,7 @@ export class BookmarkRowItem {
   topicId: number = 0;
   postNumber: number = 1;
   title: string = '';
+  fancyTitle: string = '';
   excerpt: string = '';
   name: string = '';
   reminderAtIso: string = '';
@@ -876,6 +880,7 @@ export class FollowFeedRow {
   topicId: number = 0;
   postNumber: number = 1;
   title: string = '';
+  fancyTitle: string = '';
   excerpt: string = '';
   categoryId: number = 0;
   createdAtIso: string = '';

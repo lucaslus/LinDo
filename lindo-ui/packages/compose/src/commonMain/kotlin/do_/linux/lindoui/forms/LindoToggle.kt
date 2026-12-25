@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
@@ -53,50 +54,20 @@ fun LindoSwitch(
     testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
-    val reduceMotion = LindoTheme.reduceMotion
-    val trackColor by animateColorAsState(
-        targetValue = if (checked) palette.accent else palette.surface.tonalPill,
-        animationSpec = if (reduceMotion) snap() else tween(140),
-        label = "lindoSwitchTrack",
-    )
-    val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 16.dp else 0.dp,
-        animationSpec = if (reduceMotion) snap() else tween(140),
-        label = "lindoSwitchThumb",
-    )
     val hasDesc = !description.isNullOrEmpty()
     val renderText = showLabel || hasDesc
-
-    val track: @Composable (Modifier) -> Unit = { trackMod ->
-        Box(
-            modifier = trackMod
-                .size(width = 38.dp, height = 22.dp)
-                .clip(CircleShape)
-                .background(trackColor)
-                .padding(2.dp),
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Box(
-                modifier = Modifier
-                    .offset(x = thumbOffset)
-                    .size(18.dp)
-                    .clip(CircleShape)
-                    .background(if (checked) palette.publishFg else palette.surface.elevatedSurface),
-            )
-        }
-    }
 
     if (!renderText) {
         Box(
             modifier = modifier
                 .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-                .heightIn(min = LindoTokens.MobileMinHitTarget)
+                .sizeIn(minWidth = LindoTokens.MobileMinHitTarget, minHeight = LindoTokens.MobileMinHitTarget)
                 .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
                 .alpha(if (enabled) 1f else 0.45f)
                 .semantics { if (!label.isNullOrEmpty()) contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
-            track(Modifier)
+            LindoSwitchTrack(checked = checked)
         }
         return
     }
@@ -112,15 +83,54 @@ fun LindoSwitch(
         verticalAlignment = if (hasDesc) Alignment.Top else Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        track(if (hasDesc) Modifier.padding(top = 2.dp) else Modifier)
+        LindoSwitchTrack(
+            checked = checked,
+            modifier = if (hasDesc) Modifier.padding(top = 2.dp) else Modifier,
+        )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (!label.isNullOrEmpty()) {
                 Text(text = label, color = palette.surface.inkPrimary, fontSize = lindoReadingSp(14f))
             }
-            if (hasDesc) {
-                Text(text = description!!, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
+            if (!description.isNullOrEmpty()) {
+                Text(text = description, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
             }
         }
+    }
+}
+
+/** Visual-only switch track shared with `LindoActionSheet` toggle rows (zero duplicate `Role.Switch`). */
+@Composable
+internal fun LindoSwitchTrack(
+    checked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LindoTheme.palette
+    val reduceMotion = LindoTheme.reduceMotion
+    val trackColor by animateColorAsState(
+        targetValue = if (checked) palette.accent else palette.surface.tonalPill,
+        animationSpec = if (reduceMotion) snap() else tween(140),
+        label = "lindoSwitchTrack",
+    )
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 16.dp else 0.dp,
+        animationSpec = if (reduceMotion) snap() else tween(140),
+        label = "lindoSwitchThumb",
+    )
+    Box(
+        modifier = modifier
+            .size(width = 38.dp, height = 22.dp)
+            .clip(CircleShape)
+            .background(trackColor)
+            .padding(2.dp),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset(x = thumbOffset)
+                .size(18.dp)
+                .clip(CircleShape)
+                .background(if (checked) palette.publishFg else palette.surface.elevatedSurface),
+        )
     }
 }
 
@@ -179,8 +189,8 @@ fun LindoCheckbox(
                 if (!label.isNullOrEmpty()) {
                     Text(text = label, color = palette.surface.inkPrimary, fontSize = lindoReadingSp(14f))
                 }
-                if (hasDesc) {
-                    Text(text = description!!, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
+                if (!description.isNullOrEmpty()) {
+                    Text(text = description, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
                 }
             }
         }

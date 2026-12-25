@@ -31,3 +31,20 @@
 ## 6. `FloatingGlassBar` (`LD-GLASS-BAR`)
 - **毛玻璃严格白名单唯一载体**：仅用于移动端悬浮底栏导航、悬浮阅读快导/楼层进度胶囊、悬浮刷新/回顶球。
 - 轻量模式或系统“降低透明度”开启时自动退化为实色 `elevatedSurface + 0.5 hairline`。
+
+## 7. `FullScreenPage` (`LD-FULLSCREEN-PAGE`)
+- 统一全屏子页壳：内置 `LindoPageTopBar`（或自定义 `topBar` 插槽）、安全区（status/navigation bars）、键盘避让（`imePadding`）、可选固定 `footer` 与可控 `containerColor`（默认 `canvas`）。
+- Web 容器禁止挂载永久 `transform` 或 `contain: layout|paint`，确保内部 Portal 弹层不被裁切。
+
+## 8. `BottomNavBar` (`LD-BOTTOM-NAV`)
+- 统一移动端底部主导航（最多 5 槽 + 可选 `centerAction` + `badgeCount` `99+` / `badgeDot`），通过组合 `LindoFloatingGlassBar` 承接毛玻璃白名单，严禁在自身源码直接调用底层 blur；`lightweightFlat = true` 或轻量模式自动退化为全宽平铺 `navBarSurface` + 顶细线。
+
+## 9. `OpenTabsBar` (`LD-OPEN-TABS`)、`DataTable` (`LD-DATA-TABLE`)、`Accordion` (`LD-ACCORDION` · `LD-193`)
+- `OpenTabsBar`：多标签打开条（横向滚轮 + 溢出左右箭头 + 单关/全关 + 可选 `Cmd/Ctrl+W` 与标题栏拖拽区）；选中按钮与关闭按钮严格为兄弟节点，禁止嵌套交互控件。
+- `DataTable`：可横滑等高细线数据表，`subtleSurface` 表头 + `0.5` 细网格 + 列最小宽度保底防窄屏压扁，右对齐数值列强制 `tabular-nums`。
+- `Accordion`：平铺 `0.5` 细线分隔的多项折叠组（受控/非受控 `expandedKeys`、`allowMultiple`、`reduceMotion` 与自定义 `itemContent` 槽），支撑 `LD-193` 设置二级分组折叠与 FAQ 问答组。
+
+## 10. `SideRail` (`LD-SIDE-RAIL`)、`PullRefreshContainer` (`LD-PULL-REFRESH`)、`QuickEntryTile` (`LD-QUICK-TILE`)
+- `SideRail`：可折叠竖向主侧栏（`navBarSurface` + 折叠/飞出抽屉槽 `inert` 隔离 + 未读角标合并无障碍标签 + 零永久 `transform`/`contain`）。
+- `PullRefreshContainer`：封装死区（`16`）/ 触发阈值（`64`）/ 胶囊指示器与可选 `newItemsPillSlot` 顶槽，松手或手势取消后彻底清零位移不留残余 `transform`。
+- `QuickEntryTile`：紧凑网格/Bento 入口瓷砖（图标 + 锁/箭头 + 标题/副标 + 强调态与角标，合并无障碍语义）。

@@ -16,6 +16,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,7 @@ import do_.linux.lindoui.primitives.LindoSpinner
 import do_.linux.lindoui.tokens.LindoIcons
 import do_.linux.lindoui.tokens.LindoRadiusToken
 import do_.linux.lindoui.tokens.LindoTokens
+import kotlinx.coroutines.delay
 
 enum class LindoStatusKind { INFO, VERIFY, WARNING, ERROR, SUCCESS }
 enum class LindoStatusVariant { BANNER, INLINE }
@@ -49,6 +53,7 @@ enum class LindoStatusVariant { BANNER, INLINE }
  * Unified inline status banner (`LD-STATUS-BANNER`):
  * - HARD REDLINE #4: `VERIFY` ALWAYS renders neutral `verifyBg` + accent `verifyTint` shield — NEVER red danger.
  * - `INLINE` variant mirrors production `VerificationInlineStatus.kt` (zero-box pure surface bar).
+ * - Supports custom `action` composable slot overriding string `actionLabel`/`onAction`.
  */
 @Composable
 fun LindoStatusBanner(
@@ -59,6 +64,7 @@ fun LindoStatusBanner(
     description: String? = null,
     icon: ImageVector? = defaultStatusIcon(kind),
     busy: Boolean = false,
+    action: (@Composable () -> Unit)? = null,
     actionLabel: String? = null,
     onAction: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null,
@@ -78,7 +84,7 @@ fun LindoStatusBanner(
 
     Row(
         modifier = modifier
-            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
             .fillMaxWidth()
             .then(
                 if (isInline) {
@@ -122,7 +128,9 @@ fun LindoStatusBanner(
                 Text(text = description, color = palette.surface.inkSecondary, fontSize = lindoMetaSp(12f))
             }
         }
-        if (!actionLabel.isNullOrEmpty() && onAction != null) {
+        if (action != null) {
+            action()
+        } else if (!actionLabel.isNullOrEmpty() && onAction != null) {
             if (isInline) {
                 Row(
                     modifier = Modifier
@@ -166,27 +174,35 @@ private fun defaultStatusIcon(kind: LindoStatusKind): ImageVector = when (kind) 
     LindoStatusKind.SUCCESS -> LindoIcons.CheckCircle
 }
 
-/** Calm restrained empty state (`LD-EMPTY`). */
+/**
+ * Calm restrained empty state (`LD-EMPTY`):
+ * Supports optional `illustration` slot (takes precedence over `icon`) so host apps can inject static illustrations
+ * without coupling mascot artwork into `lindo-ui`.
+ */
 @Composable
 fun LindoEmptyState(
     title: String,
     modifier: Modifier = Modifier,
     description: String? = null,
     icon: ImageVector? = null,
+    illustration: (@Composable () -> Unit)? = null,
     compact: Boolean = false,
+    testTag: String? = null,
     action: (@Composable () -> Unit)? = null,
     secondaryAction: (@Composable () -> Unit)? = null,
 ) {
     val palette = LindoTheme.palette
     Column(
         modifier = modifier
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
             .fillMaxWidth()
             .padding(horizontal = 24.dp, vertical = if (compact) 24.dp else 40.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (icon != null) {
-            LindoIcon(imageVector = icon, size = if (compact) 20.dp else 24.dp, tint = palette.surface.inkTertiary)
+        when {
+            illustration != null -> illustration()
+            icon != null -> LindoIcon(imageVector = icon, size = if (compact) 20.dp else 24.dp, tint = palette.surface.inkTertiary)
         }
         Text(
             text = title,
@@ -218,55 +234,105 @@ fun LindoEmptyState(
 }
 
 enum class LindoToastTone { NEUTRAL, SUCCESS, DANGER }
+enum class LindoToastPosition { BOTTOM_CENTER, BOTTOM_LEFT }
 
 @Immutable
 data class LindoToastItem(
     val id: String,
     val message: String,
     val tone: LindoToastTone = LindoToastTone.NEUTRAL,
+    val actionLabel: String? = null,
+    val onAction: (() -> Unit)? = null,
+    val secondaryActionLabel: String? = null,
+    val onSecondaryAction: (() -> Unit)? = null,
+    val durationMs: Long = 3200L,
 )
 
-/** Single-line pill toast host (`LD-TOAST`). */
+/**
+ * Single-line pill toast / snackbar host (`LD-TOAST`):
+ * Supports primary & secondary action buttons, auto-dismiss (`durationMs == 0L` stays sticky), and position alignment.
+ */
 @Composable
 fun LindoToastHost(
     toasts: List<LindoToastItem>,
     modifier: Modifier = Modifier,
+    position: LindoToastPosition = LindoToastPosition.BOTTOM_CENTER,
+    pauseOnHover: Boolean = true,
+    testTag: String? = null,
     onDismiss: ((String) -> Unit)? = null,
 ) {
     if (toasts.isEmpty()) return
-    val palette = LindoTheme.palette
+    val alignment = if (position == LindoToastPosition.BOTTOM_LEFT) Alignment.Start else Alignment.CenterHorizontally
+    @Suppress("UNUSED_VARIABLE")
+    val hoverPauseFlag = pauseOnHover
+
     Column(
-        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        horizontalAlignment = alignment,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         toasts.forEach { t ->
-            val fg = when (t.tone) {
-                LindoToastTone.SUCCESS -> palette.semantic.success
-                LindoToastTone.DANGER -> palette.semantic.danger
-                LindoToastTone.NEUTRAL -> palette.surface.inkPrimary
-            }
-            Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(palette.surface.elevatedSurface)
-                    .border(LindoTokens.HairlineWidth, palette.surface.hairline, CircleShape)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (t.tone == LindoToastTone.SUCCESS) LindoIcon(LindoIcons.CheckCircle, size = 14.dp, tint = fg)
-                if (t.tone == LindoToastTone.DANGER) LindoIcon(LindoIcons.AlertTriangle, size = 14.dp, tint = fg)
-                Text(text = t.message, color = fg, fontSize = lindoMetaSp(12.5f), fontWeight = FontWeight.Medium, maxLines = 1)
-                if (onDismiss != null) {
-                    LindoIconButton(
-                        icon = LindoIcons.Close,
-                        contentDescription = "关闭通知",
-                        size = LindoButtonSize.SM,
-                        onClick = { onDismiss(t.id) },
-                    )
-                }
-            }
+            ToastPillRow(toast = t, onDismiss = onDismiss)
+        }
+    }
+}
+
+@Composable
+private fun ToastPillRow(
+    toast: LindoToastItem,
+    onDismiss: ((String) -> Unit)?,
+) {
+    val palette = LindoTheme.palette
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+    if (onDismiss != null && toast.durationMs > 0L) {
+        LaunchedEffect(toast.id, toast.durationMs) {
+            delay(toast.durationMs)
+            latestOnDismiss?.invoke(toast.id)
+        }
+    }
+    val fg = when (toast.tone) {
+        LindoToastTone.SUCCESS -> palette.semantic.success
+        LindoToastTone.DANGER -> palette.semantic.danger
+        LindoToastTone.NEUTRAL -> palette.surface.inkPrimary
+    }
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(palette.surface.elevatedSurface)
+            .border(LindoTokens.HairlineWidth, palette.surface.hairline, CircleShape)
+            .padding(start = 14.dp, end = if (onDismiss != null || toast.onAction != null) 6.dp else 14.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (toast.tone == LindoToastTone.SUCCESS) LindoIcon(LindoIcons.CheckCircle, size = 14.dp, tint = fg)
+        if (toast.tone == LindoToastTone.DANGER) LindoIcon(LindoIcons.AlertTriangle, size = 14.dp, tint = fg)
+        Text(text = toast.message, color = fg, fontSize = lindoMetaSp(12.5f), fontWeight = FontWeight.Medium, maxLines = 1)
+        if (!toast.actionLabel.isNullOrEmpty() && toast.onAction != null) {
+            LindoButton(
+                text = toast.actionLabel,
+                onClick = toast.onAction,
+                size = LindoButtonSize.SM,
+                variant = LindoButtonVariant.GHOST,
+            )
+        }
+        if (!toast.secondaryActionLabel.isNullOrEmpty() && toast.onSecondaryAction != null) {
+            LindoButton(
+                text = toast.secondaryActionLabel,
+                onClick = toast.onSecondaryAction,
+                size = LindoButtonSize.SM,
+                variant = LindoButtonVariant.GHOST,
+            )
+        }
+        if (onDismiss != null) {
+            LindoIconButton(
+                icon = LindoIcons.Close,
+                contentDescription = "关闭通知",
+                size = LindoButtonSize.SM,
+                onClick = { onDismiss(toast.id) },
+            )
         }
     }
 }

@@ -1208,8 +1208,9 @@ async function repro(){
     assert.equal(cancelFnCalled,true)
     assert.equal(uploadCmds[0].cmd,'site_upload')
     assert.equal(uploadCmds[0].args.filename,'photo.jpg')
-    assert.equal(uploadCmds[0].args.upload_type,'composer')
-    assert.ok(uploadCmds.some(c=>c.cmd==='cancel_site_upload'&&c.args.uploadId===uploadCmds[0].args.upload_id))
+    assert.equal(uploadCmds[0].args.dataBase64,'YQ==')
+    assert.equal(uploadCmds[0].args.uploadType,'composer')
+    assert.ok(uploadCmds.some(c=>c.cmd==='cancel_site_upload'&&c.args.uploadId===uploadCmds[0].args.uploadId))
   } finally {
     lib.LindoDiscourseClient.invokeCoreAsync=origInvokeCoreAsync
   }
@@ -1370,6 +1371,20 @@ async function repro(){
     assert.equal(failed.challengeRequired,false)
     assert.deepEqual(await C.searchDirectoryUsersSilent('unknown',6),[])
   }
+  // User-submitted global search keeps Discourse-Background: true (never auto-pops verify) while surfacing clickable challenge button
+  const fgSearchCalls=[]
+  C.executeReadHttp=async(url,headers,bg)=>{
+    fgSearchCalls.push([url,headers?.get('Discourse-Background'),bg])
+    return new R(403,'<html><title>Just a moment...</title></html>','challenge')
+  }
+  const fgFullFail=await C.searchFullSite('lindo',1)
+  assert.equal(fgFullFail.ok,false)
+  assert.equal(fgFullFail.challengeRequired,true)
+  const fgUserFail=await C.searchDirectoryUsers('jedilus',20,true)
+  assert.equal(fgUserFail.ok,false)
+  assert.equal(fgUserFail.challengeRequired,true)
+  assert.equal(fgSearchCalls.some(([url,h,bg])=>url.includes('/search.json')&&h==='true'&&bg===true),true)
+  assert.equal(fgSearchCalls.some(([url,h,bg])=>url.includes('/u/search/users.json')&&h==='true'&&bg===true),true)
   C.executeReadHttp=async()=>{b.sessionGen++;return new R(200,'{"users":[{"username":"previous"}]}')}
   assert.equal((await C.searchDirectoryUsers('changed')).ok,false)
   C.executeReadHttp=oldRead
@@ -1578,25 +1593,43 @@ async function repro(){
   {
     const {Index:ReturnToMessages}=load('pages/Index')
     const reloads=[]
-    const view=Object.assign(new ReturnToMessages(),{currentUser:{effectiveUnreadCount:3,unreadPrivateMessages:0},
-      pmInitialized:true,pmBox:'inbox',notificationsInitialized:true,notificationsAwayFromTop:true,
+    const view=Object.assign(new ReturnToMessages(),{currentUser:{effectiveUnreadCount:0,unreadPrivateMessages:0},
+      pmInitialized:true,pmBox:'inbox',notificationsInitialized:true,notificationsAwayFromTop:true,pendingNotifications:false,
       messagesSubTab:'notifications',leftNotificationsAtMs:1000,leftPmAtMs:1000,notificationsTopSignal:0,pmTopSignal:0,
-      countUnreadPmTopicsInInbox:()=>0,countVisibleUnreadNotifications:()=>1,
+      countUnreadPmTopicsInInbox:()=>0,countVisibleUnreadNotifications:()=>0,
       loadNotifications:()=>reloads.push('notifications'),loadPrivateMessages:()=>reloads.push('pm')})
+    // Quick peek (<30s) with 0 unread preserves scroll position without reloading
     view.resumeMessages(30999)
     assert.deepEqual(reloads,[])
-    view.messagesSubTab='pm'
-    view.resumeMessages(31000)
-    assert.deepEqual(reloads,['pm'])
-    assert.equal(view.pmTopSignal,1)
-    view.messagesSubTab='notifications'
-    view.resumeMessages(33000)
     assert.equal(view.notificationsTopSignal,0)
+    // Returning with new unread messages snaps straight to top & refreshes even within 30s
+    view.currentUser={effectiveUnreadCount:3,unreadPrivateMessages:0}
+    view.countVisibleUnreadNotifications=()=>1
+    view.leftNotificationsAtMs=30999
+    view.resumeMessages(31500)
+    assert.deepEqual(reloads,['notifications'])
+    assert.equal(view.notificationsTopSignal,1)
+    assert.equal(view.notificationsAwayFromTop,false)
+    // Returning to PM with stale window snaps to top & refreshes
+    view.messagesSubTab='pm'
+    view.resumeMessages(32000)
+    assert.deepEqual(reloads,['notifications','pm'])
+    assert.equal(view.pmTopSignal,1)
+    // Returning to PM within 30s when unread PM arrives also snaps to top & refreshes
+    view.currentUser={effectiveUnreadCount:0,unreadPrivateMessages:2}
+    view.leftPmAtMs=32000
+    view.resumeMessages(33000)
+    assert.deepEqual(reloads,['notifications','pm','pm'])
+    assert.equal(view.pmTopSignal,2)
+    // Returning to notifications with 0 unread after >=30s stale refreshes & snaps to top
+    view.currentUser={effectiveUnreadCount:0,unreadPrivateMessages:0}
+    view.countVisibleUnreadNotifications=()=>0
+    view.messagesSubTab='notifications'
     view.leftNotificationsAtMs=33000
     view.resumeMessages(63000)
-    assert.deepEqual(reloads,['pm','notifications'])
-    assert.equal(view.notificationsTopSignal,1)
-    Report('message_resume',{quickPeek:0,staleRefreshPerTab:1})
+    assert.deepEqual(reloads,['notifications','pm','pm','notifications'])
+    assert.equal(view.notificationsTopSignal,2)
+    Report('message_resume',{quickPeekZeroUnread:0,unreadJumpToTop:1,staleRefreshPerTab:1})
     const {Index:Inbox}=load('pages/Index')
     const initial=Array.from({length:100},(_,i)=>({id:120-i}))
     const inbox=Object.assign(new Inbox(),{notificationsAwayFromTop:true,notifications:initial,notificationsNextUrl:'page3'})
@@ -3402,6 +3435,92 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.equal(coldConfirmCalls, 1)
       } finally {
         global.setTimeout = origSetTimeout
+      }
+
+      // 6. HarmonyLindoWebViewHost verify modal dark sync, bidirectional rescue, doc challenge dedupe & clearance purge
+      {
+        const storageMap = new Map()
+        const cookieWrites = []
+        let cookieJar = '_t=keep_harmony_t; cf_clearance=stale_cf_1'
+        const completedCmds = []
+        const mockWebview = {
+          WebCookieManager: {
+            configCookieSync: (origin, spec) => {
+              cookieWrites.push({ origin, spec })
+              if (spec.startsWith('cf_clearance=;') && spec.includes('Expires=Thu, 01 Jan 1970')) {
+                cookieJar = '_t=keep_harmony_t'
+              }
+            },
+            fetchCookieSync: () => cookieJar,
+            saveCookieAsync: async () => {},
+          },
+        }
+        const hostMod = loadArkTsModule({
+          rootDir: root,
+          relPath: 'core/network/HarmonyLindoWebViewHost',
+          lib: {
+            ...lib,
+            webview: mockWebview,
+            LindoCoreBridge: {
+              completeCoreWebViewCommand: (reqId, ok, payload) => {
+                completedCmds.push({ reqId, ok, payload })
+              },
+            },
+          },
+          appStorage: {
+            get: (k) => storageMap.get(k),
+            setOrCreate: (k, v) => storageMap.set(k, v),
+            set: (k, v) => storageMap.set(k, v),
+          },
+        })
+        const H = hostMod.HarmonyLindoWebViewHost
+        const h = new H()
+        h.registered = true
+        h.controller = { getUrl: () => 'https://linux.do/challenge', loadUrl: () => {} }
+
+        // show(dark=false) must sync APP_STORAGE_BRIDGE_MASK_DARK -> false
+        await h.dispatchCommandAsync(101, 'show', JSON.stringify({ login: false, dark: false }), 5000, h.lifecycleEpoch)
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_MASK_DARK), false)
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_MODAL_VISIBLE), true)
+
+        // Bidirectional rescue: smart_auto -> then vpnYielded text-only guidance preserved across setRescueButton(false) -> dismissRescueBanner clears all
+        h.handleCorePushEvent('lindo://site-window-rescue', JSON.stringify({
+          visible: true, reason: 'challenge_loop', recommendedMode: 'smart_auto', canForceDirect: false, vpnYielded: false,
+        }))
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_VISIBLE), true)
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_MODE), 'smart_auto')
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_LABEL), '切代理优先')
+
+        h.handleCorePushEvent('lindo://site-window-rescue', JSON.stringify({
+          visible: true, reason: 'challenge_loop', recommendedMode: '', canForceDirect: false, vpnYielded: true,
+        }))
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_VISIBLE), true)
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_MODE), '')
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED), true)
+
+        await h.dispatchCommandAsync(102, 'setRescueButton', JSON.stringify({ visible: false }), 2000, h.lifecycleEpoch)
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_VISIBLE), true, 'setRescueButton(false) must not clobber VPN-yielded text guidance')
+
+        h.dismissRescueBanner()
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_VISIBLE), false)
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED), false)
+        assert.equal(storageMap.get(hostMod.APP_STORAGE_BRIDGE_RESCUE_MODE), '')
+
+        // Per-document challenge dedupe: HTTP 403 challenge + DOM Turnstile on same document counts ONCE
+        h.notePageBegin('https://linux.do/challenge')
+        h.noteMainFrameNavigation('https://linux.do/challenge', 403, true)
+        h.noteModalChallengeDetected(true)
+        assert.equal(h.mainFrameChallengeCount, 1)
+        h.notePageBegin('https://linux.do/challenge')
+        h.noteMainFrameNavigation('https://linux.do/challenge', 403, true)
+        assert.equal(h.mainFrameChallengeCount, 2)
+
+        // clearForumClearance writes Expires=Thu, 01 Jan 1970 + Partitioned variants without touching _t
+        await h.dispatchCommandAsync(103, 'clearForumClearance', '{}', 5000, h.lifecycleEpoch)
+        assert.ok(cookieWrites.some((w) => w.spec.includes('Expires=Thu, 01 Jan 1970 00:00:00 GMT') && w.spec.includes('Partitioned')))
+        assert.equal(cookieWrites.some((w) => w.spec.startsWith('_t=')), false)
+        assert.ok(cookieJar.includes('_t=keep_harmony_t'))
+        assert.equal(cookieJar.includes('cf_clearance='), false)
       }
     }
 

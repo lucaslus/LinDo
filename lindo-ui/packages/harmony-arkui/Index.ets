@@ -1,4 +1,4 @@
-// @lindo/ui-arkui — Lindo UI Native ArkUI HAR Public Exports (61 Canonical Components + SSOT Tokens & 157 Icons)
+// @lindo/ui-arkui — Lindo UI Native ArkUI HAR Public Exports (99 Canonical Components + SSOT Tokens & 157 Icons)
 
 // Tokens & SSOT
 export {
@@ -19,6 +19,7 @@ export {
   findLindoBrandTheme,
   resolveLindoSemanticPalette,
   resolveLindoPalette,
+  LindoTokens,
   LindoMetrics
 } from './src/main/ets/tokens/LindoTokens';
 
@@ -68,6 +69,10 @@ export {
 
 // L0 — Foundations & Extensibility
 export {
+  LindoBrandVariant,
+  LindoPageLoaderVariant,
+  LindoPageLoaderStyle,
+  parseLindoPageLoaderStyle,
   LindoComponentDefaults,
   DEFAULT_LINDO_COMPONENT_DEFAULTS,
   LindoComponentDefaultsPatch,
@@ -93,7 +98,41 @@ export {
   LindoBoostStats,
   computeLindoBoostStats,
   LindoTopicLinkMatch,
-  detectLindoTopicLink
+  detectLindoTopicLink,
+  LindoExternalLinkTier,
+  resolveLindoExternalLinkTier,
+  resolveLindoRefreshShouldAnimate,
+  clampLindoProgress,
+  formatLindoProgressPercent,
+  normalizeLindoUserHandle,
+  formatLindoBadgeCount,
+  shiftLindoIsoDate,
+  clampLindoSplitWidth,
+  clampLindoLightboxIndex,
+  sliceLindoBottomNavItems,
+  LindoChatReplyPreview,
+  LindoChatMessageStatus,
+  clampLindoFloor,
+  computeLindoScrubFloor,
+  computeLindoPollPercent,
+  canSubmitLindoPoll,
+  normalizeLindoTagCandidate,
+  addLindoTag,
+  removeLastLindoTag,
+  filterLindoTagSuggestions,
+  toggleLindoAccordionKeys,
+  clampLindoRevisionVersion,
+  clampLindoTocLevel,
+  LindoFabEdge,
+  clampLindoFabYRatio,
+  resolveLindoFabEdgeSnap,
+  computeLindoPullRefreshOffset,
+  isLindoPullRefreshArmed,
+  isLindoIsoDateValid,
+  isLindoDateRangeInverted,
+  canApplyLindoDateRange,
+  clampLindoShortcutColumns,
+  formatLindoFindMatchCounter
 } from './src/main/ets/foundations/LindoExtensibility';
 
 export {
@@ -113,7 +152,6 @@ export {
 
 export {
   LindoIcon,
-  LindoBrandVariant,
   LindoBrandMark,
   LindoDividerOrientation,
   LindoDivider
@@ -151,6 +189,11 @@ export {
 } from './src/main/ets/primitives/LindoFeedbackPrimitives';
 
 export {
+  LindoProgressTone,
+  LindoProgressBar
+} from './src/main/ets/primitives/LindoProgressBar';
+
+export {
   LindoCategoryBadge,
   LindoTagChip,
   LindoUserTitleTag,
@@ -174,6 +217,7 @@ export {
 } from './src/main/ets/forms/LindoToggle';
 
 export {
+  LindoSegmentLayout,
   LindoSegmentOption,
   LindoSegmentedControl,
   LindoRadioIndicator,
@@ -185,16 +229,50 @@ export {
 } from './src/main/ets/forms/LindoChoiceControls';
 
 export {
+  LindoFormatToolbarLayout,
+  LindoFormatAction,
+  LindoFormatToolbar
+} from './src/main/ets/forms/LindoFormatToolbar';
+
+export {
+  LindoEmojiItem,
+  LindoEmojiGroup,
+  LindoEmojiPicker
+} from './src/main/ets/forms/LindoEmojiPicker';
+
+export {
+  LindoChatComposerBar
+} from './src/main/ets/forms/LindoChatComposerBar';
+
+export {
+  LindoTagMultiInput
+} from './src/main/ets/forms/LindoTagMultiInput';
+
+export {
+  LindoSuggestionKind,
+  LindoSuggestionPresentation,
+  LindoSuggestionItem,
+  LindoSuggestionStrip
+} from './src/main/ets/forms/LindoSuggestionStrip';
+
+export {
   LindoSelectOption,
   LindoSelect,
+  LindoDatePickerMode,
   LindoDatePreset,
   LindoDatePicker
 } from './src/main/ets/forms/LindoPickers';
+
+export {
+  LindoDateRangePreset,
+  LindoDateRangeBar
+} from './src/main/ets/forms/LindoDateRangeBar';
 
 // L3 — Layout & Lists
 export {
   LindoListRow,
   LindoSectionHeaderSize,
+  LindoSectionDensity,
   LindoSectionHeader
 } from './src/main/ets/layout/LindoListRow';
 
@@ -204,11 +282,53 @@ export {
 } from './src/main/ets/layout/LindoSettingsRows';
 
 export {
+  LindoTabBadgeStyle,
   LindoTabItem,
   LindoTabs,
   LindoSplitPane,
   LindoFloatingGlassBar
 } from './src/main/ets/layout/LindoNavigation';
+
+export {
+  LindoFullScreenPage
+} from './src/main/ets/layout/LindoFullScreenPage';
+
+export {
+  LindoBottomNavItem,
+  LindoBottomNavCenterAction,
+  LindoBottomNavBar
+} from './src/main/ets/layout/LindoBottomNavBar';
+
+export {
+  LindoOpenTabItem,
+  LindoOpenTabsBar
+} from './src/main/ets/layout/LindoOpenTabsBar';
+
+export {
+  LindoTableAlign,
+  LindoTableColumn,
+  LindoTableRow,
+  LindoDataTable
+} from './src/main/ets/layout/LindoDataTable';
+
+export {
+  LindoAccordionItem,
+  LindoAccordion
+} from './src/main/ets/layout/LindoAccordion';
+
+export {
+  LindoSideRailLayout,
+  LindoSideRailItem,
+  LindoSideRail
+} from './src/main/ets/layout/LindoSideRail';
+
+export {
+  LindoPullRefreshContainer
+} from './src/main/ets/layout/LindoPullRefreshContainer';
+
+export {
+  LindoQuickEntryTile
+} from './src/main/ets/layout/LindoQuickEntryTile';
 
 export {
   LindoPageTopBar,
@@ -224,6 +344,7 @@ export {
 // L4 — Overlays & Feedback
 export {
   LindoModalSize,
+  LindoModalPadding,
   LindoModalShell,
   LindoConfirmDialog
 } from './src/main/ets/overlays/LindoModalShell';
@@ -244,17 +365,54 @@ export {
   LindoStatusBanner,
   LindoEmptyState,
   LindoToastTone,
+  LindoToastPosition,
   LindoToastItem,
   LindoToastHost,
   LindoOverlayStack
 } from './src/main/ets/overlays/LindoStatusFeedback';
 
 export {
+  LindoUploadStatus,
+  LindoUploadStatusBar
+} from './src/main/ets/overlays/LindoUploadStatusBar';
+
+export {
+  LindoNewItemsDirection,
+  LindoNewItemsTone,
+  LindoNewItemsPill
+} from './src/main/ets/overlays/LindoNewItemsPill';
+
+export {
   LindoLoadFooterState,
   LindoLoadStateFooter,
+  LindoPageLoader,
+  LindoLoadFailureVariant,
   LindoLoadFailure,
   LindoExternalLinkDialog
 } from './src/main/ets/overlays/LindoLoadAndSafety';
+
+export {
+  LindoInTopicFindBar
+} from './src/main/ets/overlays/LindoInTopicFindBar';
+
+export {
+  LindoFloatingEdgeFab
+} from './src/main/ets/overlays/LindoFloatingEdgeFab';
+
+export {
+  LindoEarlierRepliesState,
+  LindoEarlierRepliesDivider
+} from './src/main/ets/overlays/LindoEarlierRepliesDivider';
+
+export {
+  LindoActionSheetItemKind,
+  LindoActionSheetItem,
+  LindoActionSheet
+} from './src/main/ets/overlays/LindoActionSheet';
+
+export {
+  LindoInlineConfirmBar
+} from './src/main/ets/overlays/LindoInlineConfirmBar';
 
 // L5 — Community Patterns
 export {
@@ -271,16 +429,97 @@ export {
 
 export {
   LindoContentBlockKind,
+  LindoCalloutTone,
   LindoContentBlock,
   LindoSelectionQuoteBar
 } from './src/main/ets/patterns/LindoContentBlock';
 
 export {
+  LindoFloorBarSize,
   LindoFloorReaction,
   LindoFloorActionBar,
+  LindoTopicWatchingLevel,
   LindoTopicRow,
+  LindoLightboxImage,
   LindoImageLightbox
 } from './src/main/ets/patterns/LindoCommunityReading';
+
+export {
+  LindoUserLockupVariant,
+  LindoUserIdentityLockup
+} from './src/main/ets/patterns/LindoUserIdentityLockup';
+
+export {
+  LindoFloorScrubberVariant,
+  LindoFloorScrubberRail
+} from './src/main/ets/patterns/LindoFloorScrubberRail';
+
+export {
+  LindoPollOption,
+  LindoPollCard
+} from './src/main/ets/patterns/LindoPollCard';
+
+export {
+  LindoInlineQuoteCard
+} from './src/main/ets/patterns/LindoInlineQuoteCard';
+
+export {
+  LindoChatBubble
+} from './src/main/ets/patterns/LindoChatBubble';
+
+export {
+  LindoReaderFontFamily,
+  LindoReaderWidth,
+  LindoReaderPaperTheme,
+  LindoTypographyPanel
+} from './src/main/ets/patterns/LindoTypographyPanel';
+
+export {
+  LindoTocHeading,
+  LindoTocPanel
+} from './src/main/ets/patterns/LindoTocPanel';
+
+export {
+  LindoDiffSegmentKind,
+  LindoDiffSegment,
+  LindoRevisionDiffView
+} from './src/main/ets/patterns/LindoRevisionDiffView';
+
+export {
+  LindoPostHeaderLine
+} from './src/main/ets/patterns/LindoPostHeaderLine';
+
+export {
+  LindoPinnedTopicItem,
+  LindoPinnedTopicsBar
+} from './src/main/ets/patterns/LindoPinnedTopicsBar';
+
+export {
+  LindoTopicParticipant,
+  LindoTopicPopularLink,
+  LindoTopicMapStrip
+} from './src/main/ets/patterns/LindoTopicMapStrip';
+
+export {
+  LindoReactionOption,
+  LindoReactionPicker
+} from './src/main/ets/patterns/LindoReactionPicker';
+
+export {
+  LindoAttachmentKind,
+  LindoAttachmentState,
+  LindoFileAttachmentCard
+} from './src/main/ets/patterns/LindoFileAttachmentCard';
+
+export {
+  LindoActivityRow
+} from './src/main/ets/patterns/LindoActivityRow';
+
+export {
+  LindoShortcutEntry,
+  LindoShortcutGroup,
+  LindoShortcutGuide
+} from './src/main/ets/patterns/LindoShortcutGuide';
 
 export {
   LindoBoostItem,

@@ -1,4 +1,6 @@
 import React, { useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AutoLoadMoreSentinel } from "./AutoLoadMoreSentinel";
+import { TopicTitleText } from "./TopicTitleText";
 import { clearLocalTopicHistory, findCategoryMeta, getLocalTopicHistory } from "../lib/cache/topicDetailCache";
 import { clearReadHistoryInRust, deleteLocalDraftInRust, handleTitlebarMouseDown } from "../lib/bootstrap";
 import { deleteBookmarkById } from "../lib/posts/api";
@@ -1181,38 +1183,34 @@ export const ProfileWorkbenchPane: React.FC<{
                   );
                 })}
 
-                {myTopicsHasMore && (
-                  <div className="py-3 text-center">
-                    <button
-                      type="button"
-                      disabled={loadingMoreMyTopics}
-                      onClick={async () => {
-                        if (!currentUser?.username || loadingMoreMyTopics) return;
-                        setLoadingMoreMyTopics(true);
-                        setMyTopicsError(null);
-                        try {
-                          const more = await fetchUserActions(
-                            currentUser.username,
-                            "4",
-                            myTopics.length
-                          );
-                          setMyTopics((prev) => [...prev, ...more]);
-                          setMyTopicsHasMore(more.length >= 25);
-                        } catch (err: any) {
-                          setMyTopicsError(
-                            classifyVerifyRecoveryError(err, "加载更多帖子失败，请重试")
-                          );
-                        } finally {
-                          setLoadingMoreMyTopics(false);
-                        }
-                      }}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium cursor-pointer"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMoreMyTopics ? "正在加载…" : "加载更多帖子"}
-                    </button>
-                  </div>
-                )}
+                <AutoLoadMoreSentinel
+                  hasMore={myTopicsHasMore}
+                  loading={loadingMoreMyTopics}
+                  hasError={Boolean(myTopicsError)}
+                  itemCount={myTopics.length}
+                  idleLabel="加载更多帖子"
+                  loadingLabel="正在加载…"
+                  onLoadMore={async () => {
+                    if (!currentUser?.username || loadingMoreMyTopics) return;
+                    setLoadingMoreMyTopics(true);
+                    setMyTopicsError(null);
+                    try {
+                      const more = await fetchUserActions(
+                        currentUser.username,
+                        "4",
+                        myTopics.length
+                      );
+                      setMyTopics((prev) => [...prev, ...more]);
+                      setMyTopicsHasMore(more.length >= 25);
+                    } catch (err: any) {
+                      setMyTopicsError(
+                        classifyVerifyRecoveryError(err, "加载更多帖子失败，请重试")
+                      );
+                    } finally {
+                      setLoadingMoreMyTopics(false);
+                    }
+                  }}
+                />
               </>
             ))}
 
@@ -1298,13 +1296,67 @@ export const ProfileWorkbenchPane: React.FC<{
                     <div
                       key={bm.id}
                       data-bookmark-topic-id={bmTopicId}
-                      className="flex items-start justify-between gap-2 px-4 py-3 transition-colors"
+                      className="px-4 py-3 transition-colors"
                       style={
                         selected
                           ? { backgroundColor: "var(--selected-card-bg)" }
                           : undefined
                       }
                     >
+                      <div
+                        className="flex items-center justify-between gap-2 text-[11.5px]"
+                        style={{ color: "var(--ink-tertiary)" }}
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          {catMeta && cv && (
+                            <LinDoCategoryBadge
+                              name={catMeta.displayName || catMeta.name}
+                              fallbackColor={cv.dotColor}
+                              iconSize={10.5}
+                              className="text-[11px]"
+                            />
+                          )}
+                          <span>#{floorNum} 楼</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {bmTime && (
+                            <span
+                              className="mr-0.5 text-[11px] tabular-nums"
+                              style={{ color: "var(--ink-tertiary)" }}
+                            >
+                              {formatRelativeTime(bmTime)}
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            title="编辑书签"
+                            aria-label="编辑书签"
+                            onClick={() => setEditingBookmarkRow(bm)}
+                            className="lindo-interactive rounded-full p-1"
+                            style={{ color: "var(--ink-tertiary)" }}
+                          >
+                            <LinDoIcons.Edit size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            title="移除书签"
+                            aria-label="移除书签"
+                            onClick={async () => {
+                              try {
+                                await deleteBookmarkById(Number(bm.id));
+                                setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
+                                setToast("已移除书签");
+                              } catch {
+                                setToast("移除失败");
+                              }
+                            }}
+                            className="lindo-interactive rounded-full p-1"
+                            style={{ color: "var(--ink-tertiary)" }}
+                          >
+                            <LinDoIcons.Trash size={13.5} />
+                          </button>
+                        </div>
+                      </div>
                       <button
                         type="button"
                         onMouseDown={(e) => {
@@ -1316,73 +1368,13 @@ export const ProfileWorkbenchPane: React.FC<{
                         onClick={(e) =>
                           triggerTopicClick(e, bmTopicId, bmTitle, floorNum)
                         }
-                        className="min-w-0 flex-1 text-left cursor-pointer"
+                        className="mt-1 block w-full min-w-0 text-left cursor-pointer"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="truncate text-[13.8px] font-semibold"
-                            style={{ color: "var(--ink-primary)" }}
-                          >
-                            {bmTitle}
-                          </span>
-                          {bmTime && (
-                            <span
-                              className="shrink-0 text-[11px] tabular-nums"
-                              style={{ color: "var(--ink-tertiary)" }}
-                            >
-                              {formatRelativeTime(bmTime)}
-                            </span>
-                          )}
-                        </div>
                         <div
-                          className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px]"
-                          style={{ color: "var(--ink-tertiary)" }}
+                          className="line-clamp-2 text-[13.8px] font-semibold leading-snug"
+                          style={{ color: "var(--ink-primary)" }}
                         >
-                          {catMeta && cv && (
-                            <LinDoCategoryBadge
-                              name={catMeta.displayName || catMeta.name}
-                              fallbackColor={cv.dotColor}
-                              iconSize={10.5}
-                              className="text-[11px]"
-                            />
-                          )}
-                          <span>#{floorNum} 楼</span>
-                          {bmTags.map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded-full px-1.5 py-[0.5px] text-[10.8px] font-medium"
-                              style={{
-                                backgroundColor: "var(--active-chip-bg)",
-                                color: "var(--active-chip-text)",
-                              }}
-                            >
-                              #{tag}
-                            </span>
-                          ))}
-                          {bmNote && (
-                            <span
-                              className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium"
-                              style={{
-                                backgroundColor: "var(--subtle-surface)",
-                                color: "var(--ink-secondary)",
-                                border: "0.5px solid var(--hairline)",
-                              }}
-                            >
-                              备注：{bmNote}
-                            </span>
-                          )}
-                          {reminderIso && (
-                            <span
-                              className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium tabular-nums"
-                              style={{
-                                backgroundColor: "var(--subtle-surface)",
-                                color: "var(--brand-gold)",
-                                border: "0.5px solid var(--hairline)",
-                              }}
-                            >
-                              提醒：{reminderIso.slice(0, 16).replace("T", " ")}
-                            </span>
-                          )}
+                          <TopicTitleText title={bmTitle} fancyTitle={bm.fancy_title} />
                         </div>
                         {excerptText && (
                           <p
@@ -1392,85 +1384,90 @@ export const ProfileWorkbenchPane: React.FC<{
                             {excerptText}
                           </p>
                         )}
+                        {(bmTags.length > 0 || bmNote || reminderIso) && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {bmTags.map((tag) => (
+                              <span
+                                key={tag}
+                                className="rounded-full px-1.5 py-[0.5px] text-[10.8px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--active-chip-bg)",
+                                  color: "var(--active-chip-text)",
+                                }}
+                              >
+                                #{tag}
+                              </span>
+                            ))}
+                            {bmNote && (
+                              <span
+                                className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium"
+                                style={{
+                                  backgroundColor: "var(--subtle-surface)",
+                                  color: "var(--ink-secondary)",
+                                  border: "0.5px solid var(--hairline)",
+                                }}
+                              >
+                                备注：{bmNote}
+                              </span>
+                            )}
+                            {reminderIso && (
+                              <span
+                                className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium tabular-nums"
+                                style={{
+                                  backgroundColor: "var(--subtle-surface)",
+                                  color: "var(--brand-gold)",
+                                  border: "0.5px solid var(--hairline)",
+                                }}
+                              >
+                                提醒：{reminderIso.slice(0, 16).replace("T", " ")}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </button>
-
-                      <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          title="编辑书签"
-                          aria-label="编辑书签"
-                          onClick={() => setEditingBookmarkRow(bm)}
-                          className="lindo-interactive rounded-full p-1.5"
-                          style={{ color: "var(--ink-tertiary)" }}
-                        >
-                          <LinDoIcons.Edit size={13.5} />
-                        </button>
-                        <button
-                          type="button"
-                          title="移除书签"
-                          aria-label="移除书签"
-                          onClick={async () => {
-                            try {
-                              await deleteBookmarkById(Number(bm.id));
-                              setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
-                              setToast("已移除书签");
-                            } catch {
-                              setToast("移除失败");
-                            }
-                          }}
-                          className="lindo-interactive rounded-full p-1.5"
-                          style={{ color: "var(--ink-tertiary)" }}
-                        >
-                          <LinDoIcons.Trash size={14} />
-                        </button>
-                      </div>
                     </div>
                   );
                 })}
 
-                {bookmarksHasMore && (
-                  <div className="py-3 text-center">
-                    <button
-                      type="button"
-                      disabled={loadingMoreBookmarks}
-                      onClick={async () => {
-                        if (!currentUser?.username || loadingMoreBookmarks) return;
-                        const nextPage = bookmarksPage + 1;
-                        setLoadingMoreBookmarks(true);
-                        setBookmarksError(null);
-                        try {
-                          const res = await fetchUserBookmarksPage(
-                            currentUser.username,
-                            nextPage
-                          );
-                          ingestBookmarkNamesIntoHistory(
-                            currentUser.username,
-                            res.bookmarks.map((b: any) => b?.name)
-                          );
-                          setBookmarks((prev) => {
-                            const seen = new Set(prev.map((x) => x.id));
-                            return [
-                              ...prev,
-                              ...res.bookmarks.filter((x) => !seen.has(x.id)),
-                            ];
-                          });
-                          setBookmarksPage(nextPage);
-                          setBookmarksHasMore(res.hasMore);
-                        } catch (err: any) {
-                          setBookmarksError(
-                            classifyVerifyRecoveryError(err, "加载更多书签失败，请重试")
-                          );
-                        } finally {
-                          setLoadingMoreBookmarks(false);
-                        }
-                      }}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMoreBookmarks ? "正在加载..." : "加载更多书签"}
-                    </button>
-                  </div>
-                )}
+                <AutoLoadMoreSentinel
+                  hasMore={bookmarksHasMore}
+                  loading={loadingMoreBookmarks}
+                  hasError={Boolean(bookmarksError)}
+                  itemCount={bookmarks.length}
+                  idleLabel="加载更多书签"
+                  loadingLabel="正在加载..."
+                  onLoadMore={async () => {
+                    if (!currentUser?.username || loadingMoreBookmarks) return;
+                    const nextPage = bookmarksPage + 1;
+                    setLoadingMoreBookmarks(true);
+                    setBookmarksError(null);
+                    try {
+                      const res = await fetchUserBookmarksPage(
+                        currentUser.username,
+                        nextPage
+                      );
+                      ingestBookmarkNamesIntoHistory(
+                        currentUser.username,
+                        res.bookmarks.map((b: any) => b?.name)
+                      );
+                      setBookmarks((prev) => {
+                        const seen = new Set(prev.map((x) => x.id));
+                        return [
+                          ...prev,
+                          ...res.bookmarks.filter((x) => !seen.has(x.id)),
+                        ];
+                      });
+                      setBookmarksPage(nextPage);
+                      setBookmarksHasMore(res.hasMore);
+                    } catch (err: any) {
+                      setBookmarksError(
+                        classifyVerifyRecoveryError(err, "加载更多书签失败，请重试")
+                      );
+                    } finally {
+                      setLoadingMoreBookmarks(false);
+                    }
+                  }}
+                />
               </>
             ))}
 
@@ -1682,45 +1679,41 @@ export const ProfileWorkbenchPane: React.FC<{
                     );
                   })}
 
-                  {!hasSearchQuery && isAuthorized && historyHasMore && (
-                    <div className="py-3 text-center">
-                      <button
-                        type="button"
-                        disabled={loadingMoreHistory}
-                        onClick={async () => {
-                          if (loadingMoreHistory) return;
-                          const nextP = historyPage + 1;
-                          setLoadingMoreHistory(true);
-                          try {
-                            const more = await fetchReadHistoryTopics(nextP);
-                            setHistoryTopics((prev) => {
-                              const seen = new Set(prev.map((x) => x.id));
-                              return [
-                                ...prev,
-                                ...more.topics.filter((x) => !seen.has(x.id)),
-                              ];
-                            });
-                            setHistoryPage(nextP);
-                            setHistoryHasMore(more.hasMore);
-                            setHistoryError(null);
-                          } catch (err: any) {
-                            setHistoryError(
-                              classifyVerifyRecoveryError(
-                                err,
-                                "加载更早浏览记录失败，请重试"
-                              )
-                            );
-                          } finally {
-                            setLoadingMoreHistory(false);
-                          }
-                        }}
-                        className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                        style={{ color: "var(--active-chip-text)" }}
-                      >
-                        {loadingMoreHistory ? "正在加载..." : "加载更早浏览记录"}
-                      </button>
-                    </div>
-                  )}
+                  <AutoLoadMoreSentinel
+                    hasMore={!hasSearchQuery && isAuthorized && historyHasMore}
+                    loading={loadingMoreHistory}
+                    hasError={Boolean(historyError)}
+                    itemCount={historyTopics.length}
+                    idleLabel="加载更早浏览记录"
+                    loadingLabel="正在加载..."
+                    onLoadMore={async () => {
+                      if (loadingMoreHistory) return;
+                      const nextP = historyPage + 1;
+                      setLoadingMoreHistory(true);
+                      try {
+                        const more = await fetchReadHistoryTopics(nextP);
+                        setHistoryTopics((prev) => {
+                          const seen = new Set(prev.map((x) => x.id));
+                          return [
+                            ...prev,
+                            ...more.topics.filter((x) => !seen.has(x.id)),
+                          ];
+                        });
+                        setHistoryPage(nextP);
+                        setHistoryHasMore(more.hasMore);
+                        setHistoryError(null);
+                      } catch (err: any) {
+                        setHistoryError(
+                          classifyVerifyRecoveryError(
+                            err,
+                            "加载更早浏览记录失败，请重试"
+                          )
+                        );
+                      } finally {
+                        setLoadingMoreHistory(false);
+                      }
+                    }}
+                  />
                 </>
               );
             })()}
@@ -2241,44 +2234,40 @@ export const ProfileWorkbenchPane: React.FC<{
                   );
                 })}
 
-                {currentActivityHasMore && (
-                  <div className="py-3 text-center">
-                    <button
-                      type="button"
-                      disabled={loadingMoreActivity}
-                      onClick={async () => {
-                        if (!currentUser?.username || loadingMoreActivity) return;
-                        setLoadingMoreActivity(true);
-                        setActivityError(null);
-                        try {
-                          const more = await fetchUserActions(
-                            currentUser.username,
-                            activityFilter,
-                            currentActivities.length
-                          );
-                          setActivitiesByFilter((prev) => ({
-                            ...prev,
-                            [activityFilter]: [...(prev[activityFilter] ?? []), ...more],
-                          }));
-                          setActivityHasMoreByFilter((prev) => ({
-                            ...prev,
-                            [activityFilter]: more.length >= 25,
-                          }));
-                        } catch (err: any) {
-                          setActivityError(
-                            classifyVerifyRecoveryError(err, "加载更多动态失败，请重试")
-                          );
-                        } finally {
-                          setLoadingMoreActivity(false);
-                        }
-                      }}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMoreActivity ? "正在加载..." : "加载更多动态"}
-                    </button>
-                  </div>
-                )}
+                <AutoLoadMoreSentinel
+                  hasMore={currentActivityHasMore}
+                  loading={loadingMoreActivity}
+                  hasError={Boolean(activityError)}
+                  itemCount={currentActivities.length}
+                  idleLabel="加载更多动态"
+                  loadingLabel="正在加载..."
+                  onLoadMore={async () => {
+                    if (!currentUser?.username || loadingMoreActivity) return;
+                    setLoadingMoreActivity(true);
+                    setActivityError(null);
+                    try {
+                      const more = await fetchUserActions(
+                        currentUser.username,
+                        activityFilter,
+                        currentActivities.length
+                      );
+                      setActivitiesByFilter((prev) => ({
+                        ...prev,
+                        [activityFilter]: [...(prev[activityFilter] ?? []), ...more],
+                      }));
+                      setActivityHasMoreByFilter((prev) => ({
+                        ...prev,
+                        [activityFilter]: more.length >= 25,
+                      }));
+                    } catch (err: any) {
+                      setActivityError(
+                        classifyVerifyRecoveryError(err, "加载更多动态失败，请重试")
+                      );
+                    } finally {
+                      setLoadingMoreActivity(false);
+                    }
+                  }}
+                />
               </>
             ))}
         </div>

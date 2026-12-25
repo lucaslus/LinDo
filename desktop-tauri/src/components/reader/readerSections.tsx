@@ -6,6 +6,7 @@
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/liveTopicReplies.test.ts
 
 import React,{ useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { TopicTitleText, resolvePlainTopicTitle } from "../TopicTitleText";
 import { classifyBoostSubmitFailure, sendPostBoost } from "../../lib/posts/api";
 import { SiteError } from "../../lib/session/desktopSessionContext";
 import {
@@ -394,7 +395,7 @@ export function LazyReaderLoad({ label, load, onScrollUp = false }: {
             data-lazy-reader-loading={label}
             className={`pointer-events-none absolute inset-x-0 flex items-center justify-center gap-1.5 whitespace-nowrap ${onScrollUp ? "bottom-0 py-1.5" : "inset-y-0"}`}
           >
-            <MascotIllustration pose="waiting" sizePx={20} className="lindo-mascot-sway" />
+            <MascotIllustration pose="waiting" sizePx={20} />
             <span>加载中</span>
           </span>
         </ReaderLoadingHint>
@@ -907,24 +908,27 @@ export const MemoizedPostSignature = React.memo<{
 
 export function ToolbarTopicTitle({
   title,
+  fancyTitle,
   expanded,
   onToggle,
 }: {
   title: string;
+  fancyTitle?: string | null;
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const plainTitle = resolvePlainTopicTitle(title, fancyTitle);
   return (
     <button
       type="button"
       data-testid="reader-top-title-expand-btn"
       aria-expanded={expanded}
-      title={expanded ? "点击收起完整标题 (Esc)" : `${title}\n（点击展开完整标题）`}
+      title={expanded ? "点击收起完整标题 (Esc)" : `${plainTitle}\n（点击展开完整标题）`}
       onClick={onToggle}
       className="lindo-no-drag min-w-0 max-w-full shrink text-left text-[13px] font-semibold leading-5 text-[var(--ink-primary)] cursor-pointer"
     >
       <span className={expanded ? "line-clamp-6 whitespace-normal [overflow-wrap:anywhere] py-1" : "block truncate"}>
-        {title}
+        <TopicTitleText title={title} fancyTitle={fancyTitle} />
       </span>
     </button>
   );

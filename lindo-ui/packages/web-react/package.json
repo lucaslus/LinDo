@@ -1,11 +1,11 @@
 {
   "name": "@lindo/ui-react",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "Lindo UI native React 19 + Tailwind CSS v4 component library for Desktop (Tauri) and Web",
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": ["*.css"],
   "main": "./src/index.ts",
   "types": "./src/index.ts",
   "exports": {
@@ -14,7 +14,8 @@
     "./icon-svg": "./src/foundations/LindoIconSvg.tsx",
     "./tokens": "./src/tokens/tokens.ts",
     "./tokens.css": "./src/tokens/tokens.css",
-    "./styles.css": "./src/styles/lindo-ui.css"
+    "./styles.css": "./src/styles/lindo-ui.css",
+    "./rich-content.css": "./src/styles/lindo-rich-content.css"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

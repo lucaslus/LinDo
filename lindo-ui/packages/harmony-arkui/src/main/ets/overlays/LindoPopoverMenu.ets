@@ -35,9 +35,16 @@ export struct LindoPopoverMenu {
   @Prop expanded: boolean = false;
   @Prop items: LindoMenuItem[] = [];
   @Prop placement: Placement = Placement.BottomRight;
+  @Prop anchorX: number = -1;
+  @Prop anchorY: number = -1;
+  @Prop testId: string = '';
   @BuilderParam anchor: () => void = emptyPopoverAnchor;
   onSelect?: (id: string) => void = undefined;
   onDismiss?: () => void = undefined;
+
+  private hasAnchorOffset(): boolean {
+    return this.anchorX >= 0 || this.anchorY >= 0;
+  }
 
   private resolveItemTint(item: LindoMenuItem): string {
     if (item.destructive === true) {
@@ -130,9 +137,13 @@ export struct LindoPopoverMenu {
     Row() {
       this.anchor();
     }
+    .id(this.testId.length > 0 ? this.testId : undefined)
     .bindPopup(this.expanded, {
       builder: this.menuPopupBuilder,
       placement: this.placement,
+      offset: this.hasAnchorOffset()
+        ? { x: Math.max(0, this.anchorX), y: Math.max(0, this.anchorY) }
+        : undefined,
       enableArrow: false,
       autoCancel: true,
       popupColor: this.theme.palette.surface.elevatedSurface,

@@ -11,6 +11,12 @@
   --lindo-motion-fast: 120ms;
   --lindo-motion-normal: 200ms;
   --lindo-motion-sheet: 260ms;
+  --lindo-motion-spinner: 720ms;
+  --lindo-motion-refresh: 760ms;
+  --lindo-motion-skeleton: 900ms;
+  --lindo-motion-brand-pulse: 1400ms;
+  --lindo-motion-comet: 1350ms;
+  --lindo-motion-wave-dot: 960ms;
   --lindo-ease: cubic-bezier(0.2, 0, 0, 1);
   --lindo-hit-desktop: 32px;
   --lindo-hit-mobile: 44px;
@@ -24,8 +30,11 @@
   --lindo-z-popover: 1000;
   --lindo-z-sheet: 1100;
   --lindo-z-modal: 1200;
-  --lindo-z-toast: 1300;
+  --lindo-z-window-controls: 1300;
   --lindo-z-lightbox: 1400;
+  --lindo-z-toast: 1500;
+  --lindo-on-dark-ink: #F8FAFC;
+  --lindo-on-light-ink: #111827;
 }
 
 [data-lindo-density="lightweight"] {
@@ -189,7 +198,7 @@
   --lindo-ink-primary: #ECEEF2;
   --lindo-ink-body: #D4D7DD;
   --lindo-ink-secondary: #949BA8;
-  --lindo-ink-tertiary: #7D8492;
+  --lindo-ink-tertiary: #7E8593;
   --lindo-hairline: #23262E;
   --lindo-hairline-soft: #1C1F26;
   --lindo-code-bg: #1A1D22;

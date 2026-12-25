@@ -36,6 +36,7 @@ internal class LinDoOverlayState {
     var showBadgesCenterSheet by mutableStateOf(false)
     var badgesCenterUsername by mutableStateOf<String?>(null)
     var showAppIconPage by mutableStateOf(false)
+    var activeProfileSettingsGroup by mutableStateOf<String?>(null)
     var showAuthSheet by mutableStateOf(false)
     var qrLoginSheetMode by mutableStateOf<QrLoginMode?>(null)
     var qrLoginDeepLinkToken by mutableStateOf<String?>(null)
@@ -101,6 +102,7 @@ internal class LinDoOverlayState {
         showFollowSheet = false
         showBadgesCenterSheet = false
         badgesCenterUsername = null
+        activeProfileSettingsGroup = null
         showAuthSheet = false
         guestLoginPrompt = null
         showCreateTopicSheet = false
@@ -127,6 +129,7 @@ internal class LinDoOverlayState {
             inspectedBadge != null ||
             inspectedUsername != null ||
             showAppIconPage ||
+            activeProfileSettingsGroup != null ||
             pendingEditDraft != null ||
             showLogoutConfirm ||
             showBadgesCenterSheet ||
@@ -169,6 +172,7 @@ internal class LinDoOverlayState {
             showDebugDiagnosticsSheet ||
             showBadgesCenterSheet ||
             showAppIconPage ||
+            activeProfileSettingsGroup != null ||
             showLogoutConfirm ||
             inspectedBadge != null ||
             inspectedUsername != null ||

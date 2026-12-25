@@ -392,7 +392,6 @@ internal fun LinearPulseLoadingFooter(
     errorText: String = LinDoCommonCopy.NETWORK_ERROR.text,
     errorIsChallenge429: Boolean = false,
     doneText: String = LinDoCommonCopy.NO_MORE.text,
-    useIconArtwork: Boolean = false,
     onRefreshAtEnd: (() -> Unit)? = null,
     isRefreshingAtEnd: Boolean = false,
     endStatusText: String? = null,
@@ -472,8 +471,7 @@ internal fun LinearPulseLoadingFooter(
             state = state,
             compact = true,
             size = 22.dp,
-            animate = isLoadingMore || isRefreshingAtEnd,
-            useIconArtwork = useIconArtwork
+            animate = isLoadingMore || isRefreshingAtEnd
         )
         Spacer(Modifier.width(6.dp))
         Text(
@@ -581,10 +579,10 @@ internal fun LinearPulseLoadingFooter(
 }
 
 /**
- * 全局统一的屏幕居中零度娘摇摆 Loading 视图
+ * 全局统一的屏幕居中品牌 Logo 轨道 Loading 视图
  */
 @Composable
-internal fun LinearShimmerTopicSkeletonList(useIconArtwork: Boolean = false) {
+internal fun LinearShimmerTopicSkeletonList() {
     val palette = LocalPalette.current
     Box(
         modifier = Modifier.fillMaxSize(),
@@ -592,8 +590,7 @@ internal fun LinearShimmerTopicSkeletonList(useIconArtwork: Boolean = false) {
     ) {
         LinDoLoadingIndicator(
             color = palette.inkSecondary,
-            label = LinDoCommonCopy.LOADING.text,
-            useIconArtwork = useIconArtwork
+            label = LinDoCommonCopy.LOADING.text
         )
     }
 }

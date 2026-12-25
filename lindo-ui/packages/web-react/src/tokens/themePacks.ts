@@ -78,6 +78,7 @@ export const LINDO_BUILTIN_THEME_PACKS: readonly LindoThemePack[] = [
     },
     "extensions": {
       "atmosphereTint": "transparent",
+      "loadingStyle": "hairline-orbit",
       "surfaceTag": "OLED"
     }
   },
@@ -132,6 +133,7 @@ export const LINDO_BUILTIN_THEME_PACKS: readonly LindoThemePack[] = [
     },
     "extensions": {
       "atmosphereTint": "rgba(217, 148, 48, 0.04)",
+      "loadingStyle": "ink-pulse",
       "surfaceTag": "PAPER"
     }
   },
@@ -201,6 +203,7 @@ export const LINDO_BUILTIN_THEME_PACKS: readonly LindoThemePack[] = [
     "extensions": {
       "atmosphereTint": "rgba(243, 182, 122, 0.05)",
       "snowAccent": "rgba(255, 255, 255, 0.52)",
+      "loadingStyle": "ember-snow",
       "surfaceTag": "SEASONAL"
     }
   }

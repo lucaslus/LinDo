@@ -15,10 +15,17 @@ export {
   unregisterLindoIcon,
   getRegisteredLindoIcon,
   applyLindoThemeOverrides,
+  supportsLindoViewTransition,
   runLindoThemeTransition,
+  parseLindoPageLoaderStyle,
   type LindoAnyIconName,
   type LindoThemeTransitionMode,
   type LindoThemeTransitionOptions,
+  type LindoPageLoaderVariant,
+  type LindoPageLoaderStyle,
+  type LindoResolvedPageLoaderStyle,
+  type LindoPageLoaderRenderContext,
+  type LindoLoadingDefaults,
   type LindoComponentDefaults,
   type LindoThemeOverrideResult,
 } from "./foundations/LindoExtensibility";
@@ -81,6 +88,11 @@ export {
   type LindoKbdProps,
 } from "./primitives/LindoFeedbackPrimitives";
 export {
+  LindoProgressBar,
+  type LindoProgressTone,
+  type LindoProgressBarProps,
+} from "./primitives/LindoProgressBar";
+export {
   LindoCategoryBadge,
   LindoTagChip,
   LindoUserTitleTag,
@@ -130,8 +142,41 @@ export {
   type LindoSelectOption,
   type LindoSelectProps,
   type LindoDatePreset,
+  type LindoDatePickerMode,
   type LindoDatePickerProps,
 } from "./forms/LindoPickers";
+export {
+  LindoFormatToolbar,
+  type LindoFormatToolbarLayout,
+  type LindoFormatAction,
+  type LindoFormatToolbarProps,
+} from "./forms/LindoFormatToolbar";
+export {
+  LindoEmojiPicker,
+  type LindoEmojiItem,
+  type LindoEmojiGroup,
+  type LindoEmojiPickerProps,
+} from "./forms/LindoEmojiPicker";
+export {
+  LindoChatComposerBar,
+  type LindoChatComposerBarProps,
+} from "./forms/LindoChatComposerBar";
+export {
+  LindoTagMultiInput,
+  type LindoTagMultiInputProps,
+} from "./forms/LindoTagMultiInput";
+export {
+  LindoSuggestionStrip,
+  type LindoSuggestionKind,
+  type LindoSuggestionPresentation,
+  type LindoSuggestionItem,
+  type LindoSuggestionStripProps,
+} from "./forms/LindoSuggestionStrip";
+export {
+  LindoDateRangeBar,
+  type LindoDateRangePreset,
+  type LindoDateRangeBarProps,
+} from "./forms/LindoDateRangeBar";
 
 // L3 · Layout, Lists, Page Chrome & Settings
 export {
@@ -156,6 +201,48 @@ export {
   type LindoFloatingGlassBarProps,
 } from "./layout/LindoNavigation";
 export {
+  LindoFullScreenPage,
+  type LindoFullScreenPageProps,
+} from "./layout/LindoFullScreenPage";
+export {
+  LindoBottomNavBar,
+  type LindoBottomNavItem,
+  type LindoBottomNavCenterAction,
+  type LindoBottomNavBarProps,
+} from "./layout/LindoBottomNavBar";
+export {
+  LindoOpenTabsBar,
+  type LindoOpenTabItem,
+  type LindoOpenTabsBarProps,
+} from "./layout/LindoOpenTabsBar";
+export {
+  LindoDataTable,
+  type LindoTableAlign,
+  type LindoTableColumn,
+  type LindoTableRow,
+  type LindoDataTableProps,
+} from "./layout/LindoDataTable";
+export {
+  LindoAccordion,
+  type LindoAccordionItem,
+  type LindoAccordionProps,
+} from "./layout/LindoAccordion";
+export {
+  LindoSideRail,
+  type LindoSideRailLayout,
+  type LindoSideRailItem,
+  type LindoSideRailPrimaryAction,
+  type LindoSideRailProps,
+} from "./layout/LindoSideRail";
+export {
+  LindoPullRefreshContainer,
+  type LindoPullRefreshContainerProps,
+} from "./layout/LindoPullRefreshContainer";
+export {
+  LindoQuickEntryTile,
+  type LindoQuickEntryTileProps,
+} from "./layout/LindoQuickEntryTile";
+export {
   LindoPageTopBar,
   LindoSettingActionRow,
   LindoMetricStrip,
@@ -164,6 +251,7 @@ export {
   type LindoPageTopBarProps,
   type LindoSettingActionRowProps,
   type LindoMetricItem,
+  type LindoMetricStripLayout,
   type LindoMetricStripProps,
   type LindoReorderableItem,
   type LindoReorderableListProps,
@@ -185,6 +273,7 @@ export {
 export {
   LindoPopoverMenu,
   LindoTooltip,
+  type LindoAnchorPoint,
   type LindoMenuItem,
   type LindoPopoverMenuProps,
   type LindoTooltipProps,
@@ -199,6 +288,7 @@ export {
   type LindoStatusBannerProps,
   type LindoEmptyStateProps,
   type LindoToastItem,
+  type LindoToastPosition,
   type LindoToastHostProps,
   type LindoBottomOverlaySlot,
   type LindoBottomOverlayStackProps,
@@ -207,11 +297,49 @@ export {
   LindoLoadStateFooter,
   LindoLoadFailure,
   LindoExternalLinkDialog,
+  LindoPageLoader,
   type LindoLoadFooterState,
   type LindoLoadStateFooterProps,
+  type LindoLoadFailureVariant,
   type LindoLoadFailureProps,
+  type LindoExternalLinkTier,
   type LindoExternalLinkDialogProps,
+  type LindoPageLoaderProps,
 } from "./overlays/LindoLoadAndSafety";
+export {
+  LindoUploadStatusBar,
+  type LindoUploadStatus,
+  type LindoUploadStatusBarProps,
+} from "./overlays/LindoUploadStatusBar";
+export {
+  LindoNewItemsPill,
+  type LindoNewItemsDirection,
+  type LindoNewItemsTone,
+  type LindoNewItemsPillProps,
+} from "./overlays/LindoNewItemsPill";
+export {
+  LindoInTopicFindBar,
+  type LindoInTopicFindBarProps,
+} from "./overlays/LindoInTopicFindBar";
+export {
+  LindoFloatingEdgeFab,
+  type LindoFabEdge,
+  type LindoFloatingEdgeFabProps,
+} from "./overlays/LindoFloatingEdgeFab";
+export {
+  LindoEarlierRepliesDivider,
+  type LindoEarlierRepliesState,
+  type LindoEarlierRepliesDividerProps,
+} from "./overlays/LindoEarlierRepliesDivider";
+export {
+  LindoActionSheet,
+  type LindoActionSheetItem,
+  type LindoActionSheetProps,
+} from "./overlays/LindoActionSheet";
+export {
+  LindoInlineConfirmBar,
+  type LindoInlineConfirmBarProps,
+} from "./overlays/LindoInlineConfirmBar";
 
 // L5 · Lindo Community Reading Patterns
 export {
@@ -230,6 +358,7 @@ export {
   LindoContentBlock,
   LindoSelectionQuoteBar,
   type LindoContentBlockKind,
+  type LindoCalloutTone,
   type LindoContentBlockProps,
   type LindoSelectionQuoteBarProps,
 } from "./patterns/LindoContentBlock";
@@ -238,10 +367,18 @@ export {
   LindoTopicRow,
   LindoImageLightbox,
   type LindoFloorReaction,
+  type LindoFloorActionBarSize,
   type LindoFloorActionBarProps,
+  type LindoTopicWatchingLevel,
   type LindoTopicRowProps,
+  type LindoLightboxImage,
   type LindoImageLightboxProps,
 } from "./patterns/LindoCommunityReading";
+export {
+  LindoUserIdentityLockup,
+  type LindoUserLockupVariant,
+  type LindoUserIdentityLockupProps,
+} from "./patterns/LindoUserIdentityLockup";
 export {
   LindoBoostPill,
   LindoBoostStrip,
@@ -251,6 +388,80 @@ export {
   type LindoBoostStripProps,
   type LindoBoostComposerProps,
 } from "./patterns/LindoBoost";
+export {
+  LindoFloorScrubberRail,
+  type LindoFloorScrubberVariant,
+  type LindoFloorScrubberRailProps,
+} from "./patterns/LindoFloorScrubberRail";
+export {
+  LindoPollCard,
+  type LindoPollOption,
+  type LindoPollCardProps,
+} from "./patterns/LindoPollCard";
+export {
+  LindoInlineQuoteCard,
+  type LindoInlineQuoteCardProps,
+} from "./patterns/LindoInlineQuoteCard";
+export {
+  LindoChatBubble,
+  type LindoChatReplyPreview,
+  type LindoChatMessageStatus,
+  type LindoChatBubbleProps,
+} from "./patterns/LindoChatBubble";
+export {
+  LindoTypographyPanel,
+  type LindoReaderFontFamily,
+  type LindoReaderWidth,
+  type LindoReaderPaperTheme,
+  type LindoTypographyPanelProps,
+} from "./patterns/LindoTypographyPanel";
+export {
+  LindoTocPanel,
+  type LindoTocHeading,
+  type LindoTocPanelProps,
+} from "./patterns/LindoTocPanel";
+export {
+  LindoRevisionDiffView,
+  type LindoDiffSegmentKind,
+  type LindoDiffSegment,
+  type LindoRevisionDiffViewProps,
+} from "./patterns/LindoRevisionDiffView";
+export {
+  LindoPostHeaderLine,
+  type LindoPostHeaderLineProps,
+} from "./patterns/LindoPostHeaderLine";
+export {
+  LindoPinnedTopicsBar,
+  type LindoPinnedTopicItem,
+  type LindoPinnedTopicsBarProps,
+} from "./patterns/LindoPinnedTopicsBar";
+export {
+  LindoTopicMapStrip,
+  type LindoTopicParticipant,
+  type LindoTopicPopularLink,
+  type LindoTopicMapStripProps,
+} from "./patterns/LindoTopicMapStrip";
+export {
+  LindoReactionPicker,
+  type LindoReactionOption,
+  type LindoReactionPickerProps,
+} from "./patterns/LindoReactionPicker";
+export {
+  LindoFileAttachmentCard,
+  type LindoAttachmentKind,
+  type LindoAttachmentState,
+  type LindoFileAttachmentCardProps,
+} from "./patterns/LindoFileAttachmentCard";
+export {
+  LindoActivityRow,
+  type LindoActivityRowProps,
+} from "./patterns/LindoActivityRow";
+export {
+  LindoShortcutGuide,
+  type LindoShortcutEntry,
+  type LindoShortcutGroup,
+  type LindoShortcutGuideProps,
+} from "./patterns/LindoShortcutGuide";
 
 // Clean unprefixed aliases for ergonomic Web/React imports
 export {
@@ -262,6 +473,12 @@ export {
   LindoChip as Chip,
 } from "./primitives/LindoBadge";
 export { LindoAvatar as Avatar } from "./primitives/LindoAvatar";
+export { LindoProgressBar as ProgressBar } from "./primitives/LindoProgressBar";
+export { LindoFormatToolbar as FormatToolbar } from "./forms/LindoFormatToolbar";
+export { LindoFullScreenPage as FullScreenPage } from "./layout/LindoFullScreenPage";
+export { LindoBottomNavBar as BottomNavBar } from "./layout/LindoBottomNavBar";
+export { LindoUploadStatusBar as UploadStatusBar } from "./overlays/LindoUploadStatusBar";
+export { LindoUserIdentityLockup as UserIdentityLockup } from "./patterns/LindoUserIdentityLockup";
 export {
   LindoCategoryBadge as CategoryBadge,
   LindoTagChip as TagChip,
@@ -322,9 +539,41 @@ export {
   LindoLoadStateFooter as LoadStateFooter,
   LindoLoadFailure as LoadFailure,
   LindoExternalLinkDialog as ExternalLinkDialog,
+  LindoPageLoader as PageLoader,
 } from "./overlays/LindoLoadAndSafety";
 export {
   LindoBoostPill as BoostPill,
   LindoBoostStrip as BoostStrip,
   LindoBoostComposer as BoostComposer,
 } from "./patterns/LindoBoost";
+export { LindoFloorScrubberRail as FloorScrubberRail } from "./patterns/LindoFloorScrubberRail";
+export { LindoOpenTabsBar as OpenTabsBar } from "./layout/LindoOpenTabsBar";
+export { LindoPollCard as PollCard } from "./patterns/LindoPollCard";
+export { LindoEmojiPicker as EmojiPicker } from "./forms/LindoEmojiPicker";
+export { LindoInlineQuoteCard as InlineQuoteCard } from "./patterns/LindoInlineQuoteCard";
+export { LindoChatBubble as ChatBubble } from "./patterns/LindoChatBubble";
+export { LindoChatComposerBar as ChatComposerBar } from "./forms/LindoChatComposerBar";
+export { LindoNewItemsPill as NewItemsPill } from "./overlays/LindoNewItemsPill";
+export { LindoTagMultiInput as TagMultiInput } from "./forms/LindoTagMultiInput";
+export { LindoTypographyPanel as TypographyPanel } from "./patterns/LindoTypographyPanel";
+export { LindoTocPanel as TocPanel } from "./patterns/LindoTocPanel";
+export { LindoRevisionDiffView as RevisionDiffView } from "./patterns/LindoRevisionDiffView";
+export { LindoSuggestionStrip as SuggestionStrip } from "./forms/LindoSuggestionStrip";
+export { LindoDataTable as DataTable } from "./layout/LindoDataTable";
+export { LindoAccordion as Accordion } from "./layout/LindoAccordion";
+export { LindoPostHeaderLine as PostHeaderLine } from "./patterns/LindoPostHeaderLine";
+export { LindoInTopicFindBar as InTopicFindBar } from "./overlays/LindoInTopicFindBar";
+export { LindoSideRail as SideRail } from "./layout/LindoSideRail";
+export { LindoFloatingEdgeFab as FloatingEdgeFab } from "./overlays/LindoFloatingEdgeFab";
+export { LindoPinnedTopicsBar as PinnedTopicsBar } from "./patterns/LindoPinnedTopicsBar";
+export { LindoEarlierRepliesDivider as EarlierRepliesDivider } from "./overlays/LindoEarlierRepliesDivider";
+export { LindoPullRefreshContainer as PullRefreshContainer } from "./layout/LindoPullRefreshContainer";
+export { LindoDateRangeBar as DateRangeBar } from "./forms/LindoDateRangeBar";
+export { LindoTopicMapStrip as TopicMapStrip } from "./patterns/LindoTopicMapStrip";
+export { LindoActionSheet as ActionSheet } from "./overlays/LindoActionSheet";
+export { LindoReactionPicker as ReactionPicker } from "./patterns/LindoReactionPicker";
+export { LindoFileAttachmentCard as FileAttachmentCard } from "./patterns/LindoFileAttachmentCard";
+export { LindoInlineConfirmBar as InlineConfirmBar } from "./overlays/LindoInlineConfirmBar";
+export { LindoActivityRow as ActivityRow } from "./patterns/LindoActivityRow";
+export { LindoQuickEntryTile as QuickEntryTile } from "./layout/LindoQuickEntryTile";
+export { LindoShortcutGuide as ShortcutGuide } from "./patterns/LindoShortcutGuide";

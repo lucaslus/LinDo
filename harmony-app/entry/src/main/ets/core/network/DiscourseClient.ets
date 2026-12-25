@@ -75,6 +75,7 @@ import {
 
 import {
   ApiResult,
+  BookmarkPageResult,
   buildCustomRangeTopSearchQuery,
   CustomRangeTopCacheEntry,
   SearchCache,
@@ -98,6 +99,7 @@ import { SearchService } from './discourse/SearchService';
 import { AuthExchangeService } from './discourse/AuthExchangeService';
 export {
   ApiResult,
+  BookmarkPageResult,
   buildCustomRangeTopSearchQuery,
   DraftLookup,
   FeedPageResult,
@@ -869,9 +871,11 @@ export class DiscourseClient {
 
     const detail: TopicDetail = new TopicDetail();
     detail.id = readNum(root, 'id', topicId);
-    const rawFancy: string = stripHtmlToPlainText(readStr(root, 'fancyTitle', '')).trim();
+    const rawFancyHtml: string = readStr(root, 'fancyTitle', '').trim();
+    const rawFancy: string = stripHtmlToPlainText(rawFancyHtml).trim();
     const rawPlain: string = readStr(root, 'title', '').trim();
     detail.title = rawPlain.length > 0 ? rawPlain : rawFancy;
+    detail.fancyTitle = rawFancyHtml;
     detail.slug = readStr(root, 'slug', '');
     detail.categoryId = readNum(root, 'categoryId', 0);
     const cachedCat: CategoryMeta | undefined = DiscourseClient.categoryCache.get(detail.categoryId);
@@ -1488,7 +1492,9 @@ export class DiscourseClient {
     for (let i = 0; i < keys.length; i++) {
       effectiveParams[keys[i]] = params[keys[i]];
     }
-    if (isReadOp && !isBgOp &&
+    const isInteractiveSearchOp: boolean =
+      op === 'search_community' || op === 'search_directory_users';
+    if (isReadOp && (!isBgOp || isInteractiveSearchOp) &&
       params['forceRetry'] === undefined &&
       bridge.consumeForceRetryFlag(false)) {
       effectiveParams['forceRetry'] = true;
@@ -1511,6 +1517,24 @@ export class DiscourseClient {
         ? fallbackExecutor
         : (spec: DiscourseHttpSpec) => DiscourseClient.executeDiscourseSpecFallback(spec)
     );
+    if (
+      !res.ok &&
+      (!isBgOp || isInteractiveSearchOp) &&
+      res.errorCode !== 'aborted' &&
+      res.errorCode !== 'app_paused' &&
+      res.errorCode !== 'stale_session'
+    ) {
+      DiagnosticLogger.warn(
+        'NETWORK',
+        'DiscourseCall',
+        'op=' + op +
+          ' status=' + res.status.toString() +
+          ' code=' + res.errorCode +
+          (res.isChallenge ? ' challenge=true' : '') +
+          (res.isUnauthenticated ? ' unauth=true' : '') +
+          (res.rateLimitedMs !== undefined && res.rateLimitedMs > 0 ? (' retryMs=' + res.rateLimitedMs.toString()) : '')
+      );
+    }
     if (bridge.getSessionGen() !== entryGen || bridge.isSigningIn()) {
       // Never turn an already-committed write (`res.ok`) into a fake failure that prompts reposting.
       if (!isReadOp && res.ok) {
@@ -1726,7 +1750,7 @@ export class DiscourseClient {
       if (upRes.authRequired || upRes.errorMessage.includes('登录')) {
         return new ApiResult<number>(false, null, upRes.status, '已导出，登录状态异常，请重新登录后再发送', false, true);
       }
-      return new ApiResult<number>(false, null, upRes.status, '已导出，未发送');
+      return new ApiResult<number>(false, null, upRes.status, '已导出，附件上传失败，未发送');
     }
     const chatReferer: string = DiscourseClient.BASE_URL + '/chat/c/-/' + channelId.toString();
     const msgHeaders: Map<string, string> = new Map<string, string>();
@@ -2357,14 +2381,14 @@ export class DiscourseClient {
     return new ApiResult<UserActivityRow[]>(true, items, res.status);
   }
 
-  static async fetchUserBookmarks(username: string, page: number): Promise<ApiResult<BookmarkRowItem[]>> {
+  static async fetchUserBookmarksPage(username: string, page: number): Promise<ApiResult<BookmarkPageResult>> {
     const params: Record<string, Object> = {};
     params['username'] = username;
     params['page'] = Math.max(0, page);
     params['omitPageZero'] = false;
     const res: DiscourseCallResult = await DiscourseClient.callDiscourse('fetch_user_bookmarks', params);
     if (!res.ok) {
-      return DiscourseClient.discourseFailureToApiResult<BookmarkRowItem[]>(res, '加载书签列表失败');
+      return DiscourseClient.discourseFailureToApiResult<BookmarkPageResult>(res, '加载书签列表失败');
     }
     const root: Record<string, Object> | null = asRecord(res.data);
     const raw: Object[] = asArray(root !== null ? root['bookmarks'] : null);
@@ -2381,6 +2405,7 @@ export class DiscourseClient {
       b.topicId = readPositiveNum(rec, 'topicId', b.bookmarkableType === 'Topic' ? b.bookmarkableId : 0);
       b.postNumber = readPositiveNum(rec, 'postNumber', 1);
       b.title = readStr(rec, 'title', '');
+      b.fancyTitle = readStr(rec, 'fancyTitle', '');
       b.excerpt = readStr(rec, 'excerpt', '');
       b.name = readStr(rec, 'name', '');
       b.reminderAtIso = readStr(rec, 'reminderAt', '');
@@ -2389,7 +2414,25 @@ export class DiscourseClient {
       b.avatarTemplate = readStr(rec, 'avatarTemplate', '');
       items.push(b);
     }
-    return new ApiResult<BookmarkRowItem[]>(true, items, res.status);
+    const out: BookmarkPageResult = new BookmarkPageResult();
+    out.items = items;
+    out.hasMore = readBool(root, 'hasMore', items.length >= 20);
+    return new ApiResult<BookmarkPageResult>(true, out, res.status);
+  }
+
+  static async fetchUserBookmarks(username: string, page: number): Promise<ApiResult<BookmarkRowItem[]>> {
+    const res: ApiResult<BookmarkPageResult> = await DiscourseClient.fetchUserBookmarksPage(username, page);
+    if (!res.ok || res.data === null) {
+      return new ApiResult<BookmarkRowItem[]>(
+        false,
+        null,
+        res.status,
+        res.errorMessage,
+        res.challengeRequired,
+        res.authRequired
+      );
+    }
+    return new ApiResult<BookmarkRowItem[]>(true, res.data.items, res.status);
   }
 
   static async fetchUserBadges(username: string, isBackground: boolean = false): Promise<ApiResult<GrantedBadgeItem[]>> {
@@ -3374,13 +3417,22 @@ export class DiscourseClient {
   }
 
   private static async searchDirectoryUsersSilent(term: string, limit: number): Promise<TopicUser[]> {
-    const result: ApiResult<GlobalSearchBundle> = await DiscourseClient.searchDirectoryUsers(term, limit);
+    const result: ApiResult<GlobalSearchBundle> = await DiscourseClient.searchDirectoryUsers(term, limit, false);
     return result.data?.users ?? [];
   }
 
-  // Combined search can ignore directory failures. The user tab needs a retry state.
-  static searchDirectoryUsers(term: string, limit: number = 20): Promise<ApiResult<GlobalSearchBundle>> {
-    return SearchService.searchDirectoryUsers(term, limit, (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params));
+  // Combined search can ignore directory failures. The user tab needs a retry/verify state.
+  static searchDirectoryUsers(
+    term: string,
+    limit: number = 20,
+    surfaceChallenge: boolean = false
+  ): Promise<ApiResult<GlobalSearchBundle>> {
+    return SearchService.searchDirectoryUsers(
+      term,
+      limit,
+      (op: string, params: Record<string, Object>) => DiscourseClient.callDiscourse(op, params),
+      surfaceChallenge
+    );
   }
 
   private static extractErrorMessage(resp: BridgeHttpResponse): string {

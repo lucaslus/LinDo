@@ -13,6 +13,7 @@ import { LengthMetrics } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { inputMethod } from '@kit.IMEKit';
 import { PostFloorCard } from '../components/PostFloorCard';
+import { TopicTitleText } from '../components/TopicTitleText';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import {
   CategoryMeta,
@@ -64,6 +65,7 @@ import { LinDoIcon } from '../components/LinDoIcon';
 import { BadgeDetailBottomSheet, SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { EarlierRepliesControl, EarlierRepliesLoadingPill } from '../ui/EarlierRepliesControl';
 import { LinDoLoadingIndicator, LinDoMascot, LinDoStatusNotice, LinDoWaveDots } from '../ui/LinDoMascot';
+import { AppIconArtworkKey } from '../ui/LinDoAppIcon';
 import { ReaderEmptyState } from '../ui/ReaderEmptyState';
 import { BookmarkEditorDialog, BookmarkEditorTarget } from '../ui/BookmarkEditorDialog';
 import {
@@ -190,6 +192,7 @@ export struct TopicDetailView {
   @Prop keepOpenTopics: boolean = false;
   @Prop openTopics: OpenTopicTabEntry[] = [];
   @Prop @Watch('syncPostDataSource') enableAnimations: boolean = true;
+  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
   @Prop @Watch('onAuthOwnerChanged') isLoggedIn: boolean = false;
   @Prop @Watch('syncPostDataSource') isStaffUser: boolean = false;
   @Prop @Watch('syncPostDataSource') currentUserId: number = 0;
@@ -3611,12 +3614,15 @@ export struct TopicDetailView {
           palette: this.palette
         })
         Column({ space: 3 }) {
-          Text(LinuxDoEmojiCatalog.replaceShortcodesInText(st.title))
-            .fontSize(14 * this.fontScale)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.palette.inkPrimary)
-            .maxLines(2)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          TopicTitleText({
+            title: st.title,
+            fancyTitle: st.fancyTitle,
+            fontSizeVp: 14 * this.fontScale,
+            fontWeightVal: FontWeight.Medium,
+            lineHeightVp: 20 * this.fontScale,
+            fontColorVal: this.palette.inkPrimary,
+            maxLinesVal: 2
+          })
             .width('100%')
 
           Text(this.suggestedCategoryLabel(st) + ' · ' + Math.max(0, st.postsCount - 1).toString() + ' 回复')
@@ -3672,8 +3678,7 @@ export struct TopicDetailView {
             compact: true,
             sizeVp: 22,
             animate: true,
-            enableAnimations: this.enableAnimations,
-            useIconArtwork: true
+            enableAnimations: this.enableAnimations
           })
           Text(this.filterSwitching ? '切换筛选…' : '加载中…')
             .fontSize(12.2)
@@ -3728,8 +3733,7 @@ export struct TopicDetailView {
               state: 'empty',
               compact: true,
               sizeVp: 20,
-              animate: false,
-              useIconArtwork: true
+              animate: false
             })
             Column().width(7)
             if (this.filterMode === 'only_op') {
@@ -3794,8 +3798,7 @@ export struct TopicDetailView {
               compact: true,
               sizeVp: 22,
               animate: this.tailRefreshing,
-              enableAnimations: this.enableAnimations,
-              useIconArtwork: true
+              enableAnimations: this.enableAnimations
             })
             Text(
               this.tailRefreshing
@@ -3907,7 +3910,8 @@ export struct TopicDetailView {
               label: LinDoCopy.LOADING,
               palette: this.palette,
               enableAnimations: this.enableAnimations,
-              compact: false
+              compact: false,
+              appIconArtwork: this.appIconArtwork
             })
           }
           .layoutWeight(1)
@@ -3953,7 +3957,7 @@ export struct TopicDetailView {
           .alignItems(HorizontalAlign.Center)
         } else if (this.detail === null) {
           Stack({ alignContent: Alignment.TopStart }) {
-            ReaderEmptyState({ palette: this.palette })
+            ReaderEmptyState({ palette: this.palette, appIconArtwork: this.appIconArtwork })
             if (this.isWideSplit && !(this.keepOpenTopics && this.openTopics.length > 0)) {
               Stack() {
                 this.titleCapsuleBackground(42, 21)
@@ -4840,8 +4844,7 @@ export struct TopicDetailView {
                 compact: true,
                 sizeVp: 20,
                 animate: this.isPullOverlayActive(),
-                enableAnimations: this.enableAnimations,
-                useIconArtwork: true
+                enableAnimations: this.enableAnimations
               })
               Text(this.pullOverlayLabel())
                 .fontSize(12)
@@ -5424,12 +5427,16 @@ export struct TopicDetailView {
   private topicHeaderCard() {
     if (this.detail !== null) {
       Column({ space: 10 }) {
-        Text(this.displayTopicTitle())
-          .fontSize(19.5 * this.fontScale)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.readerPalette().inkPrimary)
-          .lineHeight(27 * this.fontScale)
-          .copyOption(CopyOptions.LocalDevice)
+        TopicTitleText({
+          title: this.detail.title,
+          fancyTitle: this.detail.fancyTitle,
+          fontSizeVp: 19.5 * this.fontScale,
+          fontWeightVal: FontWeight.Bold,
+          lineHeightVp: 27 * this.fontScale,
+          fontColorVal: this.readerPalette().inkPrimary,
+          maxLinesVal: 0,
+          allowCopy: true
+        })
 
         Flex({ wrap: FlexWrap.Wrap }) {
           if (this.detail.categoryName.length > 0) {

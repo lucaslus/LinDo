@@ -33,3 +33,11 @@
 - `Spinner`：纯细线旋转弧（`14 / 18 / 24`），`reduceMotion` 下改为低频稳态指示；**绝不放零度娘**。
 - `Skeleton`：`subtleSurface` 低对比占位条，禁止高对比刺眼扫光。
 - `Kbd`：仅桌面/外接键盘场景显示，等宽字体 `11.5–12` + `subtleSurface` + `0.5 hairline` + `radius.xs`。
+
+## 7. `ProgressBar` (`LD-PROGRESS`)
+- 确定性（`progress ∈ [0, 1]`）与不确定性（`null / < 0`）线性进度条；轨道 `subtleSurface` / `tonalPill`，填充按语义 `tone`（`accent` / `success` / `warning` / `danger` / `neutral`）着色，默认高 `4`，轻量模式收敛为直角。
+- 可选顶部 `label` 与右侧 `showPercent`（强制 `tabular-nums`）；不确定性扫光遵守 `reduceMotion`，鸿蒙端复用 `LindoSharedMotionTicker`。
+
+## 8. `RefreshButton` (`LD-REFRESH-BTN` · `LD-211` 功能性转圈契约)
+- 区分「功能性加载反馈转圈（刷新按钮 `keepSpinOnReduceMotion = true` 默认常转）」与「装饰性循环动画（随 `reduceMotion` 关闭）」：`shouldAnimate = (animated ?? defaults.loadingAnimated) && (keepSpinOnReduceMotion || !reduceMotion)`。
+- 支持 `resetKey` 变更时立即清空短暂 `Check` 回执，并四端统一 `size`/`buttonSize`（移动端外层热区恒 `≥ 44`）。

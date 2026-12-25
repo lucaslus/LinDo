@@ -17,32 +17,42 @@ export struct LindoSpinner {
   @Prop sizeVp: number = 16;
   @Prop color: string = '';
   @Prop label: string = '加载中';
+  @Prop animated: boolean = true;
+
+  private effectiveAnimated(): boolean {
+    return !this.theme.reduceMotion && this.animated && this.theme.defaults.loadingAnimated;
+  }
 
   build() {
     LoadingProgress()
       .width(this.sizeVp)
       .height(this.sizeVp)
       .color(this.color.length > 0 ? this.color : this.theme.palette.surface.inkSecondary)
-      .enableLoading(!this.theme.reduceMotion)
+      .enableLoading(this.effectiveAnimated())
       .accessibilityText(this.label)
   }
 }
 
 /**
  * LD-SKELETON: Calm low-contrast skeleton placeholder using the process-wide `LindoSharedMotionTicker`
- * (zero per-instance `setInterval`) and reacting live to runtime `reduceMotion` toggles.
+ * (zero per-instance `setInterval`) and reacting live to runtime `reduceMotion` and `animated` toggles.
  */
 @Component
 export struct LindoSkeleton {
   @Consume('lindoTheme') @Watch('syncPulseSubscription') theme: LindoThemeState;
   @Prop heightVp: number = 12;
   @Prop widthVp: number = 0;
+  @Prop @Watch('syncPulseSubscription') animated: boolean = true;
 
   @State private pulseHigh: boolean = false;
   private subscribed: boolean = false;
   private pulseTick: () => void = () => {
     this.pulseHigh = !this.pulseHigh;
   };
+
+  private effectiveAnimated(): boolean {
+    return !this.theme.reduceMotion && this.animated && this.theme.defaults.loadingAnimated;
+  }
 
   aboutToAppear(): void {
     this.syncPulseSubscription();
@@ -60,7 +70,7 @@ export struct LindoSkeleton {
   }
 
   private syncPulseSubscription(): void {
-    if (this.theme.reduceMotion) {
+    if (!this.effectiveAnimated()) {
       this.unsubscribePulse();
       this.pulseHigh = false;
     } else if (!this.subscribed) {
@@ -77,13 +87,13 @@ export struct LindoSkeleton {
       .backgroundColor(
         lindoWithAlpha(
           this.theme.palette.surface.tonalPill,
-          this.theme.reduceMotion ? 0.72 : (this.pulseHigh ? 0.92 : 0.48)
+          !this.effectiveAnimated() ? 0.72 : (this.pulseHigh ? 0.92 : 0.48)
         )
       )
       .animation(
-        this.theme.reduceMotion
+        !this.effectiveAnimated()
           ? undefined
-          : { duration: 850, curve: Curve.EaseInOut }
+          : { duration: LindoMetrics.MOTION_SKELETON_PULSE_MS - 50, curve: Curve.EaseInOut }
       )
       .accessibilityLevel('no')
   }

@@ -6,6 +6,7 @@
 // Targeted test:  bash scripts/run_harmony_tests.sh --local
 
 import {
+  BookmarkRowItem,
   CategoryMeta,
   CloudDraftItem,
   FeedSortKey,
@@ -90,6 +91,11 @@ export class FeedPageResult {
 export class NotificationPageResult {
   items: NotificationItem[] = [];
   nextPageUrl: string = '';
+}
+
+export class BookmarkPageResult {
+  items: BookmarkRowItem[] = [];
+  hasMore: boolean = false;
 }
 
 export class GlobalSearchBundle {

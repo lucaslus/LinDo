@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -52,6 +53,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -481,14 +483,23 @@ internal fun LinDoSettingRow(
             modifier = Modifier.weight(1f)
         )
         if (trailing != null) {
-            trailing()
+            Spacer(modifier = Modifier.width(8.dp))
+            Row(
+                modifier = Modifier.widthIn(max = 176.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                trailing()
+            }
         } else {
             if (!value.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = value,
                     fontSize = LinDoTokens.Sub,
                     color = palette.inkTertiary,
-                    maxLines = 1
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.widthIn(max = 148.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
             }
@@ -515,6 +526,7 @@ internal fun LinDoPageTopBar(
     onBack: () -> Unit,
     subtitle: String? = null,
     navigationIcon: ImageVector = LinDoIcons.ArrowLeft,
+    backButtonTestTag: String? = null,
     titleLeading: (@Composable () -> Unit)? = null,
     trailingContent: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit = {}
 ) {
@@ -531,7 +543,10 @@ internal fun LinDoPageTopBar(
                 .padding(start = 4.dp, end = 12.dp, top = 2.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onBack) {
+            IconButton(
+                onClick = onBack,
+                modifier = if (backButtonTestTag != null) Modifier.testTag(backButtonTestTag) else Modifier
+            ) {
                 Icon(
                     imageVector = navigationIcon,
                     contentDescription = LinDoCommonCopy.BACK.text,
@@ -752,7 +767,7 @@ internal fun GoogleAccountRingAvatar(
             primaryGroupName = primaryGroupName,
             size = avatarSize,
             flair = flair,
-            enableAnimations = LocalLinDoAnimations.current
+            enableAnimations = LocalLinDoHeavyEffects.current
         )
     }
 }

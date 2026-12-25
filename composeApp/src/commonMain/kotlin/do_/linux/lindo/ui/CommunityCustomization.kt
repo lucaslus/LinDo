@@ -327,10 +327,10 @@ internal fun AppearanceMotionSwitchesSection(
 
     SettingsToggleRow(
         icon = LinDoIcons.Sparkles,
-        title = "界面过渡与头像动效",
+        title = "动态头像与高耗能特效",
         checked = if (palette.isLightweight) false else enableAnimations,
         statusNote = if (palette.isLightweight) "轻量主题下已关闭" else null,
-        info = "开启页面切换过渡动画，并在浏览停留时展示动态头像与等级光环；轻量主题下会自动关闭以减少资源消耗。",
+        info = "开启列表与个人页的动态头像（GIF/WebP）、图片加载扫光等高耗能特效（默认关闭以省电降耗）；基础界面过渡与加载动画默认保持开启。",
         enabled = !palette.isLightweight
     ) {
         if (it != enableAnimations) onToggleAnimations()
@@ -373,39 +373,32 @@ internal fun ReadingPreferencesSwitchesSection() {
         "classic_expanded" -> "楼中楼（展开）"
         else -> "楼中楼（按需）"
     }
-    ExpandableSetting(LinDoIcons.MessageCircle, "回复展示方式", replyModeLabel) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsChoices(
-                options = listOf("classic_collapsed", "classic_expanded", "flat"),
-                selected = replyModeKey,
-                label = {
-                    when (it) {
-                        "flat" -> "按楼层平铺"
-                        "classic_expanded" -> "楼中楼（展开）"
-                        else -> "楼中楼（按需）"
-                    }
-                },
-                fillRow = true,
-                onSelect = { next ->
-                    CommunityCustomization.update(
-                        prefs.copy(
-                            flatPostStreamLayout = next == "flat",
-                            expandFloorRepliesByDefault = next == "classic_expanded"
-                        )
-                    )
+    ExpandableSetting(
+        icon = LinDoIcons.MessageCircle,
+        title = "回复展示方式",
+        value = replyModeLabel,
+        info = "楼中楼（按需/展开）保留全部主楼层完整不消失，并在父楼下方展示关联子回复串；按楼层平铺则严格按 #1 到末楼顺序展示。"
+    ) {
+        SettingsChoices(
+            options = listOf("classic_collapsed", "classic_expanded", "flat"),
+            selected = replyModeKey,
+            label = {
+                when (it) {
+                    "flat" -> "按楼层平铺"
+                    "classic_expanded" -> "楼中楼（展开）"
+                    else -> "楼中楼（按需）"
                 }
-            )
-            Text(
-                text = when (replyModeKey) {
-                    "flat" -> "严格按 #1 到末楼顺序平铺展示，不折叠子回复；点按引用条可原地查看原楼。"
-                    "classic_expanded" -> "保留全部主楼层完整不消失，并在每层父楼下方自动展开关联子回复串。"
-                    else -> "保留全部主楼层完整不消失，需要查看某层子回复时点按展开（默认）。"
-                },
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.inkTertiary
-            )
-        }
+            },
+            fillRow = true,
+            onSelect = { next ->
+                CommunityCustomization.update(
+                    prefs.copy(
+                        flatPostStreamLayout = next == "flat",
+                        expandFloorRepliesByDefault = next == "classic_expanded"
+                    )
+                )
+            }
+        )
     }
 
     val immersiveModeKey = when {
@@ -418,39 +411,32 @@ internal fun ReadingPreferencesSwitchesSection() {
         "quick" -> "快捷按钮"
         else -> "菜单开启"
     }
-    ExpandableSetting(LinDoIcons.BookOpen, "沉浸阅读模式", immersiveModeLabel) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsChoices(
-                options = listOf("menu_only", "quick", "default_on"),
-                selected = immersiveModeKey,
-                label = {
-                    when (it) {
-                        "default_on" -> "默认开启"
-                        "quick" -> "快捷按钮"
-                        else -> "菜单开启"
-                    }
-                },
-                fillRow = true,
-                onSelect = { next ->
-                    CommunityCustomization.update(
-                        prefs.copy(
-                            quickImmersiveReader = next != "menu_only",
-                            defaultImmersiveReader = next == "default_on"
-                        )
-                    )
+    ExpandableSetting(
+        icon = LinDoIcons.BookOpen,
+        title = "沉浸阅读模式",
+        value = immersiveModeLabel,
+        info = "控制帖子详情页沉浸阅读的入口方式：默认开启将进帖自动沉浸；快捷按钮在右下角提供单手开关；菜单开启仅在顶栏更多菜单中使用。"
+    ) {
+        SettingsChoices(
+            options = listOf("menu_only", "quick", "default_on"),
+            selected = immersiveModeKey,
+            label = {
+                when (it) {
+                    "default_on" -> "默认开启"
+                    "quick" -> "快捷按钮"
+                    else -> "菜单开启"
                 }
-            )
-            Text(
-                text = when (immersiveModeKey) {
-                    "default_on" -> "打开帖子时默认进入沉浸阅读模式，并保留右下角快捷开关随时退出。"
-                    "quick" -> "在帖子右下角评论按钮左侧显示沉浸阅读快捷开关，单手一键切换。"
-                    else -> "隐藏右下角快捷按钮，仍可在顶栏「更多」菜单中使用沉浸阅读。"
-                },
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.inkTertiary
-            )
-        }
+            },
+            fillRow = true,
+            onSelect = { next ->
+                CommunityCustomization.update(
+                    prefs.copy(
+                        quickImmersiveReader = next != "menu_only",
+                        defaultImmersiveReader = next == "default_on"
+                    )
+                )
+            }
+        )
     }
 
     SettingsToggleRow(
@@ -475,39 +461,36 @@ internal fun ReadingPreferencesSwitchesSection() {
         "static" -> "静态显示"
         else -> "动态播放"
     }
-    ExpandableSetting(LinDoIcons.Edit, "楼层个人签名", sigModeLabel) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsChoices(
-                options = listOf("off", "static", "animated"),
-                selected = sigModeKey,
-                label = {
-                    when (it) {
-                        "off" -> "关闭"
-                        "static" -> "静态显示"
-                        else -> "动态播放"
-                    }
-                },
-                fillRow = true,
-                onSelect = { next ->
-                    CommunityCustomization.update(
-                        prefs.copy(
-                            showPostSignatures = next != "off",
-                            playAnimatedSignatures = next == "animated"
-                        )
-                    )
-                }
-            )
-            Text(
-                text = if (forceStaticSig && sigModeKey != "off") {
-                    "轻量主题下自动以静态方式展示签名，减少电量与资源占用。"
-                } else {
-                    "控制帖子与回复底部的个性化签名档展示与动图播放方式。"
-                },
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.inkTertiary
-            )
+    ExpandableSetting(
+        icon = LinDoIcons.Edit,
+        title = "楼层个人签名",
+        value = sigModeLabel,
+        info = if (forceStaticSig) {
+            "轻量主题下自动以静态方式展示签名，减少电量与资源占用。"
+        } else {
+            "控制帖子与回复底部的个性化签名档展示与动图播放方式。"
         }
+    ) {
+        SettingsChoices(
+            options = listOf("off", "static", "animated"),
+            selected = sigModeKey,
+            label = {
+                when (it) {
+                    "off" -> "关闭"
+                    "static" -> "静态显示"
+                    else -> "动态播放"
+                }
+            },
+            fillRow = true,
+            onSelect = { next ->
+                CommunityCustomization.update(
+                    prefs.copy(
+                        showPostSignatures = next != "off",
+                        playAnimatedSignatures = next == "animated"
+                    )
+                )
+            }
+        )
     }
 
     SettingsToggleRow(
@@ -537,31 +520,20 @@ internal fun NavigationInteractionSettingsSection() {
 
     val bookmarkModeKey = if (prefs.quickSilentBookmark) "silent" else "modal"
     ExpandableSetting(
-        LinDoIcons.Bookmark,
-        "收藏点击行为",
-        if (bookmarkModeKey == "silent") "直接收藏" else "备注与提醒"
+        icon = LinDoIcons.Bookmark,
+        title = "收藏点击行为",
+        value = if (bookmarkModeKey == "silent") "直接收藏" else "备注与提醒",
+        info = "直接收藏点击图标后立即加入书签；备注与提醒会在收藏时弹窗设置备注与定时提醒。"
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SettingsChoices(
-                options = listOf("modal", "silent"),
-                selected = bookmarkModeKey,
-                label = { if (it == "silent") "直接收藏" else "备注与提醒" },
-                fillRow = true,
-                onSelect = { next ->
-                    CommunityCustomization.update(prefs.copy(quickSilentBookmark = next == "silent"))
-                }
-            )
-            Text(
-                text = if (bookmarkModeKey == "silent") {
-                    "点击收藏图标立即加入书签；收藏后仍可在收藏列表中补充备注。"
-                } else {
-                    "点击收藏图标时弹出备注与定时提醒设置窗，方便按主题整理收藏。"
-                },
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.inkTertiary
-            )
-        }
+        SettingsChoices(
+            options = listOf("modal", "silent"),
+            selected = bookmarkModeKey,
+            label = { if (it == "silent") "直接收藏" else "备注与提醒" },
+            fillRow = true,
+            onSelect = { next ->
+                CommunityCustomization.update(prefs.copy(quickSilentBookmark = next == "silent"))
+            }
+        )
     }
 
     SettingsToggleRow(
@@ -674,6 +646,7 @@ internal fun NavigationInteractionSettingsSection() {
     }
 
     var editingDefaultFeedSort by remember { mutableStateOf(false) }
+    var defaultFeedSortInfoOpen by remember { mutableStateOf(false) }
     val activeDefaultFeedSort = DefaultFeedSortOption.fromKey(prefs.defaultFeedSort)
     Row(
         Modifier.fillMaxWidth()
@@ -687,69 +660,101 @@ internal fun NavigationInteractionSettingsSection() {
     ) {
         Icon(LinDoIcons.Flame, null, Modifier.size(20.dp), tint = palette.inkSecondary)
         Spacer(Modifier.width(6.dp))
-        Text("启动默认首页页签", fontSize = 15.sp, color = palette.inkPrimary)
+        Row(
+            Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "启动默认首页页签",
+                fontSize = 15.sp,
+                color = palette.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Spacer(Modifier.width(4.dp))
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(RoundedCornerShape(13.dp))
+                    .background(if (defaultFeedSortInfoOpen) palette.activeChipBg else Color.Transparent)
+                    .clickable(role = Role.Button) { defaultFeedSortInfoOpen = !defaultFeedSortInfoOpen }
+                    .semantics { contentDescription = "查看「启动默认首页页签」说明" },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    LinDoIcons.InfoCircle,
+                    null,
+                    Modifier.size(14.dp),
+                    tint = if (defaultFeedSortInfoOpen) palette.activeChipText else palette.inkTertiary
+                )
+            }
+        }
         Text(
             activeDefaultFeedSort.label,
-            Modifier.weight(1f), fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
+            fontSize = 13.sp, maxLines = 1, textAlign = TextAlign.End,
             overflow = TextOverflow.Ellipsis, color = palette.inkTertiary
         )
         Icon(if (editingDefaultFeedSort) LinDoIcons.ChevronUp else LinDoIcons.ChevronDown,
             null, Modifier.size(14.dp), tint = palette.inkTertiary)
     }
+    if (defaultFeedSortInfoOpen) {
+        Text(
+            text = "设置启动应用进入首页时默认打开的页签；未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。",
+            fontSize = 12.sp,
+            lineHeight = 18.sp,
+            color = palette.inkSecondary,
+            modifier = Modifier.padding(
+                start = 50.dp,
+                end = LinDoTokens.PageHorizontalPadding,
+                bottom = 10.dp
+            )
+        )
+    }
     if (editingDefaultFeedSort) {
-        Column(
+        Row(
             Modifier
                 .fillMaxWidth()
-                .padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding, bottom = 10.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                DefaultFeedSortOption.entries.forEach { option ->
-                    val active = option == activeDefaultFeedSort
-                    val segShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(7.dp)
-                    Box(
-                        Modifier
-                            .testTag("default_feed_sort_choice_${option.prefKey}")
-                            .heightIn(min = 34.dp)
-                            .clip(segShape)
-                            .background(if (active) palette.activeChipBg else palette.subtleSurface.copy(alpha = 0.7f))
-                            .then(
-                                if (palette.isLightweight) {
-                                    Modifier.border(
-                                        0.75.dp,
-                                        if (active) palette.accent.copy(alpha = 0.35f) else palette.hairline,
-                                        segShape
-                                    )
-                                } else Modifier
-                            )
-                            .semantics { selected = active }
-                            .clickable(role = Role.RadioButton) {
-                                CommunityCustomization.update(prefs.copy(defaultFeedSort = option.prefKey))
-                            }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = option.label,
-                            fontSize = 13.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) palette.activeChipText else palette.inkSecondary,
-                            maxLines = 1,
-                            softWrap = false
+            DefaultFeedSortOption.entries.forEach { option ->
+                val active = option == activeDefaultFeedSort
+                val segShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(7.dp)
+                Box(
+                    Modifier
+                        .testTag("default_feed_sort_choice_${option.prefKey}")
+                        .heightIn(min = 34.dp)
+                        .clip(segShape)
+                        .background(if (active) palette.activeChipBg else palette.subtleSurface.copy(alpha = 0.7f))
+                        .then(
+                            if (palette.isLightweight) {
+                                Modifier.border(
+                                    0.75.dp,
+                                    if (active) palette.accent.copy(alpha = 0.35f) else palette.hairline,
+                                    segShape
+                                )
+                            } else Modifier
                         )
-                    }
+                        .semantics { selected = active }
+                        .clickable(role = Role.RadioButton) {
+                            CommunityCustomization.update(prefs.copy(defaultFeedSort = option.prefKey))
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = option.label,
+                        fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (active) palette.activeChipText else palette.inkSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
-            Text(
-                text = "未登录时选择「新帖 / 未读 / 关注」会自动回退到「动态」。",
-                fontSize = 12.sp,
-                lineHeight = 17.sp,
-                color = palette.inkTertiary
-            )
         }
     }
     androidx.compose.material3.HorizontalDivider(
@@ -1088,7 +1093,8 @@ internal fun OpenTopicBar(
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.widthIn(max = 164.dp).heightIn(min = 48.dp).clickable(enabled = !active) { select(topic) }
                     .padding(start = 12.dp, end = 2.dp), contentAlignment = Alignment.CenterStart) {
-                    Text(topic.title, color = if (active) palette.brandGold else palette.inkPrimary,
+                    val plainTabTitle = resolvePlainTopicTitle(topic.title, topic.fancyTitle)
+                    Text(plainTabTitle, color = if (active) palette.brandGold else palette.inkPrimary,
                         fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 IconButton(onClick = { close(topic.id) }, modifier = Modifier.size(48.dp)) {

@@ -48,7 +48,7 @@ import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalWindowInfo
-import do_.linux.lindo.ui.LocalLinDoAnimations
+import do_.linux.lindo.ui.LocalLinDoHeavyEffects
 import do_.linux.lindo.ui.theme.LocalPalette
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -166,7 +166,7 @@ fun SmartAvatar(
     val glowPreset = remember(glowColor) { AvatarGlowPreset.fromColor(glowColor) }
     val baseMotionAllowed = !isLightweight &&
         enableAnimations &&
-        LocalLinDoAnimations.current &&
+        LocalLinDoHeavyEffects.current &&
         LocalWindowInfo.current.isWindowFocused
     // 仅在头像存在动态帧（GIF/WebP）时订阅滚动状态，光晕采用零闲置开销的静态柔和描边光环
     val motionEnabled = if (baseMotionAllowed && hasAnimated) {

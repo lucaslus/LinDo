@@ -53,6 +53,7 @@ import {
 PanelRightToggleIcon
 } from "./screenSharedPrimitives";
 import { AvatarWithFlair, classifyNotificationCategory, isReactionOrBoostNotification, notificationFallbackVerb, notificationInlineActionLabel, resolveNotificationCornerIcon, SmoothRefreshIcon } from "./sharedUi";
+import { AutoLoadMoreSentinel } from "../components/AutoLoadMoreSentinel";
 import { InPlaceNetworkSwitchBar } from "../components/InPlaceNetworkSwitchBar";
 import type { EchRoutingModePref, UserPreferences } from "../lib/types";
 export { PanelRightToggleIcon };
@@ -315,11 +316,23 @@ export const MessagesView: React.FC<{
   const messageListRequest = useRef(0);
   const hasLoadedNotifsOnceRef = useRef(false);
   const silentSyncFailedRef = useRef(false);
+  const scrollToTopAfterLoadRef = useRef(false);
   const lastAutoSyncForUnreadRef = useRef<{ unread: number; nonce: number }>({ unread: -1, nonce: -1 });
+  const snapListToTop = useCallback(() => {
+    const root = msgScrollRef.current;
+    if (!root) return;
+    root.scrollTop = 0;
+    if (typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => {
+        if (msgScrollRef.current) msgScrollRef.current.scrollTop = 0;
+      });
+    }
+  }, []);
   const loadNotifications = async (forceRefresh = false, silent = false) => {
     if (!isAuthorized) {
       hasLoadedNotifsOnceRef.current = false;
       silentSyncFailedRef.current = false;
+      scrollToTopAfterLoadRef.current = false;
       setItems([]);
       setNextNotifsUrl(null);
       setHasMoreNotifs(false);
@@ -358,8 +371,13 @@ export const MessagesView: React.FC<{
         setNextNotifsUrl(page.nextPageUrl);
         setHasMoreNotifs(Boolean(page.nextPageUrl));
       }
+      if (scrollToTopAfterLoadRef.current) {
+        scrollToTopAfterLoadRef.current = false;
+        snapListToTop();
+      }
     } catch (err: any) {
       if (generation !== messageListRequest.current) return;
+      scrollToTopAfterLoadRef.current = false;
       if (silent) {
         silentSyncFailedRef.current = true;
       } else {
@@ -423,8 +441,13 @@ export const MessagesView: React.FC<{
       setPmList(list);
       setPmPage(0);
       setPmHasMore(list.length >= 25);
+      if (scrollToTopAfterLoadRef.current) {
+        scrollToTopAfterLoadRef.current = false;
+        snapListToTop();
+      }
     } catch (err: any) {
       if (generation !== messageListRequest.current) return;
+      scrollToTopAfterLoadRef.current = false;
       loadErrorWaitingVerifyRef.current = err instanceof SiteError && err.retryReadAfterVerification;
       setLoadErrorChallenge429(err instanceof SiteError && err.isChallenge429);
       setRetryAt(serverRetryDeadline(err));
@@ -601,6 +624,10 @@ export const MessagesView: React.FC<{
     () => items.reduce((acc, item) => acc + (item.read || isPrivateNotice(item) ? 0 : 1), 0),
     [items]
   );
+  const visibleUnreadPmCount = useMemo(
+    () => pmList.reduce((acc, item) => acc + (isPrivateThreadUnread(item) ? 1 : 0), 0),
+    [pmList]
+  );
 
   useEffect(() => {
     if (subTab === "COMPOSE_PM" && isAuthorized) return;
@@ -612,6 +639,7 @@ export const MessagesView: React.FC<{
         msgScrollRef.current?.scrollTo?.({ top: resume.top });
         return;
       }
+      scrollToTopAfterLoadRef.current = true;
       void loadPms(pmBox);
     } else if (subTab === "NOTIFICATIONS") {
       const pendingNonce = notifRefreshNonce !== lastHandledNotifNonceRef.current;
@@ -627,6 +655,7 @@ export const MessagesView: React.FC<{
           nonce: notifRefreshNonce,
         };
       }
+      scrollToTopAfterLoadRef.current = true;
       void loadNotifications(shouldForceFresh);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -660,21 +689,37 @@ export const MessagesView: React.FC<{
   useEffect(() => {
     if (tabActivateNonce === lastHandledTabActivateRef.current) return;
     lastHandledTabActivateRef.current = tabActivateNonce;
-    if (!isAuthorized || subTab !== "NOTIFICATIONS" || loading) return;
+    if (!isAuthorized || subTab === "COMPOSE_PM" || subTab === "CHAT") return;
+    if (subTab === "PM") {
+      snapListToTop();
+      if (pmBox === "inbox" && pmUnreadCount > visibleUnreadPmCount) {
+        scrollToTopAfterLoadRef.current = true;
+        if (!loading) {
+          void loadPms(pmBox);
+        }
+      }
+      return;
+    }
+    snapListToTop();
     if (unreadCount > visibleUnreadCount || silentSyncFailedRef.current) {
-      lastAutoSyncForUnreadRef.current = { unread: unreadCount, nonce: notifRefreshNonce };
-      silentSyncFailedRef.current = false;
-      invalidateNotificationShortCache();
-      void loadNotifications(true, items.length > 0);
+      scrollToTopAfterLoadRef.current = true;
+      if (!loading) {
+        lastAutoSyncForUnreadRef.current = { unread: unreadCount, nonce: notifRefreshNonce };
+        silentSyncFailedRef.current = false;
+        invalidateNotificationShortCache();
+        void loadNotifications(true, items.length > 0);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabActivateNonce, isAuthorized, subTab, loading, unreadCount, visibleUnreadCount, notifRefreshNonce]);
+  }, [tabActivateNonce, isAuthorized, subTab, pmBox, loading, unreadCount, visibleUnreadCount, pmUnreadCount, visibleUnreadPmCount, notifRefreshNonce]);
 
   const lastHandledManualRefreshRef = useRef(manualRefreshNonce);
   useEffect(() => {
     if (manualRefreshNonce === lastHandledManualRefreshRef.current) return;
     lastHandledManualRefreshRef.current = manualRefreshNonce;
     if (!isAuthorized) return;
+    scrollToTopAfterLoadRef.current = true;
+    snapListToTop();
     if (subTab === "PM") {
       void loadPms(pmBox);
     } else if (subTab === "NOTIFICATIONS") {
@@ -1866,28 +1911,24 @@ export const MessagesView: React.FC<{
                   </React.Fragment>
                 );
               })}
-                {pmHasMore && (
-                  <div className="py-3 text-center">
-                    {pmLoadMoreErr && (
+                <AutoLoadMoreSentinel
+                  hasMore={pmHasMore}
+                  loading={loadingMorePms}
+                  hasError={Boolean(pmLoadMoreErr)}
+                  itemCount={pmList.length}
+                  scrollRootRef={msgScrollRef}
+                  onLoadMore={loadMorePms}
+                  idleLabel="加载更多私信"
+                  loadingLabel="正在加载更多..."
+                  retryLabel="重试加载更多私信"
+                  errorNode={
+                    pmLoadMoreErr ? (
                       <div className="mb-1 text-[11.5px]" style={{ color: "var(--error-fg)" }}>
                         {pmLoadMoreErr}
                       </div>
-                    )}
-                    <button
-                      type="button"
-                      disabled={loadingMorePms}
-                      onClick={() => void loadMorePms()}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMorePms
-                        ? "正在加载更多..."
-                        : pmLoadMoreErr
-                          ? "重试加载更多私信"
-                          : "加载更多私信"}
-                    </button>
-                  </div>
-                )}
+                    ) : null
+                  }
+                />
               </div>
             )
           ) : filteredItems.length === 0 ? (
@@ -2108,28 +2149,25 @@ export const MessagesView: React.FC<{
                 );
               })}
 
-              {hasMoreNotifs && (
-                <div className="py-3 text-center">
-                  {notifsLoadMoreErr && (
+              <AutoLoadMoreSentinel
+                hasMore={hasMoreNotifs}
+                loading={loadingMoreNotifs}
+                hasError={Boolean(notifsLoadMoreErr)}
+                itemCount={filteredItems.length}
+                scrollRootRef={msgScrollRef}
+                disableAuto={catFilter !== "ALL" && filteredItems.length < 10 && !scrolled}
+                onLoadMore={loadMoreNotifications}
+                idleLabel="加载更早通知"
+                loadingLabel="正在加载更多..."
+                retryLabel="重试加载更早通知"
+                errorNode={
+                  notifsLoadMoreErr ? (
                     <div className="mb-1 text-[11.5px]" style={{ color: "var(--error-fg)" }}>
                       {notifsLoadMoreErr}
                     </div>
-                  )}
-                  <button
-                    type="button"
-                    disabled={loadingMoreNotifs}
-                    onClick={loadMoreNotifications}
-                    className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                    style={{ color: "var(--active-chip-text)" }}
-                  >
-                    {loadingMoreNotifs
-                      ? "正在加载更多..."
-                      : notifsLoadMoreErr
-                        ? "重试加载更早通知"
-                        : "加载更早通知"}
-                  </button>
-                </div>
-              )}
+                  ) : null
+                }
+              />
             </div>
           )}
           </div>

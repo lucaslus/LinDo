@@ -54,14 +54,117 @@ test.after(() => {
   fs.rmSync(TMP_OUT, { recursive: true, force: true });
 });
 
-test("Index.ets exports all 61 registered harmonyArkui component symbols", () => {
+test("Index.ets exports all registered harmonyArkui component symbols plus Wave 1, Wave 2 & Wave 3 exports", () => {
   const registry = JSON.parse(fs.readFileSync(path.join(LINDO_UI_ROOT, "specs/component-registry.json"), "utf8"));
   const indexContent = fs.readFileSync(path.join(HAR_ROOT, "Index.ets"), "utf8");
-  assert.equal(registry.components.length, 61);
+  assert.ok(registry.components.length >= 99, `expected >= 99 registered components, got ${registry.components.length}`);
   for (const comp of registry.components) {
     const sym = comp.platforms.harmonyArkui.symbol;
     const re = new RegExp(`\\b${sym}\\b`);
     assert.ok(re.test(indexContent), `Index.ets missing exported symbol ${sym} (${comp.id})`);
+  }
+  const requiredExports = [
+    // Wave 1 P0 & types
+    "LindoProgressBar",
+    "LindoProgressTone",
+    "LindoFormatToolbar",
+    "LindoFormatAction",
+    "LindoFormatToolbarLayout",
+    "LindoUploadStatusBar",
+    "LindoUploadStatus",
+    "LindoFullScreenPage",
+    "LindoBottomNavBar",
+    "LindoBottomNavItem",
+    "LindoBottomNavCenterAction",
+    "LindoUserIdentityLockup",
+    "LindoUserLockupVariant",
+    "LindoExternalLinkTier",
+    "LindoCalloutTone",
+    "LindoModalPadding",
+    "LindoLoadFailureVariant",
+    "LindoLightboxImage",
+    "LindoToastPosition",
+    "LindoDatePickerMode",
+    "LindoSegmentLayout",
+    "LindoSectionDensity",
+    "LindoTabBadgeStyle",
+    "LindoFloorBarSize",
+    "LindoTopicWatchingLevel",
+    // Wave 2 P1 (16 components + models/enums)
+    "LindoFloorScrubberRail",
+    "LindoFloorScrubberVariant",
+    "LindoOpenTabsBar",
+    "LindoOpenTabItem",
+    "LindoPollCard",
+    "LindoPollOption",
+    "LindoEmojiPicker",
+    "LindoEmojiItem",
+    "LindoEmojiGroup",
+    "LindoInlineQuoteCard",
+    "LindoChatBubble",
+    "LindoChatReplyPreview",
+    "LindoChatMessageStatus",
+    "LindoChatComposerBar",
+    "LindoNewItemsPill",
+    "LindoNewItemsDirection",
+    "LindoNewItemsTone",
+    "LindoTagMultiInput",
+    "LindoTypographyPanel",
+    "LindoReaderFontFamily",
+    "LindoReaderWidth",
+    "LindoReaderPaperTheme",
+    "LindoTocPanel",
+    "LindoTocHeading",
+    "LindoRevisionDiffView",
+    "LindoDiffSegmentKind",
+    "LindoDiffSegment",
+    "LindoSuggestionStrip",
+    "LindoSuggestionKind",
+    "LindoSuggestionPresentation",
+    "LindoSuggestionItem",
+    "LindoDataTable",
+    "LindoTableAlign",
+    "LindoTableColumn",
+    "LindoTableRow",
+    "LindoAccordion",
+    "LindoAccordionItem",
+    "LindoPostHeaderLine",
+    // Wave 3 P2 (15 components + models/enums)
+    "LindoTokens",
+    "LindoInTopicFindBar",
+    "LindoSideRail",
+    "LindoSideRailLayout",
+    "LindoSideRailItem",
+    "LindoFloatingEdgeFab",
+    "LindoFabEdge",
+    "LindoPinnedTopicsBar",
+    "LindoPinnedTopicItem",
+    "LindoEarlierRepliesDivider",
+    "LindoEarlierRepliesState",
+    "LindoPullRefreshContainer",
+    "LindoDateRangeBar",
+    "LindoDateRangePreset",
+    "LindoTopicMapStrip",
+    "LindoTopicParticipant",
+    "LindoTopicPopularLink",
+    "LindoActionSheet",
+    "LindoActionSheetItem",
+    "LindoActionSheetItemKind",
+    "LindoReactionPicker",
+    "LindoReactionOption",
+    "LindoFileAttachmentCard",
+    "LindoAttachmentKind",
+    "LindoAttachmentState",
+    "LindoInlineConfirmBar",
+    "LindoActivityRow",
+    "LindoQuickEntryTile",
+    "LindoShortcutGuide",
+    "LindoShortcutEntry",
+    "LindoShortcutGroup"
+  ];
+  for (const sym of requiredExports) {
+    const re = new RegExp(`\\b${sym}\\b`);
+    assert.ok(re.test(indexContent), `Index.ets missing export ${sym}`);
   }
 });
 
@@ -125,6 +228,17 @@ test("Extensible ThemePack registry merges built-in and custom seasonal packs sa
   assert.equal(applied.verifyTint, "#FCD34D");
   assert.equal(applied.verifyBg, "#1B202B");
   assert.equal(Ext.LindoThemePackRegistry.extensionValue(winter, "surfaceTag"), "SEASONAL");
+  assert.equal(Ext.parseLindoPageLoaderStyle(Ext.LindoThemePackRegistry.extensionValue(winter, "loadingStyle")), "ember-snow");
+  assert.equal(
+    Ext.parseLindoPageLoaderStyle(Ext.LindoThemePackRegistry.extensionValue(Ext.LindoThemePackRegistry.findById("warm_paper"), "loadingStyle")),
+    "ink-pulse"
+  );
+  assert.equal(
+    Ext.parseLindoPageLoaderStyle(Ext.LindoThemePackRegistry.extensionValue(Ext.LindoThemePackRegistry.findById("oled_midnight"), "loadingStyle")),
+    "hairline-orbit"
+  );
+  assert.equal(Ext.parseLindoPageLoaderStyle("lantern-glow"), "lantern-glow");
+  assert.equal(Ext.parseLindoPageLoaderStyle("invalid"), undefined);
 
   // Runtime registration of future Spring Festival theme pack
   Ext.LindoThemePackRegistry.register({
@@ -360,4 +474,217 @@ test("Harmony Batch B regressions: LindoSharedMotionTicker shares single interva
     Ext.LindoIconRegistry.clearCustom();
     Ext.LindoSharedMotionTicker.reset();
   }
+});
+
+test("Loading motion tokens, component defaults, shared brand-pulse ticker & LindoPageLoader exports work cleanly", () => {
+  assert.equal(Tokens.LindoMetrics.MOTION_SPINNER_MS, 720);
+  assert.equal(Tokens.LindoMetrics.MOTION_REFRESH_SPIN_MS, 760);
+  assert.equal(Tokens.LindoMetrics.MOTION_SKELETON_PULSE_MS, 900);
+  assert.equal(Tokens.LindoMetrics.MOTION_BRAND_PULSE_MS, 1400);
+
+  assert.equal(Ext.DEFAULT_LINDO_COMPONENT_DEFAULTS.loadingAnimated, true);
+  assert.equal(Ext.DEFAULT_LINDO_COMPONENT_DEFAULTS.pageLoaderVariant, "brand");
+  assert.equal(Ext.DEFAULT_LINDO_COMPONENT_DEFAULTS.brandVariant, "auto");
+
+  const merged = Ext.mergeLindoComponentDefaults(Ext.DEFAULT_LINDO_COMPONENT_DEFAULTS, {
+    loadingAnimated: false,
+    pageLoaderVariant: "spinner",
+    brandVariant: "obsidian_gold",
+  });
+  assert.equal(merged.loadingAnimated, false);
+  assert.equal(merged.pageLoaderVariant, "spinner");
+  assert.equal(merged.brandVariant, "obsidian_gold");
+
+  Ext.LindoSharedMotionTicker.reset();
+  const bp1 = () => {};
+  const bp2 = () => {};
+  Ext.LindoSharedMotionTicker.subscribeBrandPulse(bp1);
+  Ext.LindoSharedMotionTicker.subscribeBrandPulse(bp2);
+  assert.equal(Ext.LindoSharedMotionTicker.brandPulseSubscriberCount(), 2);
+  assert.equal(Ext.LindoSharedMotionTicker.hasActiveBrandPulseTimer(), true);
+  Ext.LindoSharedMotionTicker.unsubscribeBrandPulse(bp1);
+  assert.equal(Ext.LindoSharedMotionTicker.brandPulseSubscriberCount(), 1);
+  Ext.LindoSharedMotionTicker.unsubscribeBrandPulse(bp2);
+  assert.equal(Ext.LindoSharedMotionTicker.brandPulseSubscriberCount(), 0);
+  assert.equal(Ext.LindoSharedMotionTicker.hasActiveBrandPulseTimer(), false);
+  Ext.LindoSharedMotionTicker.reset();
+});
+
+test("Wave 1 behavioral contracts: LD-211 refresh spin, 3-tier ExternalLink, ProgressBar, UserLockup, Badge/Date/Split/Lightbox/BottomNav helpers", () => {
+  // Blocker #5 (LD-211): functional refresh keeps spinning under reduceMotion unless explicitly opted out
+  assert.equal(Ext.resolveLindoRefreshShouldAnimate(true, true, true, true), true);
+  assert.equal(Ext.resolveLindoRefreshShouldAnimate(true, true, false, true), false);
+  assert.equal(Ext.resolveLindoRefreshShouldAnimate(true, true, false, false), true);
+  assert.equal(Ext.resolveLindoRefreshShouldAnimate(false, true, true, false), false);
+  assert.equal(Ext.resolveLindoRefreshShouldAnimate(true, false, true, false), false);
+
+  // Blocker #7: 3-tier external link resolution with backwards-compatible risky fallback
+  assert.equal(Ext.resolveLindoExternalLinkTier("safe", false), "safe");
+  assert.equal(Ext.resolveLindoExternalLinkTier("safe", true), "safe");
+  assert.equal(Ext.resolveLindoExternalLinkTier("external", false), "external");
+  assert.equal(Ext.resolveLindoExternalLinkTier("external", true), "risky");
+  assert.equal(Ext.resolveLindoExternalLinkTier("risky", false), "risky");
+
+  // P0-1: ProgressBar determinate clamping & indeterminate sentinel
+  assert.equal(Ext.clampLindoProgress(-1), -1);
+  assert.equal(Ext.clampLindoProgress(Number.NaN), -1);
+  assert.equal(Ext.clampLindoProgress(0), 0);
+  assert.equal(Ext.clampLindoProgress(0.456), 0.456);
+  assert.equal(Ext.clampLindoProgress(1.8), 1);
+  assert.equal(Ext.formatLindoProgressPercent(-1), "");
+  assert.equal(Ext.formatLindoProgressPercent(0.666), "67%");
+
+  // P0-5: BottomNavBar max-5 destination cap
+  assert.equal(Ext.sliceLindoBottomNavItems([1, 2, 3, 4, 5, 6, 7]).length, 5);
+  assert.deepEqual(Ext.sliceLindoBottomNavItems(["a", "b"]), ["a", "b"]);
+
+  // P0-6 (LD-222): UserIdentityLockup handle normalization (never produces @@)
+  assert.equal(Ext.normalizeLindoUserHandle("Cornfield6789"), "@Cornfield6789");
+  assert.equal(Ext.normalizeLindoUserHandle("@@lucas"), "@lucas");
+  assert.equal(Ext.normalizeLindoUserHandle("   "), "");
+
+  // §3.2 helpers: Badge 99+ cap, Date ±1 day stepper, SplitPane width clamp, Lightbox gallery index clamp
+  assert.equal(Ext.formatLindoBadgeCount(0), "0");
+  assert.equal(Ext.formatLindoBadgeCount(99), "99");
+  assert.equal(Ext.formatLindoBadgeCount(100), "99+");
+  assert.equal(Ext.formatLindoBadgeCount(15, 9), "9+");
+  assert.equal(Ext.shiftLindoIsoDate("2026-12-25", 1), "2026-12-26");
+  assert.equal(Ext.shiftLindoIsoDate("2026-03-01", -1), "2026-02-28");
+  assert.equal(Ext.clampLindoSplitWidth(100, 260, 520), 260);
+  assert.equal(Ext.clampLindoSplitWidth(600, 260, 520), 520);
+  assert.equal(Ext.clampLindoSplitWidth(380.4, 260, 520), 380);
+  assert.equal(Ext.clampLindoLightboxIndex(-3, 4), 0);
+  assert.equal(Ext.clampLindoLightboxIndex(9, 4), 3);
+  assert.equal(Ext.clampLindoLightboxIndex(2, 0), 0);
+});
+
+test("Wave 1 Harmony ArkUI anti-regression guardrails across all hand-written .ets files", () => {
+  const etsRoot = path.join(HAR_ROOT, "src/main/ets");
+  const etsFiles = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name !== "tokens") walk(full);
+      } else if (entry.name.endsWith(".ets")) {
+        etsFiles.push(full);
+      }
+    }
+  };
+  walk(etsRoot);
+  assert.ok(etsFiles.length >= 25, `expected >= 25 hand-written .ets files, found ${etsFiles.length}`);
+
+  for (const filePath of etsFiles) {
+    const rel = path.relative(HAR_ROOT, filePath);
+    const base = path.basename(filePath);
+    const src = fs.readFileSync(filePath, "utf8");
+
+    assert.ok(!/@Prop\s+(?:@\w+\([^)]*\)\s+)?\w+\s*\?\s*:/.test(src), `Forbidden optional @Prop syntax in ${rel}`);
+    assert.ok(!/\.responseRegion\(\{[^}]*\bx\s*:\s*-/.test(src), `Forbidden negative-x responseRegion in ${rel}`);
+
+    if (base !== "LindoExtensibility.ets") {
+      assert.ok(!/\bsetInterval\s*\(/.test(src), `Per-instance setInterval forbidden outside LindoSharedMotionTicker (${rel})`);
+    }
+    if (base !== "LindoNavigation.ets") {
+      assert.ok(!/\bBlurStyle\.(?!NONE\b)[A-Z0-9_]+/.test(src), `Non-NONE BlurStyle forbidden outside LindoNavigation.ets (${rel})`);
+      assert.ok(!/\.backdropBlur\s*\(/.test(src), `.backdropBlur forbidden outside LindoNavigation.ets (${rel})`);
+      assert.ok(!/\.backgroundBlurStyle\s*\(/.test(src), `.backgroundBlurStyle forbidden outside LindoNavigation.ets (${rel})`);
+    }
+    // Every .bindSheet(...) call must explicitly pass blurStyle: BlurStyle.NONE
+    const bindSheetMatches = [...src.matchAll(/\.bindSheet\s*\([\s\S]{0,420}?\}\)/g)];
+    for (const m of bindSheetMatches) {
+      assert.ok(/blurStyle\s*:\s*BlurStyle\.NONE/.test(m[0]), `bindSheet missing explicit blurStyle: BlurStyle.NONE in ${rel}`);
+    }
+  }
+});
+
+test("Wave 2 behavioral contracts: FloorScrubber, PollCard, TagMultiInput, Accordion, RevisionDiff & Toc helpers", () => {
+  // FloorScrubber clamping & ratio mapping
+  assert.equal(Ext.clampLindoFloor(0, 50), 1);
+  assert.equal(Ext.clampLindoFloor(80, 50), 50);
+  assert.equal(Ext.computeLindoScrubFloor(0, 200, 100), 1);
+  assert.equal(Ext.computeLindoScrubFloor(200, 200, 100), 100);
+  assert.equal(Ext.computeLindoScrubFloor(100, 200, 101), 51);
+  assert.equal(Ext.computeLindoScrubFloor(-20, 200, 10), 1);
+
+  // PollCard percentage & min..max submission validation
+  assert.equal(Ext.computeLindoPollPercent(1, 4), 25);
+  assert.equal(Ext.computeLindoPollPercent(0, 0), 0);
+  assert.equal(Ext.computeLindoPollPercent(1, 4, 88.4), 88);
+  assert.equal(Ext.canSubmitLindoPoll(0, 1, 2, false, false), false);
+  assert.equal(Ext.canSubmitLindoPoll(2, 1, 2, false, false), true);
+  assert.equal(Ext.canSubmitLindoPoll(3, 1, 2, false, false), false);
+  assert.equal(Ext.canSubmitLindoPoll(1, 1, 2, true, false), false);
+  assert.equal(Ext.canSubmitLindoPoll(1, 1, 2, false, true), false);
+
+  // TagMultiInput normalization, dedupe, maxTags, Backspace removal & suggestion filtering
+  assert.equal(Ext.normalizeLindoTagCandidate("##Rust "), "Rust");
+  assert.deepEqual(Ext.addLindoTag(["rust"], "#RUST", 5), ["rust"]);
+  assert.deepEqual(Ext.addLindoTag(["a", "b"], "c", 2), ["a", "b"]);
+  assert.deepEqual(Ext.addLindoTag(["a"], "#b", 3), ["a", "b"]);
+  assert.deepEqual(Ext.removeLastLindoTag(["a", "b"]), ["a"]);
+  assert.deepEqual(Ext.removeLastLindoTag([]), []);
+  assert.deepEqual(
+    Ext.filterLindoTagSuggestions(["Rust", "ArkTS", "AI", "rust"], ["rust"], "a"),
+    ["ArkTS", "AI"]
+  );
+
+  // Accordion key toggle (multiple vs single)
+  assert.deepEqual(Ext.toggleLindoAccordionKeys(["a"], "b", true), ["a", "b"]);
+  assert.deepEqual(Ext.toggleLindoAccordionKeys(["a"], "b", false), ["b"]);
+  assert.deepEqual(Ext.toggleLindoAccordionKeys(["a", "b"], "a", true), ["b"]);
+
+  // Revision version & TOC level clamping
+  assert.equal(Ext.clampLindoRevisionVersion(0, 5), 1);
+  assert.equal(Ext.clampLindoRevisionVersion(8, 5), 5);
+  assert.equal(Ext.clampLindoTocLevel(0), 1);
+  assert.equal(Ext.clampLindoTocLevel(6), 4);
+  assert.equal(Ext.clampLindoTocLevel(3), 3);
+});
+
+test("Wave 3 behavioral contracts: FloatingEdgeFab, PullRefresh, DateRangeBar (429-safe), FindBar & ShortcutGuide helpers", () => {
+  // FloatingEdgeFab clamping & magnetic snap
+  assert.equal(Ext.clampLindoFabYRatio(0.02, 0.15, 0.85), 0.15);
+  assert.equal(Ext.clampLindoFabYRatio(0.98, 0.15, 0.85), 0.85);
+  assert.equal(Ext.clampLindoFabYRatio(Number.NaN, 0.15, 0.85), 0.78);
+  assert.equal(Ext.resolveLindoFabEdgeSnap(90, 400, "right"), "left");
+  assert.equal(Ext.resolveLindoFabEdgeSnap(250, 400, "left"), "right");
+  assert.equal(Ext.resolveLindoFabEdgeSnap(Number.NaN, 400, "left"), "left");
+
+  // PullRefresh dead-zone, rubber-band damping & threshold arming
+  assert.equal(Ext.computeLindoPullRefreshOffset(10, 16, 64), 0);
+  assert.equal(Ext.computeLindoPullRefreshOffset(16, 16, 64), 0);
+  assert.equal(Ext.computeLindoPullRefreshOffset(80, 16, 64), 64);
+  assert.equal(Ext.isLindoPullRefreshArmed(63, 64), false);
+  assert.equal(Ext.isLindoPullRefreshArmed(64, 64), true);
+
+  // DateRangeBar strict ISO validation & inverted-range guard
+  assert.equal(Ext.isLindoIsoDateValid("2026-12-25"), true);
+  assert.equal(Ext.isLindoIsoDateValid("2026-02-30"), false);
+  assert.equal(Ext.isLindoIsoDateValid("2024-02-29"), true);
+  assert.equal(Ext.isLindoDateRangeInverted("2026-12-26", "2026-12-25"), true);
+  assert.equal(Ext.isLindoDateRangeInverted("2026-12-25", "2026-12-25"), false);
+  assert.equal(Ext.canApplyLindoDateRange("2026-12-01", "2026-12-25", "", true), true);
+  assert.equal(Ext.canApplyLindoDateRange("2026-12-26", "2026-12-25", "", true), false);
+  assert.equal(Ext.canApplyLindoDateRange("2026-12-01", "2026-12-25", "429 transient error", true), true);
+  assert.equal(Ext.canApplyLindoDateRange("2026-12-01", "2026-12-25", "", false), false);
+
+  // FindBar match counter & ShortcutGuide column clamping
+  assert.equal(Ext.formatLindoFindMatchCounter("", 0, 0), "");
+  assert.equal(Ext.formatLindoFindMatchCounter("rust", 0, 0), "无匹配");
+  assert.equal(Ext.formatLindoFindMatchCounter("rust", 2, 7), "2/7");
+  assert.equal(Ext.formatLindoFindMatchCounter("rust", 99, 7), "7/7");
+  assert.equal(Ext.clampLindoShortcutColumns(0), 1);
+  assert.equal(Ext.clampLindoShortcutColumns(5), 3);
+  assert.equal(Ext.clampLindoShortcutColumns(2), 2);
+
+  // Visual fidelity & RC polish tokens / manifest checks
+  assert.equal(Tokens.LindoTokens.ON_DARK_INK, "#F8FAFC");
+  assert.equal(Tokens.LindoTokens.ON_LIGHT_INK, "#111827");
+  const lwDark = Tokens.resolveLindoPalette(true, "lindo_default", "OFFICIAL_GOLD", true);
+  assert.equal(lwDark.surface.inkTertiary, "#7E8593");
+  const ohPkg = JSON.parse(fs.readFileSync(path.join(HAR_ROOT, "oh-package.json5"), "utf8"));
+  assert.equal(ohPkg.version, "0.4.0");
+  const commReading = fs.readFileSync(path.join(HAR_ROOT, "src/main/ets/patterns/LindoCommunityReading.ets"), "utf8");
+  assert.ok(!/\.key\s*\(/.test(commReading), "LindoCommunityReading must not use test-only .key() on Image");
 });

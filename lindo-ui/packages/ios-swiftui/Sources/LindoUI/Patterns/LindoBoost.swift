@@ -17,28 +17,58 @@ public struct LindoBoostItem: Identifiable, Sendable, Equatable {
     }
 }
 
-/// LD-BOOST-PILL: Single LINUX DO floor Boost capsule (16pt avatar + short text + tap to reveal `@username` & semantic danger delete).
-public struct LindoBoostPill: View {
+/// LD-BOOST-PILL: Single LINUX DO floor Boost capsule (16pt avatar or custom `avatarContent` slot + short text
+/// + tap to reveal `@username` & semantic danger delete).
+public struct LindoBoostPill<AvatarContent: View>: View {
     @Environment(\.lindoTheme) private var theme
 
     public let item: LindoBoostItem
     public let expanded: Bool
+    public let accessibilityId: String?
     public let onToggleExpand: () -> Void
     public let onInspectUser: ((String) -> Void)?
     public let onDelete: ((String) -> Void)?
+    private let hasCustomAvatar: Bool
+    private let avatarContent: AvatarContent
 
+    /// Creates a Boost capsule with a custom avatar content slot (zero `AnyView`).
     public init(
         item: LindoBoostItem,
         expanded: Bool = false,
+        accessibilityId: String? = nil,
         onToggleExpand: @escaping () -> Void = {},
         onInspectUser: ((String) -> Void)? = nil,
-        onDelete: ((String) -> Void)? = nil
+        onDelete: ((String) -> Void)? = nil,
+        @ViewBuilder avatarContent: () -> AvatarContent
     ) {
         self.item = item
         self.expanded = expanded
+        self.accessibilityId = accessibilityId
         self.onToggleExpand = onToggleExpand
         self.onInspectUser = onInspectUser
         self.onDelete = onDelete
+        self.hasCustomAvatar = AvatarContent.self != EmptyView.self
+        self.avatarContent = avatarContent()
+    }
+
+    /// Creates a Boost capsule using the default `LindoAvatar`.
+    public init(
+        item: LindoBoostItem,
+        expanded: Bool = false,
+        accessibilityId: String? = nil,
+        onToggleExpand: @escaping () -> Void = {},
+        onInspectUser: ((String) -> Void)? = nil,
+        onDelete: ((String) -> Void)? = nil
+    ) where AvatarContent == EmptyView {
+        self.init(
+            item: item,
+            expanded: expanded,
+            accessibilityId: accessibilityId,
+            onToggleExpand: onToggleExpand,
+            onInspectUser: onInspectUser,
+            onDelete: onDelete,
+            avatarContent: { EmptyView() }
+        )
     }
 
     public var body: some View {
@@ -46,13 +76,19 @@ public struct LindoBoostPill: View {
         HStack(spacing: 5) {
             Button(action: onToggleExpand) {
                 HStack(spacing: 5) {
-                    LindoAvatar(
-                        name: item.username,
-                        username: item.username,
-                        autoSiteRules: false,
-                        size: 16,
-                        imageURL: item.avatarURL
-                    )
+                    if hasCustomAvatar {
+                        avatarContent
+                            .frame(width: 16, height: 16)
+                            .clipShape(Circle())
+                    } else {
+                        LindoAvatar(
+                            name: item.username,
+                            username: item.username,
+                            autoSiteRules: false,
+                            size: 16,
+                            imageURL: item.avatarURL
+                        )
+                    }
                     Text(item.content)
                         .font(theme.metaFont(12))
                         .foregroundStyle(p.surface.inkPrimary)
@@ -100,6 +136,7 @@ public struct LindoBoostPill: View {
                 .stroke(p.surface.hairline, lineWidth: LindoTokens.hairlineWidth)
                 .frame(height: 32)
         )
+        .lindoAccessibilityId(accessibilityId)
     }
 }
 

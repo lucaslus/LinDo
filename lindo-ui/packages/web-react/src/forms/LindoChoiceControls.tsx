@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useRef, useState } from "react";
 import { LindoDivider } from "../foundations/LindoDivider";
 import { LindoIcon } from "../foundations/LindoIcon";
 import { LindoIconSvg } from "../foundations/LindoIconSvg";
@@ -29,6 +29,10 @@ export interface LindoSegmentedControlProps<T extends string> {
   fullWidth?: boolean;
   /** Allows wrapping into multi-row grids for 4-5 choice selectors (e.g. font scale / diagnostic ranges). */
   wrap?: boolean;
+  /** `"inline"` (default horizontal track) or `"grid"` (equal-width grid cells, e.g. `DiagnosticTimeRange`). */
+  layout?: "inline" | "grid";
+  /** Column count when `layout="grid"` (default `2`). */
+  columns?: number;
   testId?: string;
   className?: string;
 }
@@ -42,21 +46,59 @@ export function LindoSegmentedControl<T extends string>({
   size = "md",
   fullWidth = false,
   wrap = false,
+  layout = "inline",
+  columns = 2,
   testId,
   className,
 }: LindoSegmentedControlProps<T>): React.ReactElement {
+  const groupRef = useRef<HTMLDivElement | null>(null);
+  const isGrid = layout === "grid";
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft" && e.key !== "Home" && e.key !== "End") {
+      return;
+    }
+    const radios = Array.from(
+      groupRef.current?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not([disabled])') ?? []
+    );
+    if (radios.length === 0) return;
+    const idx = radios.findIndex((el) => el === document.activeElement);
+    e.preventDefault();
+    const targetIdx =
+      e.key === "ArrowRight"
+        ? idx < 0
+          ? 0
+          : (idx + 1) % radios.length
+        : e.key === "ArrowLeft"
+          ? idx < 0
+            ? radios.length - 1
+            : (idx - 1 + radios.length) % radios.length
+          : e.key === "Home"
+            ? 0
+            : radios.length - 1;
+    const nextBtn = radios[targetIdx];
+    nextBtn?.focus();
+    nextBtn?.click();
+  };
+
   return (
     <div
+      ref={groupRef}
       role="radiogroup"
       aria-label={ariaLabel}
       data-testid={testId}
+      data-lindo-segment-layout={layout}
+      onKeyDown={handleKeyDown}
       className={cn(
-        "inline-flex items-center gap-0.5 p-0.5",
-        wrap && "flex-wrap",
-        fullWidth && "w-full",
+        isGrid ? "grid gap-1 p-1 w-full" : "inline-flex items-center gap-0.5 p-0.5",
+        !isGrid && wrap && "flex-wrap",
+        !isGrid && fullWidth && "w-full",
         className
       )}
       style={{
+        ...(isGrid
+          ? { gridTemplateColumns: `repeat(${Math.max(1, columns)}, minmax(0, 1fr))` }
+          : undefined),
         backgroundColor: "var(--lindo-subtle-surface)",
         border: "var(--lindo-hairline-width) solid var(--lindo-hairline)",
         borderRadius: "var(--lindo-radius-xs)",
@@ -77,7 +119,7 @@ export function LindoSegmentedControl<T extends string>({
               "inline-flex items-center justify-center gap-1.5 border-0 whitespace-nowrap min-w-0 overflow-hidden lindo-focus-ring lindo-touch-target transition-colors duration-150",
               size === "sm" ? "px-2.5 py-0.5" : "px-3 py-1",
               disabled ? "opacity-45 cursor-default" : "cursor-pointer",
-              fullWidth && !wrap && "flex-1"
+              !isGrid && fullWidth && !wrap && "flex-1"
             )}
             style={{
               minHeight: size === "sm" ? "30px" : "32px",
@@ -245,8 +287,17 @@ export interface LindoDiscreteSliderProps {
   label?: string;
   showLabels?: boolean;
   showValueBadge?: boolean;
+  /** Renders subtle discrete tick markers along the slider track (default `true`). */
+  showTicks?: boolean;
+  /** Optional leading edge label flanking the track (e.g. `"A-"` or `"小"`). */
+  startLabel?: string;
+  /** Optional trailing edge label flanking the track (e.g. `"A+"` or `"大"`). */
+  endLabel?: string;
+  /** Optional live preview slot reacting immediately to the active drag value before commit. */
+  previewContent?: (previewValue: number) => React.ReactNode;
   disabled?: boolean;
   ariaLabel?: string;
+  testId?: string;
   className?: string;
 }
 
@@ -259,8 +310,13 @@ export function LindoDiscreteSlider({
   label,
   showLabels = true,
   showValueBadge = false,
+  showTicks = true,
+  startLabel,
+  endLabel,
+  previewContent,
   disabled = false,
   ariaLabel,
+  testId,
   className,
 }: LindoDiscreteSliderProps): React.ReactElement {
   const activeIdx = Math.max(
@@ -275,9 +331,13 @@ export function LindoDiscreteSlider({
   const displayIdx = dragIdx ?? activeIdx;
   const max = Math.max(0, steps.length - 1);
   const activeStep = steps[displayIdx];
+  const previewValue = activeStep?.value ?? value;
 
   return (
-    <div className={cn("flex flex-col gap-2 w-full", disabled && "opacity-45", className)}>
+    <div
+      data-testid={testId}
+      className={cn("flex flex-col gap-2 w-full", disabled && "opacity-45", className)}
+    >
       {(label || showValueBadge) && (
         <div className="flex items-center justify-between gap-2">
           {label ? (
@@ -294,39 +354,76 @@ export function LindoDiscreteSlider({
           )}
         </div>
       )}
-      <input
-        type="range"
-        min={0}
-        max={max}
-        step={1}
-        disabled={disabled}
-        value={displayIdx}
-        aria-label={ariaLabel ?? label ?? "档位调节"}
-        aria-valuetext={activeStep?.label}
-        onChange={(e) => {
-          if (disabled) return;
-          const idx = Number(e.target.value);
-          setDragIdx(idx);
-          const next = steps[idx]?.value;
-          if (next !== undefined) onPreviewChange?.(next);
-        }}
-        onPointerUp={() => {
-          if (dragIdx !== null) {
-            const committed = steps[dragIdx]?.value;
-            setDragIdx(null);
-            if (committed !== undefined) onCommit(committed);
-          }
-        }}
-        onKeyUp={() => {
-          if (dragIdx !== null) {
-            const committed = steps[dragIdx]?.value;
-            setDragIdx(null);
-            if (committed !== undefined) onCommit(committed);
-          }
-        }}
-        className={cn("w-full", disabled ? "cursor-default" : "cursor-pointer")}
-        style={{ accentColor: "var(--lindo-accent)" }}
-      />
+
+      {previewContent && (
+        <div data-lindo-slider-preview="true">{previewContent(previewValue)}</div>
+      )}
+
+      <div className="flex items-center gap-2.5 w-full">
+        {startLabel && (
+          <span className="lindo-text-caption shrink-0" style={{ color: "var(--lindo-ink-tertiary)" }}>
+            {startLabel}
+          </span>
+        )}
+        <div className="flex-1 min-w-0 flex flex-col gap-1">
+          <input
+            type="range"
+            min={0}
+            max={max}
+            step={1}
+            disabled={disabled}
+            value={displayIdx}
+            aria-label={ariaLabel ?? label ?? "档位调节"}
+            aria-valuetext={activeStep?.label}
+            onChange={(e) => {
+              if (disabled) return;
+              const idx = Number(e.target.value);
+              setDragIdx(idx);
+              const next = steps[idx]?.value;
+              if (next !== undefined) onPreviewChange?.(next);
+            }}
+            onPointerUp={() => {
+              if (dragIdx !== null) {
+                const committed = steps[dragIdx]?.value;
+                setDragIdx(null);
+                if (committed !== undefined) onCommit(committed);
+              }
+            }}
+            onKeyUp={() => {
+              if (dragIdx !== null) {
+                const committed = steps[dragIdx]?.value;
+                setDragIdx(null);
+                if (committed !== undefined) onCommit(committed);
+              }
+            }}
+            className={cn("w-full", disabled ? "cursor-default" : "cursor-pointer")}
+            style={{ accentColor: "var(--lindo-accent)" }}
+          />
+          {showTicks && steps.length > 1 && (
+            <div className="flex items-center justify-between px-1.5" aria-hidden="true">
+              {steps.map((step, idx) => (
+                <span
+                  key={step.label}
+                  data-lindo-slider-tick={idx === displayIdx ? "active" : "idle"}
+                  style={{
+                    width: "4px",
+                    height: "4px",
+                    borderRadius: "var(--lindo-radius-pill)",
+                    backgroundColor:
+                      idx <= displayIdx ? "var(--lindo-accent)" : "var(--lindo-hairline)",
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </div>
+        {endLabel && (
+          <span className="lindo-text-caption shrink-0" style={{ color: "var(--lindo-ink-tertiary)" }}>
+            {endLabel}
+          </span>
+        )}
+      </div>
+
       {showLabels && (
         <div className="flex items-center justify-between gap-1">
           {steps.map((step, idx) => {

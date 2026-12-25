@@ -31,6 +31,16 @@ export function clearMarkdownPreviewInlineCache(): void {
   inlineMarkdownCache.clear();
 }
 
+export function getCustomSiteEmojiUrl(shortcode: string): string | null {
+  const key = shortcode.trim().toLowerCase().replace(/^:|:$/g, "");
+  if (!key) return null;
+  return CUSTOM_SITE_EMOJI_IMG[key] ?? null;
+}
+
+export function getCustomSiteEmojiVersion(): number {
+  return customEmojiVersion;
+}
+
 export function registerCustomSiteEmojis(entries: Array<{ name: string; url: string }>): void {
   let changed = false;
   for (const item of entries) {

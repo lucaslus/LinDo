@@ -930,7 +930,7 @@ export struct WebModalOverlay {
   }
 
   private animEnabled(): boolean {
-    return this.enableAnimations && this.storedAnimationsEnabled;
+    return this.enableAnimations;
   }
 
   private compactSheetTransition(): TransitionEffect {

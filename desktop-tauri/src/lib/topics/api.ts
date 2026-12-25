@@ -499,6 +499,7 @@ export async function fetchTopicDetail(
   const detail: TopicDetailModel = {
     id: Number(data.id || topicId),
     title: String(data.title || ""),
+    fancyTitle: typeof data.fancyTitle === "string" && data.fancyTitle.trim() ? data.fancyTitle : undefined,
     archetype: String(data.archetype || "regular"),
     categoryId: catId,
     categoryName: catMeta?.displayName || (catId ? CANONICAL_NAME_BY_ID.get(catId) : undefined),

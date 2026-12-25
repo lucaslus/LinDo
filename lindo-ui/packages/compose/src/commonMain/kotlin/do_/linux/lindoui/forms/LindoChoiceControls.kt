@@ -7,7 +7,10 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -34,6 +37,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -53,15 +57,22 @@ import do_.linux.lindoui.tokens.LindoTokens
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+enum class LindoSegmentLayout { INLINE, GRID }
+
 @Immutable
 data class LindoSegmentOption<T>(
     val value: T,
     val label: String,
     val icon: ImageVector? = null,
+    val visual: (@Composable () -> Unit)? = null,
     val enabled: Boolean = true,
 )
 
-/** Single canonical segmented track (`LD-SEGMENT`, 2-5 exclusive modes) — mirrors production `SettingsChoices`. */
+/**
+ * Single canonical segmented track (`LD-SEGMENT`, 2-5 exclusive modes):
+ * Supports inline, wrapping `FlowRow` (`wrap = true`), equal-width `GRID` layout, and custom `visual` slots.
+ */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun <T> LindoSegmentedControl(
     options: List<LindoSegmentOption<T>>,
@@ -69,53 +80,123 @@ fun <T> LindoSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
     fullWidth: Boolean = false,
+    wrap: Boolean = false,
+    layout: LindoSegmentLayout = LindoSegmentLayout.INLINE,
+    columns: Int = 2,
+    testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
     val trackShape = palette.shape(LindoRadiusToken.XS)
+    val baseMod = modifier
+        .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
+        .then(if (fullWidth || layout == LindoSegmentLayout.GRID) Modifier.fillMaxWidth() else Modifier)
+        .clip(trackShape)
+        .background(palette.surface.subtleSurface)
+        .border(LindoTokens.HairlineWidth, palette.surface.hairline, trackShape)
+        .padding(2.dp)
+        .selectableGroup()
+
+    if (layout == LindoSegmentLayout.GRID) {
+        val cols = columns.coerceAtLeast(1)
+        val rows = options.chunked(cols)
+        Column(modifier = baseMod, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            rows.forEach { rowOpts ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    rowOpts.forEach { opt ->
+                        SegmentOptionCell(
+                            option = opt,
+                            active = opt.value == selected,
+                            onSelect = { onSelect(opt.value) },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    repeat(cols - rowOpts.size) {
+                        Spacer(modifier = Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    if (wrap) {
+        FlowRow(
+            modifier = baseMod,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            options.forEach { opt ->
+                SegmentOptionCell(
+                    option = opt,
+                    active = opt.value == selected,
+                    onSelect = { onSelect(opt.value) },
+                    modifier = Modifier,
+                )
+            }
+        }
+        return
+    }
+
     Row(
-        modifier = modifier
-            .then(if (fullWidth) Modifier.fillMaxWidth() else Modifier)
-            .clip(trackShape)
-            .background(palette.surface.subtleSurface)
-            .border(LindoTokens.HairlineWidth, palette.surface.hairline, trackShape)
-            .padding(2.dp)
-            .selectableGroup(),
+        modifier = baseMod,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         options.forEach { opt ->
-            val active = opt.value == selected
-            val fg = if (active) palette.activeChipFg else palette.surface.inkSecondary
-            Row(
-                modifier = Modifier
-                    .then(if (fullWidth) Modifier.weight(1f) else Modifier)
-                    .heightIn(min = LindoTokens.MobileMinHitTarget)
-                    .clip(trackShape)
-                    .background(if (active) palette.activeChipBg else Color.Transparent)
-                    .selectable(
-                        selected = active,
-                        enabled = opt.enabled,
-                        role = Role.RadioButton,
-                        onClick = { onSelect(opt.value) },
-                    )
-                    .alpha(if (opt.enabled) 1f else 0.45f)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-            ) {
-                if (opt.icon != null) {
-                    LindoIcon(imageVector = opt.icon, size = 14.dp, tint = fg)
-                }
-                Text(
-                    text = opt.label,
-                    color = fg,
-                    fontSize = lindoChromeSp(13f),
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            SegmentOptionCell(
+                option = opt,
+                active = opt.value == selected,
+                onSelect = { onSelect(opt.value) },
+                modifier = if (fullWidth) Modifier.weight(1f) else Modifier,
+            )
         }
+    }
+}
+
+@Composable
+private fun <T> SegmentOptionCell(
+    option: LindoSegmentOption<T>,
+    active: Boolean,
+    onSelect: () -> Unit,
+    modifier: Modifier,
+) {
+    val palette = LindoTheme.palette
+    val trackShape = palette.shape(LindoRadiusToken.XS)
+    val fg = if (active) palette.activeChipFg else palette.surface.inkSecondary
+    Row(
+        modifier = modifier
+            .sizeIn(minWidth = LindoTokens.MobileMinHitTarget, minHeight = LindoTokens.MobileMinHitTarget)
+            .clip(trackShape)
+            .background(if (active) palette.activeChipBg else Color.Transparent)
+            .selectable(
+                selected = active,
+                enabled = option.enabled,
+                role = Role.RadioButton,
+                onClick = onSelect,
+            )
+            .alpha(if (option.enabled) 1f else 0.45f)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+    ) {
+        if (option.visual != null) {
+            option.visual.invoke()
+        } else if (option.icon != null) {
+            LindoIcon(imageVector = option.icon, size = 14.dp, tint = fg)
+        }
+        Text(
+            text = option.label,
+            color = fg,
+            fontSize = lindoChromeSp(13f),
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -149,7 +230,8 @@ fun <T> LindoRadioGroup(
         options.forEachIndexed { idx, opt ->
             if (showDividers && idx > 0) LindoDivider(soft = true)
             val active = opt.value == selected
-            val hasDesc = !opt.description.isNullOrEmpty()
+            val desc = opt.description
+            val hasDesc = !desc.isNullOrEmpty()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -197,9 +279,9 @@ fun <T> LindoRadioGroup(
                         fontSize = lindoReadingSp(14f),
                         fontWeight = FontWeight.Medium,
                     )
-                    if (hasDesc) {
+                    if (!desc.isNullOrEmpty()) {
                         Text(
-                            text = opt.description!!,
+                            text = desc,
                             color = palette.surface.inkTertiary,
                             fontSize = lindoMetaSp(12f),
                         )
@@ -216,7 +298,10 @@ fun <T> LindoRadioGroup(
 @Immutable
 data class LindoDiscreteStep(val value: Float, val label: String)
 
-/** Discrete step slider (`LD-SLIDER`): live local preview during drag, global commit on release. */
+/**
+ * Discrete step slider (`LD-SLIDER`):
+ * Live local preview (`previewContent`) during drag, discrete tick markers, flanking edge labels, and commit on release.
+ */
 @Composable
 fun LindoDiscreteSlider(
     steps: List<LindoDiscreteStep>,
@@ -226,7 +311,12 @@ fun LindoDiscreteSlider(
     onPreviewChange: ((Float) -> Unit)? = null,
     label: String? = null,
     showLabels: Boolean = true,
+    showTicks: Boolean = true,
+    startLabel: String? = null,
+    endLabel: String? = null,
+    previewContent: (@Composable (Float) -> Unit)? = null,
     enabled: Boolean = true,
+    testTag: String? = null,
 ) {
     if (steps.isEmpty()) return
     val palette = LindoTheme.palette
@@ -237,7 +327,10 @@ fun LindoDiscreteSlider(
     val displayIndex = dragIndex ?: committedIndex
 
     Column(
-        modifier = modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.45f),
+        modifier = modifier
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
+            .fillMaxWidth()
+            .alpha(if (enabled) 1f else 0.45f),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         if (!label.isNullOrEmpty()) {
@@ -248,27 +341,60 @@ fun LindoDiscreteSlider(
                 fontWeight = FontWeight.Medium,
             )
         }
-        Slider(
-            value = displayIndex.toFloat(),
-            onValueChange = { raw ->
-                val idx = raw.roundToInt().coerceIn(0, steps.lastIndex)
-                dragIndex = idx
-                onPreviewChange?.invoke(steps[idx].value)
-            },
-            onValueChangeFinished = {
-                val idx = dragIndex ?: displayIndex
-                dragIndex = null
-                onCommit(steps[idx].value)
-            },
-            valueRange = 0f..steps.lastIndex.coerceAtLeast(1).toFloat(),
-            steps = (steps.size - 2).coerceAtLeast(0),
-            enabled = enabled,
-            colors = SliderDefaults.colors(
-                thumbColor = palette.accent,
-                activeTrackColor = palette.accent,
-                inactiveTrackColor = palette.surface.tonalPill,
-            ),
-        )
+        if (previewContent != null) {
+            previewContent(steps[displayIndex].value)
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!startLabel.isNullOrEmpty()) {
+                Text(text = startLabel, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Slider(
+                    value = displayIndex.toFloat(),
+                    onValueChange = { raw ->
+                        val idx = raw.roundToInt().coerceIn(0, steps.lastIndex)
+                        dragIndex = idx
+                        onPreviewChange?.invoke(steps[idx].value)
+                    },
+                    onValueChangeFinished = {
+                        val idx = dragIndex ?: displayIndex
+                        dragIndex = null
+                        onCommit(steps[idx].value)
+                    },
+                    valueRange = 0f..steps.lastIndex.coerceAtLeast(1).toFloat(),
+                    steps = (steps.size - 2).coerceAtLeast(0),
+                    enabled = enabled,
+                    colors = SliderDefaults.colors(
+                        thumbColor = palette.accent,
+                        activeTrackColor = palette.accent,
+                        inactiveTrackColor = palette.surface.tonalPill,
+                    ),
+                )
+                if (showTicks && steps.size >= 2) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        steps.indices.forEach { idx ->
+                            Box(
+                                modifier = Modifier
+                                    .size(if (idx == displayIndex) 6.dp else 4.dp)
+                                    .clip(CircleShape)
+                                    .background(if (idx <= displayIndex) palette.accent else palette.surface.hairline),
+                            )
+                        }
+                    }
+                }
+            }
+            if (!endLabel.isNullOrEmpty()) {
+                Text(text = endLabel, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
+            }
+        }
         if (showLabels) {
             Row(
                 modifier = Modifier.fillMaxWidth(),

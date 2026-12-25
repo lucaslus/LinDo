@@ -85,7 +85,8 @@ internal object AndroidVerificationEnginePolicy {
         rawCookieHeader: String?,
         rawCookieInfos: List<String>,
         isChallenged: (String) -> Boolean,
-        purgeIfOnlyChallenged: Boolean = false
+        purgeIfOnlyChallenged: Boolean = false,
+        forcePurgeAll: Boolean = false
     ): ClearanceHygieneReport {
         val entries = ClearanceEntries(rawCookieHeader, rawCookieInfos)
         val headerValues = entries.headerValues
@@ -93,7 +94,7 @@ internal object AndroidVerificationEnginePolicy {
         val allValues = entries.values
         val hasDuplicates = entries.count > 1
         val hasChallenged = allValues.any(isChallenged)
-        val shouldPurgeStale = hasDuplicates ||
+        val shouldPurgeStale = forcePurgeAll || hasDuplicates ||
             (purgeIfOnlyChallenged && allValues.isNotEmpty() && allValues.all(isChallenged))
 
         val attrSummaries = cfInfos.map { raw ->

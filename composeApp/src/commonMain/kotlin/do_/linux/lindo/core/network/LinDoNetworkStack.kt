@@ -6262,6 +6262,7 @@ object LinuxDoRepository {
                 postNumber = obj["postNumber"]?.jsonPrimitive?.intOrNull ?: 1,
                 title = obj["title"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
                     ?: LinDoNetworkCopy.BOOKMARK_TOPIC_FALLBACK.format(topicId),
+                fancyTitle = obj["fancyTitle"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty(),
                 excerpt = obj["excerpt"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 createdAtText = formatRelativeTime(obj["createdAt"]?.jsonPrimitive?.contentOrNull),
                 categoryName = catName,
@@ -7395,6 +7396,7 @@ object LinuxDoRepository {
         return TopicDetailModel(
             id = id,
             title = title,
+            fancyTitle = root["fancyTitle"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty(),
             originalPosterUsername = resolvedOpUsername,
             lastPosterUsername = root["lastPosterUsername"]?.jsonPrimitive?.contentOrNull,
             originalPosterDisplayName = resolvedOpDisplayName,
@@ -7534,7 +7536,7 @@ object LinuxDoRepository {
                 return@withContext ScreenTrackEngine.STATUS_LOCALLY_DEFERRED
             }
             if (f.isChallenge) {
-                if (f.status != 429) {
+                if (f.status != 429 && !do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
                     val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
                     NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
                 }
@@ -7550,7 +7552,7 @@ object LinuxDoRepository {
         if (outcomeObj["isChallenge"]?.jsonPrimitive?.booleanOrNull == true) {
             // 后台阅读时长上报撞盾：ScreenTrackEngine 自身挂起 90s，绝不 noteChallengeHit() 或暂停后台 GET；
             // 仅在持续收到非 429 硬挑战时记录独立提示态，供用户按需点击刷新已失效的 cf_clearance。
-            if (statusCode != 429) {
+            if (statusCode != 429 && !do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
                 val latestCf = CookieSentinel.resolveWinningCookies(targetHost = "linux.do")["cf_clearance"]?.value
                 NetworkPolicyEngine.noteTimingsHardChallenge(latestCf)
             }
@@ -7564,7 +7566,9 @@ object LinuxDoRepository {
             ) {
                 return@withContext null
             }
-            NetworkPolicyEngine.noteTimingsHealthy()
+            if (!do_.linux.lindo.core.NativeLindoCoreBridge.isAsyncCoreStarted()) {
+                NetworkPolicyEngine.noteTimingsHealthy()
+            }
             val maxConfirmedFloor = batch.timingsMs.keys.maxOrNull() ?: 0
             if (maxConfirmedFloor > 0) {
                 recordServerConfirmedReadFloor(batch.topicId, maxConfirmedFloor, notify = true)

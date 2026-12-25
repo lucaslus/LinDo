@@ -9,31 +9,60 @@ public enum LindoBadgeTone: String, Sendable, Hashable {
     case neutral, accent, success, warning, danger, info
 }
 
-/// LD-BADGE: Unread dot, 99+ count, unified `Lv.N` trust level, and semantic pill.
+/// LD-BADGE: Unread dot, 99+ count, unified `Lv.N` trust level, and semantic pill with merged accessibility semantics.
 public struct LindoBadge: View {
     @Environment(\.lindoTheme) private var theme
 
     public let kind: LindoBadgeKind
     public let tone: LindoBadgeTone
     public let count: Int
+    public let maxCount: Int
     public let level: Int
     public let text: String?
     public let iconName: String?
+    /// Optional UI automation identifier exposed via `.lindoAccessibilityId(...)`.
+    public let accessibilityId: String?
 
+    /// Creates a canonical Lindo badge.
     public init(
         kind: LindoBadgeKind = .semantic,
         tone: LindoBadgeTone = .neutral,
         count: Int = 0,
+        maxCount: Int = 99,
         level: Int = 0,
         text: String? = nil,
-        iconName: String? = nil
+        iconName: String? = nil,
+        accessibilityId: String? = nil
     ) {
         self.kind = kind
         self.tone = tone
         self.count = count
+        self.maxCount = max(1, maxCount)
         self.level = level
         self.text = text
         self.iconName = iconName
+        self.accessibilityId = accessibilityId
+    }
+
+    /// Formats an unread count capped at `maxCount+` (default `"99+"`).
+    public static func formattedCount(_ count: Int, maxCount: Int = 99) -> String {
+        let safeMax = max(1, maxCount)
+        let safeCount = max(0, count)
+        return safeCount > safeMax ? "\(safeMax)+" : "\(safeCount)"
+    }
+
+    /// Contextual screen-reader description merging count/level semantics.
+    public var mergedAccessibilityLabel: String {
+        switch kind {
+        case .dot:
+            return "未读"
+        case .count:
+            return "\(max(0, count)) 条未读"
+        case .trustLevel:
+            return "信任等级 Lv.\(max(0, level))"
+        case .semantic:
+            return text ?? ""
+        }
     }
 
     private var semanticColors: (bg: Color, fg: Color) {
@@ -50,64 +79,70 @@ public struct LindoBadge: View {
 
     public var body: some View {
         let p = theme.palette
-        switch kind {
-        case .dot:
-            Circle()
-                .fill(tone == .accent ? p.accent : p.semantic.unreadDot)
-                .frame(width: 7, height: 7)
-                .accessibilityLabel("未读")
-        case .count:
-            Text(count > 99 ? "99+" : "\(max(0, count))")
-                .font(theme.metaFont(11.5, weight: .semibold))
-                .foregroundStyle(p.semantic.unreadBadgeFg)
-                .lineLimit(1)
-                .padding(.horizontal, 5)
-                .frame(minWidth: 18, minHeight: 18)
-                .background(p.unreadBadgeBg, in: Capsule())
-        case .trustLevel:
-            let r = p.radius(.xs)
-            Text("Lv.\(max(0, level))")
-                .font(theme.metaFont(11.5, weight: .medium))
-                .foregroundStyle(p.surface.inkSecondary)
-                .lineLimit(1)
+        Group {
+            switch kind {
+            case .dot:
+                Circle()
+                    .fill(tone == .accent ? p.accent : p.semantic.unreadDot)
+                    .frame(width: 7, height: 7)
+            case .count:
+                Text(Self.formattedCount(count, maxCount: maxCount))
+                    .font(theme.metaFont(11.5, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(p.semantic.unreadBadgeFg)
+                    .lineLimit(1)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background(p.unreadBadgeBg, in: Capsule())
+            case .trustLevel:
+                let r = p.radius(.xs)
+                Text("Lv.\(max(0, level))")
+                    .font(theme.metaFont(11.5, weight: .medium))
+                    .foregroundStyle(p.surface.inkSecondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(p.surface.subtleSurface, in: RoundedRectangle(cornerRadius: r, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: r, style: .continuous)
+                            .stroke(p.surface.hairline, lineWidth: LindoTokens.hairlineWidth)
+                    }
+            case .semantic:
+                let colors = semanticColors
+                let r = p.radius(.xs)
+                HStack(spacing: 4) {
+                    if let iconName {
+                        LindoIcon(iconName, size: 12, color: colors.fg)
+                    }
+                    if let text, !text.isEmpty {
+                        Text(text)
+                            .font(theme.metaFont(11.5, weight: .medium))
+                            .foregroundStyle(colors.fg)
+                            .lineLimit(1)
+                    }
+                }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(p.surface.subtleSurface, in: RoundedRectangle(cornerRadius: r, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: r, style: .continuous)
-                        .stroke(p.surface.hairline, lineWidth: LindoTokens.hairlineWidth)
-                }
-        case .semantic:
-            let colors = semanticColors
-            let r = p.radius(.xs)
-            HStack(spacing: 4) {
-                if let iconName {
-                    LindoIcon(iconName, size: 12, color: colors.fg)
-                }
-                if let text, !text.isEmpty {
-                    Text(text)
-                        .font(theme.metaFont(11.5, weight: .medium))
-                        .foregroundStyle(colors.fg)
-                        .lineLimit(1)
-                }
+                .background(colors.bg, in: RoundedRectangle(cornerRadius: r, style: .continuous))
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(colors.bg, in: RoundedRectangle(cornerRadius: r, style: .continuous))
         }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(mergedAccessibilityLabel)
+        .lindoAccessibilityId(accessibilityId)
     }
 }
 
-/// LD-CHIP: Uniform `xs(6pt)` / lightweight `0pt` radius interactive chip.
+/// LD-CHIP: Uniform `xs(6pt)` / lightweight `0pt` radius interactive chip with optional leading `dotColor`.
 public struct LindoChip: View {
     @Environment(\.lindoTheme) private var theme
 
     public let label: String
     public let iconName: String?
+    /// Optional 6pt leading color dot (e.g. category or status dot).
+    public let dotColor: Color?
     public let selected: Bool
     public let showCheckWhenSelected: Bool
     public let enabled: Bool
-    /// Optional UI automation identifier exposed via `.accessibilityIdentifier(...)`.
+    /// Optional UI automation identifier exposed via `.lindoAccessibilityId(...)`.
     public let accessibilityId: String?
     public let onClick: (() -> Void)?
     public let onRemove: (() -> Void)?
@@ -115,6 +150,7 @@ public struct LindoChip: View {
     public init(
         _ label: String,
         iconName: String? = nil,
+        dotColor: Color? = nil,
         selected: Bool = false,
         showCheckWhenSelected: Bool = false,
         enabled: Bool = true,
@@ -124,6 +160,7 @@ public struct LindoChip: View {
     ) {
         self.label = label
         self.iconName = iconName
+        self.dotColor = dotColor
         self.selected = selected
         self.showCheckWhenSelected = showCheckWhenSelected
         self.enabled = enabled
@@ -140,6 +177,11 @@ public struct LindoChip: View {
         let r = p.radius(.xs)
 
         let labelPart = HStack(spacing: 4) {
+            if let dotColor {
+                Circle()
+                    .fill(dotColor)
+                    .frame(width: 6, height: 6)
+            }
             if selected && showCheckWhenSelected {
                 LindoIcon("Check", size: 12, color: fg)
             } else if let iconName {

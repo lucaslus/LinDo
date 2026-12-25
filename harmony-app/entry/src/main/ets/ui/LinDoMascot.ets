@@ -18,13 +18,11 @@ export struct LinDoMascot {
   @Prop @Watch('onMotionPropsChanged') compact: boolean = false;
   @Prop @Watch('onMotionPropsChanged') animate: boolean = true;
   @Prop @Watch('onMotionPropsChanged') enableAnimations: boolean = true;
-  @Prop useIconArtwork: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
   @Prop spinnerColorHex: string = '';
 
-  @State private swayAngle: number = 0;
-  @State private bobX: number = 0;
-  @State private bobY: number = 0;
+  @State private orbitAngle: number = 0;
+  @State private pulseHigh: boolean = true;
   private isMounted: boolean = false;
   private hasLaunchedMotion: boolean = false;
   private motionTimerId: number = -1;
@@ -45,47 +43,17 @@ export struct LinDoMascot {
     }
   }
 
-  private shouldUseCustomArtwork(): boolean {
-    return this.useIconArtwork && this.appIconArtwork !== 'happy';
-  }
-
   private isActivelyLoading(): boolean {
     return this.state === 'loading' || this.state === 'refreshing';
   }
 
   private shouldAnimate(): boolean {
-    return !this.lightweight && this.enableAnimations && this.animate && (this.isActivelyLoading() || this.state === 'empty');
-  }
-
-  private stateImageResource(): Resource {
-    if (this.state === 'error') {
-      return $r('app.media.lindo_mascot_retry');
-    }
-    if (this.state === 'empty' || this.state === 'end') {
-      return $r('app.media.lindo_mascot_rest');
-    }
-    if (this.state === 'success') {
-      return $r('app.media.lindo_mascot_success');
-    }
-    return $r('app.media.lindo_mascot_waiting');
+    return !this.lightweight && this.enableAnimations && this.animate && this.isActivelyLoading();
   }
 
   private applyInitialPose(): void {
-    if (!this.shouldAnimate()) {
-      this.swayAngle = 0;
-      this.bobX = 0;
-      this.bobY = 0;
-      return;
-    }
-    if (this.state === 'empty') {
-      this.swayAngle = -3.5;
-      this.bobX = 0;
-      this.bobY = 0;
-      return;
-    }
-    this.swayAngle = -11;
-    this.bobX = this.compact ? 0 : -3.2;
-    this.bobY = this.compact ? 0 : -1.8;
+    this.orbitAngle = 0;
+    this.pulseHigh = true;
   }
 
   private runSafeAnimateTo(param: AnimateParam, updater: () => void): void {
@@ -127,30 +95,18 @@ export struct LinDoMascot {
 
   private launchInfiniteMotion(): void {
     this.hasLaunchedMotion = true;
-    if (this.state === 'empty') {
-      this.runSafeAnimateTo(
-        { duration: 1400, curve: Curve.FastOutSlowIn, iterations: -1, playMode: PlayMode.Alternate },
-        () => {
-          this.swayAngle = 3.5;
-        }
-      );
-      return;
-    }
     this.runSafeAnimateTo(
-      { duration: 480, curve: Curve.FastOutSlowIn, iterations: -1, playMode: PlayMode.Alternate },
+      { duration: 1350, curve: Curve.Linear, iterations: -1, playMode: PlayMode.Normal },
       () => {
-        this.swayAngle = 11;
-        this.bobX = this.compact ? 0 : 3.2;
+        this.orbitAngle = 360;
       }
     );
-    if (!this.compact) {
-      this.runSafeAnimateTo(
-        { duration: 240, curve: Curve.FastOutSlowIn, iterations: -1, playMode: PlayMode.Alternate },
-        () => {
-          this.bobY = 1.2;
-        }
-      );
-    }
+    this.runSafeAnimateTo(
+      { duration: 1400, curve: Curve.EaseInOut, iterations: -1, playMode: PlayMode.Alternate },
+      () => {
+        this.pulseHigh = false;
+      }
+    );
   }
 
   private lightweightSpinnerSize(): number {
@@ -164,39 +120,67 @@ export struct LinDoMascot {
     return scaled;
   }
 
+  private resolvedAccentHex(): string {
+    return this.spinnerColorHex.length > 0 ? this.spinnerColorHex : DEFAULT_LIGHT_PALETTE.brandGold;
+  }
+
+  private resolvedRingSize(): number {
+    if (this.compact) {
+      const candidate: number = this.sizeVp + 8;
+      return candidate < 28 ? 28 : candidate;
+    }
+    return this.sizeVp + 16;
+  }
+
+  private resolvedLogoSize(): number {
+    if (this.compact) {
+      const candidate: number = Math.round(this.resolvedRingSize() * 0.64);
+      return candidate < 16 ? 16 : candidate;
+    }
+    const candidate: number = Math.round(this.sizeVp * 0.72);
+    return candidate < 24 ? 24 : candidate;
+  }
+
   build() {
     Stack({ alignContent: Alignment.Center }) {
       if (this.lightweight && this.isActivelyLoading()) {
         LoadingProgress()
           .width(this.lightweightSpinnerSize())
           .height(this.lightweightSpinnerSize())
-          .color(this.spinnerColorHex.length > 0 ? this.spinnerColorHex : DEFAULT_LIGHT_PALETTE.brandGold)
-      } else {
+          .color(this.resolvedAccentHex())
+      } else if (this.isActivelyLoading()) {
         Stack({ alignContent: Alignment.Center }) {
-          if (this.lightweight) {
-            LinDoIconArtworkView({ artwork: 'official', sizeVp: this.sizeVp })
-          } else if (this.shouldUseCustomArtwork()) {
+          Progress({ value: 28, total: 100, type: ProgressType.Ring })
+            .width(this.resolvedRingSize())
+            .height(this.resolvedRingSize())
+            .color(this.resolvedAccentHex())
+            .backgroundColor(withHexAlpha(this.resolvedAccentHex(), '29'))
+            .style({ strokeWidth: this.compact ? 2.0 : 2.2 })
+            .rotate({ angle: this.shouldAnimate() ? this.orbitAngle : 0 })
+
+          Row() {
             LinDoIconArtworkView({
               artwork: this.appIconArtwork,
-              sizeVp: this.sizeVp
+              sizeVp: this.resolvedLogoSize()
             })
-          } else {
-            Image(this.stateImageResource())
-              .width(this.sizeVp)
-              .height(this.sizeVp)
-              .objectFit(ImageFit.Contain)
-              .interpolation(ImageInterpolation.High)
           }
+          .opacity(this.shouldAnimate() ? (this.pulseHigh ? 1.0 : 0.88) : 1.0)
+          .scale({
+            x: this.shouldAnimate() ? (this.pulseHigh ? 1.02 : 0.96) : 1.0,
+            y: this.shouldAnimate() ? (this.pulseHigh ? 1.02 : 0.96) : 1.0
+          })
         }
-        .width(this.sizeVp)
-        .height(this.sizeVp)
-        .translate({ x: this.bobX, y: 0 })
-        .rotate({ angle: this.swayAngle, centerX: '50%', centerY: '85%' })
+        .width(this.resolvedRingSize())
+        .height(this.resolvedRingSize())
+      } else {
+        LinDoIconArtworkView({
+          artwork: this.lightweight ? 'official' : this.appIconArtwork,
+          sizeVp: this.sizeVp
+        })
       }
     }
-    .width(this.sizeVp)
-    .height(this.sizeVp)
-    .translate({ x: 0, y: this.bobY })
+    .width(this.isActivelyLoading() && !this.lightweight ? this.resolvedRingSize() : this.sizeVp)
+    .height(this.isActivelyLoading() && !this.lightweight ? this.resolvedRingSize() : this.sizeVp)
     .onAppear(() => {
       this.isMounted = true;
       if (this.hasLaunchedMotion) {
@@ -366,8 +350,8 @@ export struct LinDoWaveDots {
 
 /**
  * 1:1 对齐 Android `LinDoLoadingIndicator`：
- * - 标准态：`56vp` 摇晃等待吉祥物 + `12.5fp` 文案 + 错位波浪三点（`inkSecondary`）；
- * - 紧凑行内态（`compact = true`）：横向 `44vp` 行内 `24vp` 吉祥物 + `12fp` 文案 + `3.5vp` 三点。
+ * - 标准态：`56vp` App Logo 环形轨道加载器 + `12.5fp` 文案 + 错位波浪三点（`inkSecondary`）；
+ * - 紧凑行内态（`compact = true`）：横向 `44vp` 行内 `24vp` Logo 轨道加载器 + `12fp` 文案 + `3.5vp` 三点。
  */
 @Component
 export struct LinDoLoadingIndicator {
@@ -376,7 +360,6 @@ export struct LinDoLoadingIndicator {
   @Prop enableAnimations: boolean = true;
   @Prop compact: boolean = false;
   @Prop state: LinDoMascotState = 'loading';
-  @Prop useIconArtwork: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
   @Prop spinnerColorHex: string = '';
 
@@ -405,7 +388,6 @@ export struct LinDoLoadingIndicator {
           compact: true,
           animate: true,
           enableAnimations: this.enableAnimations,
-          useIconArtwork: this.useIconArtwork,
           appIconArtwork: this.appIconArtwork,
           spinnerColorHex: this.palette.brandGold
         })
@@ -435,7 +417,6 @@ export struct LinDoLoadingIndicator {
           compact: false,
           animate: true,
           enableAnimations: this.enableAnimations,
-          useIconArtwork: this.useIconArtwork,
           appIconArtwork: this.appIconArtwork,
           spinnerColorHex: this.palette.brandGold
         })
@@ -942,7 +923,6 @@ export struct LinearPulseLoadingFooter {
   @Prop endStatusText: string = '';
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop @Watch('onTailRefreshChanged') enableAnimations: boolean = true;
-  @Prop useIconArtwork: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'happy';
   @Prop spinnerColorHex: string = '';
   onLoadMore: () => void = () => {};
@@ -1029,7 +1009,6 @@ export struct LinearPulseLoadingFooter {
           compact: true,
           animate: true,
           enableAnimations: this.enableAnimations,
-          useIconArtwork: this.useIconArtwork,
           appIconArtwork: this.appIconArtwork
         })
         Column().width(6)
@@ -1057,7 +1036,6 @@ export struct LinearPulseLoadingFooter {
           compact: true,
           animate: false,
           enableAnimations: false,
-          useIconArtwork: this.useIconArtwork,
           appIconArtwork: this.appIconArtwork
         })
         Text(this.resolvedErrorText())
@@ -1112,7 +1090,6 @@ export struct LinearPulseLoadingFooter {
             compact: true,
             animate: this.isRefreshingAtEnd,
             enableAnimations: this.enableAnimations,
-            useIconArtwork: this.useIconArtwork,
             appIconArtwork: this.appIconArtwork
           })
           Text(this.resolvedDoneText())
@@ -1175,7 +1152,6 @@ export struct LinearPulseLoadingFooter {
           compact: true,
           animate: false,
           enableAnimations: false,
-          useIconArtwork: this.useIconArtwork,
           appIconArtwork: this.appIconArtwork
         })
         Text(this.moreText)

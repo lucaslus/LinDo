@@ -1039,7 +1039,6 @@ export struct FeedTabView {
           compact: true,
           animate: this.isPullingOverlayActive(),
           enableAnimations: this.enableAnimations,
-          useIconArtwork: true,
           appIconArtwork: this.appIconArtwork
         })
         Text(this.pullPillLabel())
@@ -1109,7 +1108,6 @@ export struct FeedTabView {
             palette: this.palette,
             enableAnimations: this.enableAnimations,
             compact: false,
-            useIconArtwork: true,
             appIconArtwork: this.appIconArtwork
           })
         }
@@ -1428,7 +1426,6 @@ export struct FeedTabView {
                 challengeRequired: this.challengeRequired,
                 palette: this.palette,
                 enableAnimations: this.enableAnimations,
-                useIconArtwork: true,
                 appIconArtwork: this.appIconArtwork,
                 onLoadMore: () => {
                   this.onLoadMore();

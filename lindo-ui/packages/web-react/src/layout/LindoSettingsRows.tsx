@@ -2,6 +2,7 @@ import React, { useId, useState } from "react";
 import { LindoDivider } from "../foundations/LindoDivider";
 import { LindoIcon } from "../foundations/LindoIcon";
 import { LindoIconSvg } from "../foundations/LindoIconSvg";
+import { useLindoTheme } from "../foundations/LindoThemeProvider";
 import { LindoSwitch } from "../forms/LindoToggle";
 import type { LindoIconName } from "../tokens/icons";
 import { ChevronDownIcon, ChevronUpIcon, InfoCircleIcon } from "../tokens/iconSpecs";
@@ -20,6 +21,7 @@ export interface LindoExpandableSettingRowProps {
   onExpandedChange?: (next: boolean) => void;
   fullWidth?: boolean;
   showDivider?: boolean;
+  testId?: string;
   children: React.ReactNode;
   className?: string;
 }
@@ -41,6 +43,7 @@ export function LindoExpandableSettingRow({
   onExpandedChange,
   fullWidth = false,
   showDivider = true,
+  testId,
   children,
   className,
 }: LindoExpandableSettingRowProps): React.ReactElement {
@@ -55,7 +58,7 @@ export function LindoExpandableSettingRow({
   };
 
   return (
-    <div className={cn("w-full", className)}>
+    <div className={cn("w-full", className)} data-testid={testId}>
       <div className="flex items-center w-full" style={{ minHeight: "48px" }}>
         <button
           type="button"
@@ -130,12 +133,15 @@ export interface LindoSwitchSettingRowProps {
   description?: string;
   /** Optional expandable inline info tip (mirrors `SettingsToggleRow`'s `info` in `SettingsControls.kt`). */
   info?: string;
-  /** Optional muted status note (e.g. "已生效" / "仅在未登录时生效"). */
+  /** Optional muted/accent status note displayed below description. */
   statusNote?: string;
+  /** Single-line inline status badge/note displayed beside the title. */
+  inlineStatusNote?: string;
   checked: boolean;
   onChange: (next: boolean) => void;
   disabled?: boolean;
   showDivider?: boolean;
+  testId?: string;
   className?: string;
 }
 
@@ -146,12 +152,15 @@ export function LindoSwitchSettingRow({
   description,
   info,
   statusNote,
+  inlineStatusNote,
   checked,
   onChange,
   disabled = false,
   showDivider = true,
+  testId,
   className,
 }: LindoSwitchSettingRowProps): React.ReactElement {
+  const { reduceMotion } = useLindoTheme();
   const [infoOpen, setInfoOpen] = useState(false);
   const titleId = useId();
   const hasSecondary = Boolean(description || statusNote);
@@ -164,7 +173,7 @@ export function LindoSwitchSettingRow({
   };
 
   return (
-    <div className={cn("w-full", className)}>
+    <div className={cn("w-full", className)} data-testid={testId}>
       <div
         onClick={handleRowClick}
         className={cn(
@@ -181,10 +190,22 @@ export function LindoSwitchSettingRow({
           />
         )}
         <div className={cn("flex-1 min-w-0 flex flex-col", hasSecondary && "gap-0.5")}>
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             <span id={titleId} className="lindo-text-body font-medium truncate" style={{ color: "var(--lindo-ink-primary)" }}>
               {title}
             </span>
+            {inlineStatusNote && (
+              <span
+                className="lindo-text-caption px-1.5 py-0.5 whitespace-nowrap shrink-0"
+                style={{
+                  borderRadius: "var(--lindo-radius-xs)",
+                  backgroundColor: "var(--lindo-subtle-surface)",
+                  color: "var(--lindo-accent)",
+                }}
+              >
+                {inlineStatusNote}
+              </span>
+            )}
             {info && (
               <button
                 type="button"
@@ -218,7 +239,10 @@ export function LindoSwitchSettingRow({
       </div>
       {info && infoOpen && (
         <div
-          className="pb-3 pr-4 lindo-text-caption"
+          className={cn(
+            "pb-3 pr-4 lindo-text-caption",
+            !reduceMotion && "transition-opacity duration-150"
+          )}
           style={{
             paddingLeft: icon ? "48px" : "16px",
             color: "var(--lindo-ink-secondary)",

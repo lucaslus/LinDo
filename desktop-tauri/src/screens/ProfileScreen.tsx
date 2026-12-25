@@ -8,6 +8,8 @@
 import { openUrl } from "@tauri-apps/plugin-opener";
 import React,{ useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { AppIconPickerPanel, AppIconTile } from "../components/AppIconControls";
+import { AutoLoadMoreSentinel } from "../components/AutoLoadMoreSentinel";
+import { TopicTitleText } from "../components/TopicTitleText";
 import { CopyFeature, DiagnosticExportModal, GuestPreference } from "../components/FeatureControls";
 import {
 LinDoCategoryBadge,
@@ -81,9 +83,31 @@ import { AvatarWithFlair, OfficialBadgeIcon, SafeForumExcerptHtml, SmoothRefresh
 import { BetaUpdateConfirmModal } from "./UpdateNotice";
 
 import { desktopPlatformName } from "./profile/AuthorFeedbackModal";
-import { AppearancePreviewVisual, ExpandableSetting, SettingsAccordionGroup } from "./profile/ProfileSettingPrimitives";
+import {
+  AppearancePreviewVisual,
+  ExpandableSetting,
+  SettingsGroupEntryRow,
+  compactSettingVersionLabel,
+} from "./profile/ProfileSettingPrimitives";
 export { AuthorFeedbackModal, buildAuthorFeedbackPayload, type FeedbackCategoryKey } from "./profile/AuthorFeedbackModal";
-export { AppearancePreviewVisual, ExpandableSetting, GroupHeader, SettingsAccordionGroup, hexLuminance } from "./profile/ProfileSettingPrimitives";
+export {
+  AppearancePreviewVisual,
+  ExpandableSetting,
+  GroupHeader,
+  SettingsGroupEntryRow,
+  compactSettingVersionLabel,
+  hexLuminance,
+} from "./profile/ProfileSettingPrimitives";
+
+type ProfileSettingsGroupKey = "appearance" | "reading" | "navigation" | "account" | "network";
+
+const PROFILE_SETTINGS_GROUP_TITLES: Record<ProfileSettingsGroupKey, string> = {
+  appearance: "外观与主题",
+  reading: "阅读与排版",
+  navigation: "导航与交互",
+  account: "账号与社区",
+  network: "网络与系统",
+};
 
 export function formatSiteVerifyStatusLabel(params: {
   cfAttentionNeeded?: boolean;
@@ -230,17 +254,23 @@ export const ProfileSettingsView: React.FC<{
 }) => {
   const platformName = desktopPlatformName();
   const profileScrollRef = useRef<HTMLDivElement | null>(null);
-  const [openGroups, setOpenGroups] = useState<
-    Record<"appearance" | "reading" | "navigation" | "account" | "network", boolean>
-  >({
-    appearance: false,
-    reading: false,
-    navigation: false,
-    account: false,
-    network: false,
-  });
-  const toggleGroup = (key: "appearance" | "reading" | "navigation" | "account" | "network") => {
-    setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+  const [activeSettingsGroup, setActiveSettingsGroup] = useState<ProfileSettingsGroupKey | null>(null);
+  const [settingsNavDir, setSettingsNavDir] = useState<"none" | "forward" | "back">("none");
+  const openSettingsGroup = (key: ProfileSettingsGroupKey) => {
+    setExpandedRow(null);
+    setSettingsNavDir("forward");
+    setActiveSettingsGroup(key);
+    if (profileScrollRef.current) {
+      profileScrollRef.current.scrollTop = 0;
+    }
+  };
+  const closeSettingsGroup = () => {
+    setExpandedRow(null);
+    setSettingsNavDir("back");
+    setActiveSettingsGroup(null);
+    if (profileScrollRef.current) {
+      profileScrollRef.current.scrollTop = 0;
+    }
   };
   const [expandedRow, setExpandedRow] = useState<
     | "appearance"
@@ -276,6 +306,9 @@ export const ProfileSettingsView: React.FC<{
   useEffect(() => {
     if (resetNonce === prevResetNonceRef.current) return;
     prevResetNonceRef.current = resetNonce;
+    setSettingsNavDir("none");
+    setActiveSettingsGroup(null);
+    setExpandedRow(null);
     setSubSheet(null);
     setShowDiagnosticsExport(false);
     setShowAuthorFeedback(false);
@@ -299,6 +332,37 @@ export const ProfileSettingsView: React.FC<{
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
+
+  useEffect(() => {
+    if (
+      !activeSettingsGroup ||
+      subSheet ||
+      showAuthorFeedback ||
+      showDiagnosticsExport ||
+      showBetaConfirm ||
+      showClearCacheConfirm ||
+      showArchiveConfirm
+    ) {
+      return;
+    }
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (isImeComposingEvent(ev)) return;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        closeSettingsGroup();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    activeSettingsGroup,
+    subSheet,
+    showAuthorFeedback,
+    showDiagnosticsExport,
+    showBetaConfirm,
+    showClearCacheConfirm,
+    showArchiveConfirm,
+  ]);
   const [archiveState, setArchiveState] = useState<"idle" | "pending" | "requested" | "quota">("idle");
   const [archiveError, setArchiveError] = useState<string | null>(null);
 
@@ -678,18 +742,33 @@ export const ProfileSettingsView: React.FC<{
       className="flex h-full w-full flex-col"
       style={{ backgroundColor: "var(--card-surface)" }}
     >
-      {/* 顶栏：我的 + 昼夜切换 */}
+      {/* 顶栏：我的（一级主页）或 ← 分组名（独立二级设置页） */}
       <header
         onMouseDown={handleTitlebarMouseDown}
         className="lindo-hairline-b lindo-topbar-inset flex h-[50px] shrink-0 items-center justify-between pl-5"
         style={{ paddingRight: "calc(20px + var(--win-caption-width))" }}
       >
-        <h1
-          className="text-[19px] font-bold tracking-tight"
-          style={{ color: "var(--ink-primary)" }}
-        >
-          我的
-        </h1>
+        <div className="flex min-w-0 items-center gap-2">
+          {activeSettingsGroup && (
+            <button
+              type="button"
+              data-testid="settings-subpage-back"
+              aria-label="返回「我的」"
+              title="返回「我的」"
+              onClick={closeSettingsGroup}
+              className="lindo-no-drag lindo-interactive -ml-2 flex h-8 w-8 shrink-0 items-center justify-center rounded-full cursor-pointer"
+              style={{ color: "var(--ink-primary)" }}
+            >
+              <LinDoIcons.ArrowLeft size={18} />
+            </button>
+          )}
+          <h1
+            className="truncate text-[19px] font-bold tracking-tight"
+            style={{ color: "var(--ink-primary)" }}
+          >
+            {activeSettingsGroup ? PROFILE_SETTINGS_GROUP_TITLES[activeSettingsGroup] : "我的"}
+          </h1>
+        </div>
         <button
           type="button"
           onClick={onToggleDark}
@@ -702,8 +781,19 @@ export const ProfileSettingsView: React.FC<{
       </header>
 
       <div ref={profileScrollRef} data-profile-scroll="1" className="lindo-scroll flex-1 min-h-0">
-        <div data-profile-container="1" className="mx-auto w-full max-w-3xl pb-16">
-          {/* 1. 个人信息 + 4 项线性图标快捷栏 */}
+        <div
+          key={activeSettingsGroup ?? "__root__"}
+          data-profile-container="1"
+          className={`mx-auto w-full max-w-3xl pb-16 ${
+            settingsNavDir === "forward"
+              ? "lindo-subpage-enter-forward"
+              : settingsNavDir === "back"
+                ? "lindo-subpage-enter-back"
+                : ""
+          }`}
+        >
+          {/* 1. 个人信息 + 4 项线性图标快捷栏（仅一级主页显示） */}
+          {!activeSettingsGroup && (
           <div className="@container lindo-hairline-b px-5 py-4">
             <div className={isAuthorized ? "grid items-center gap-3.5 @xl:grid-cols-[minmax(0,1fr)_auto]" : "grid gap-3.5"}>
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
@@ -921,8 +1011,9 @@ export const ProfileSettingsView: React.FC<{
                 ))}
             </div>
           </div>
+          )}
 
-          {/* LD-193: 5 canonical default-collapsed top-level Accordion groups */}
+          {/* LD-193: 5 canonical top-level setting group entries pushing dedicated secondary views */}
           {(() => {
             const isLightweight = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
             const appearanceSummary = `${appearanceLabel} · ${isLightweight ? "轻量" : currentThemeSpec.label}`;
@@ -1010,17 +1101,52 @@ export const ProfileSettingsView: React.FC<{
                   ? "跟随系统"
                   : "内部默认";
 
-            return (
-              <>
-          {/* 1. 外观与主题 */}
-          <SettingsAccordionGroup
-            groupKey="appearance"
-            icon={<LinDoIcons.Palette size={19} />}
-            title="外观与主题"
-            summary={appearanceSummary}
-            expanded={openGroups.appearance}
-            onToggle={() => toggleGroup("appearance")}
-          >
+            if (!activeSettingsGroup) {
+              return (
+                <div className="lindo-hairline-b">
+                  <SettingsGroupEntryRow
+                    groupKey="appearance"
+                    icon={<LinDoIcons.Palette size={17.5} />}
+                    title={PROFILE_SETTINGS_GROUP_TITLES.appearance}
+                    summary={appearanceSummary}
+                    onClick={() => openSettingsGroup("appearance")}
+                  />
+                  <SettingsGroupEntryRow
+                    groupKey="reading"
+                    icon={<LinDoIcons.BookOpen size={17.5} />}
+                    title={PROFILE_SETTINGS_GROUP_TITLES.reading}
+                    summary={readingSummary}
+                    onClick={() => openSettingsGroup("reading")}
+                  />
+                  <SettingsGroupEntryRow
+                    groupKey="navigation"
+                    icon={<LinDoIcons.Compass size={17.5} />}
+                    title={PROFILE_SETTINGS_GROUP_TITLES.navigation}
+                    summary={navSummary}
+                    onClick={() => openSettingsGroup("navigation")}
+                  />
+                  <SettingsGroupEntryRow
+                    groupKey="account"
+                    icon={<LinDoIcons.User size={17.5} />}
+                    title={PROFILE_SETTINGS_GROUP_TITLES.account}
+                    summary={accountSummary}
+                    onClick={() => openSettingsGroup("account")}
+                  />
+                  <SettingsGroupEntryRow
+                    groupKey="network"
+                    icon={<LinDoIcons.Sliders size={17.5} />}
+                    title={PROFILE_SETTINGS_GROUP_TITLES.network}
+                    summary={echRoutingSummary}
+                    hideDivider
+                    onClick={() => openSettingsGroup("network")}
+                  />
+                </div>
+              );
+            }
+
+            if (activeSettingsGroup === "appearance") {
+              return (
+                <section data-settings-subpage="appearance">
             <ExpandableSetting
               icon={<LinDoIcons.Sun size={19} />}
               title="外观"
@@ -1060,6 +1186,7 @@ export const ProfileSettingsView: React.FC<{
               icon={<LinDoIcons.Layers size={19} />}
               title="界面主题"
               value={isLightweight ? "轻量" : "标准"}
+              info="标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭装饰动效并隐藏看板娘形象。"
               expanded={expandedRow === "themeStyle"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "themeStyle" ? null : "themeStyle")
@@ -1069,11 +1196,6 @@ export const ProfileSettingsView: React.FC<{
                 <div className="flex justify-end"><CopyFeature id="appearance"/></div>
                 <VisualStyleChoices value={preferences.themeStyle}
                   onSelect={themeStyle => onUpdatePreferences({ ...preferences, themeStyle })} />
-                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-                  {isLightweight
-                    ? "保留主题色，自动关闭装饰动效并隐藏看板娘形象"
-                    : "标准主题（默认）：保留毛玻璃层次、品牌主题色与社区视觉细节"}
-                </p>
               </div>
             </ExpandableSetting>
 
@@ -1087,6 +1209,7 @@ export const ProfileSettingsView: React.FC<{
                   icon={<LinDoIcons.Sliders size={19} />}
                   title="配色预设"
                   value={currentPresetSpec.label}
+                  info={currentPresetSpec.description}
                   valueVisual={
                     <span className="inline-flex items-center -space-x-1">
                       <span
@@ -1110,33 +1233,25 @@ export const ProfileSettingsView: React.FC<{
                     setExpandedRow(expandedRow === "colorScheme" ? null : "colorScheme")
                   }
                 >
-                  <div className="space-y-2">
-                    <SettingsSegmentedChoices
-                      options={COLOR_SCHEME_PRESETS.map((preset) => ({
-                        key: preset.key,
-                        label: preset.label,
-                        visual: (
-                          <span
-                            className="inline-block h-3 w-3 rounded-full shrink-0"
-                            style={{
-                              backgroundColor: isDark ? preset.darkCanvas : preset.lightCanvas,
-                              border: "0.5px solid var(--hairline)",
-                            }}
-                          />
-                        ),
-                      }))}
-                      selected={currentPresetKey}
-                      onSelect={(colorSchemePreset) =>
-                        onUpdatePreferences({ ...preferences, colorSchemePreset })
-                      }
-                    />
-                    <p
-                      className="text-[11.5px] leading-relaxed"
-                      style={{ color: "var(--ink-tertiary)" }}
-                    >
-                      {currentPresetSpec.description}
-                    </p>
-                  </div>
+                  <SettingsSegmentedChoices
+                    options={COLOR_SCHEME_PRESETS.map((preset) => ({
+                      key: preset.key,
+                      label: preset.label,
+                      visual: (
+                        <span
+                          className="inline-block h-3 w-3 rounded-full shrink-0"
+                          style={{
+                            backgroundColor: isDark ? preset.darkCanvas : preset.lightCanvas,
+                            border: "0.5px solid var(--hairline)",
+                          }}
+                        />
+                      ),
+                    }))}
+                    selected={currentPresetKey}
+                    onSelect={(colorSchemePreset) =>
+                      onUpdatePreferences({ ...preferences, colorSchemePreset })
+                    }
+                  />
                 </ExpandableSetting>
               );
             })()}
@@ -1225,9 +1340,9 @@ export const ProfileSettingsView: React.FC<{
                 <>
                   <ToggleSettingRow
                     icon={<LinDoIcons.Sparkles size={19} />}
-                    title="界面过渡与头像动效"
+                    title="动态头像与高耗能特效"
                     statusNote={isLightweight ? "轻量主题下已关闭" : undefined}
-                    info="开启分栏展开、主题切换等平滑过渡动画，并在鼠标悬停头像时预览动态头像与等级光环（最多播放 5 秒后自动静止）。"
+                    info="开启悬停动态头像（GIF/WebP）、等级光环与图片加载扫光等高耗能特效（默认关闭以省电降耗）；基础界面过渡与加载动画默认保持开启。"
                     checked={isLightweight ? false : preferences.enableAnimations}
                     disabled={isLightweight}
                     onChange={(v) => onUpdatePreferences({ ...preferences, enableAnimations: v })}
@@ -1253,17 +1368,13 @@ export const ProfileSettingsView: React.FC<{
               onChange={(showHomeMotto) => onUpdatePreferences({ ...preferences, showHomeMotto })}
               hideDivider
             />
-          </SettingsAccordionGroup>
+                </section>
+              );
+            }
 
-          {/* 2. 阅读与排版 */}
-          <SettingsAccordionGroup
-            groupKey="reading"
-            icon={<LinDoIcons.BookOpen size={19} />}
-            title="阅读与排版"
-            summary={readingSummary}
-            expanded={openGroups.reading}
-            onToggle={() => toggleGroup("reading")}
-          >
+            if (activeSettingsGroup === "reading") {
+              return (
+                <section data-settings-subpage="reading">
             <ExpandableSetting
               icon={
                 preferences.compactFeed ? (
@@ -1336,70 +1447,54 @@ export const ProfileSettingsView: React.FC<{
               icon={<LinDoIcons.MessageCircle size={19} />}
               title="回复展示方式"
               value={replyLayoutLabel}
+              info="楼中楼（按需/展开）保留全部主楼层完整不消失，并在父楼下方展示关联子回复串；按楼层平铺则严格按 #1 到末楼顺序展示。"
               expanded={expandedRow === "replyLayout"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "replyLayout" ? null : "replyLayout")
               }
             >
-              <div className="space-y-2">
-                <SettingsSegmentedChoices
-                  options={[
-                    { key: "classic_collapsed" as const, label: "楼中楼（按需）" },
-                    { key: "classic_expanded" as const, label: "楼中楼（展开）" },
-                    { key: "flat" as const, label: "按楼层平铺" },
-                  ]}
-                  selected={replyLayoutValue}
-                  onSelect={(next) =>
-                    onUpdatePreferences({
-                      ...preferences,
-                      flatPostStreamLayout: next === "flat",
-                      expandFloorRepliesByDefault: next === "classic_expanded",
-                    })
-                  }
-                />
-                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-                  {replyLayoutValue === "flat"
-                    ? "严格按 #1 到末楼顺序平铺展示，不折叠子回复；点按引用条可原地查看原楼。"
-                    : replyLayoutValue === "classic_expanded"
-                      ? "保留全部主楼层完整不消失，并在每层父楼下方自动展开关联子回复串。"
-                      : "保留全部主楼层完整不消失，需要查看某层子回复时点按展开（默认）。"}
-                </p>
-              </div>
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "classic_collapsed" as const, label: "楼中楼（按需）" },
+                  { key: "classic_expanded" as const, label: "楼中楼（展开）" },
+                  { key: "flat" as const, label: "按楼层平铺" },
+                ]}
+                selected={replyLayoutValue}
+                onSelect={(next) =>
+                  onUpdatePreferences({
+                    ...preferences,
+                    flatPostStreamLayout: next === "flat",
+                    expandFloorRepliesByDefault: next === "classic_expanded",
+                  })
+                }
+              />
             </ExpandableSetting>
 
             <ExpandableSetting
               icon={<LinDoIcons.BookOpen size={19} />}
               title="沉浸阅读模式"
               value={immersiveModeLabel}
+              info="控制话题页沉浸阅读的入口方式：默认开启进帖即沉浸，快捷按钮在右下角提供一键切换（Ctrl+Alt+R），菜单开启仅保留顶栏菜单入口。"
               expanded={expandedRow === "immersiveMode"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "immersiveMode" ? null : "immersiveMode")
               }
             >
-              <div className="space-y-2">
-                <SettingsSegmentedChoices
-                  options={[
-                    { key: "menu_only" as const, label: "菜单开启" },
-                    { key: "quick" as const, label: "快捷按钮" },
-                    { key: "default_on" as const, label: "默认开启" },
-                  ]}
-                  selected={immersiveModeValue}
-                  onSelect={(next) =>
-                    onUpdatePreferences({
-                      ...preferences,
-                      quickImmersiveReader: next !== "menu_only",
-                      defaultImmersiveReader: next === "default_on",
-                    })
-                  }
-                />
-                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-                  {immersiveModeValue === "default_on"
-                    ? "打开话题时默认进入沉浸阅读模式，并保留右下角快捷开关与 Ctrl+Alt+R 随时退出。"
-                    : immersiveModeValue === "quick"
-                      ? "在话题右下角显示沉浸阅读快捷开关，点击或按 Ctrl+Alt+R 一键切换。"
-                      : "隐藏右下角快捷按钮，仍可在顶栏「更多」菜单中开启沉浸阅读。"}
-                </p>
-              </div>
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "menu_only" as const, label: "菜单开启" },
+                  { key: "quick" as const, label: "快捷按钮" },
+                  { key: "default_on" as const, label: "默认开启" },
+                ]}
+                selected={immersiveModeValue}
+                onSelect={(next) =>
+                  onUpdatePreferences({
+                    ...preferences,
+                    quickImmersiveReader: next !== "menu_only",
+                    defaultImmersiveReader: next === "default_on",
+                  })
+                }
+              />
             </ExpandableSetting>
 
             <ToggleSettingRow
@@ -1424,33 +1519,31 @@ export const ProfileSettingsView: React.FC<{
               icon={<LinDoIcons.Edit size={19} />}
               title="楼层个人签名"
               value={signatureModeLabel}
+              info={
+                isLightweight
+                  ? "轻量主题下自动以静态方式展示签名，减少资源占用。"
+                  : "控制帖子与回复底部的个性化签名档展示与动图播放方式。"
+              }
               expanded={expandedRow === "signatureMode"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "signatureMode" ? null : "signatureMode")
               }
             >
-              <div className="space-y-2">
-                <SettingsSegmentedChoices
-                  options={[
-                    { key: "off" as const, label: "关闭" },
-                    { key: "static" as const, label: "静态显示" },
-                    { key: "animated" as const, label: "动态播放" },
-                  ]}
-                  selected={signatureModeValue}
-                  onSelect={(next) =>
-                    onUpdatePreferences({
-                      ...preferences,
-                      showPostSignatures: next !== "off",
-                      playAnimatedSignatures: next === "animated",
-                    })
-                  }
-                />
-                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-                  {isLightweight && signatureModeValue !== "off"
-                    ? "轻量主题下自动以静态方式展示签名，减少资源占用。"
-                    : "控制帖子与回复底部的个性化签名档展示与动图播放方式。"}
-                </p>
-              </div>
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "off" as const, label: "关闭" },
+                  { key: "static" as const, label: "静态显示" },
+                  { key: "animated" as const, label: "动态播放" },
+                ]}
+                selected={signatureModeValue}
+                onSelect={(next) =>
+                  onUpdatePreferences({
+                    ...preferences,
+                    showPostSignatures: next !== "off",
+                    playAnimatedSignatures: next === "animated",
+                  })
+                }
+              />
             </ExpandableSetting>
 
             <ToggleSettingRow
@@ -1472,56 +1565,45 @@ export const ProfileSettingsView: React.FC<{
               }
               hideDivider
             />
-          </SettingsAccordionGroup>
+                </section>
+              );
+            }
 
-          {/* 3. 导航与交互 */}
-          <SettingsAccordionGroup
-            groupKey="navigation"
-            icon={<LinDoIcons.Compass size={19} />}
-            title="导航与交互"
-            summary={navSummary}
-            expanded={openGroups.navigation}
-            onToggle={() => toggleGroup("navigation")}
-          >
+            if (activeSettingsGroup === "navigation") {
+              return (
+                <section data-settings-subpage="navigation">
             <ExpandableSetting
               icon={<LinDoIcons.Layers size={19} />}
               title="多标签页阅读"
               value={multiTabModeLabel}
+              info="新标签打开会在顶部保留已打开话题栏；当前页切换允许左键原标签切换、中键或 ⌘/Ctrl 点击后台新开标签；关闭则为单阅读视图。"
               expanded={expandedRow === "multiTabMode"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "multiTabMode" ? null : "multiTabMode")
               }
             >
-              <div className="space-y-2">
-                <SettingsSegmentedChoices
-                  options={[
-                    { key: "off" as const, label: "关闭" },
-                    { key: "new_tab" as const, label: "新标签打开" },
-                    { key: "same_tab" as const, label: "当前页切换" },
-                  ]}
-                  selected={multiTabModeValue}
-                  onSelect={(next) =>
-                    onUpdatePreferences({
-                      ...preferences,
-                      keepOpenTopics: next !== "off",
-                      multiTabBrowserClickMode: next === "same_tab",
-                    })
-                  }
-                />
-                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-                  {multiTabModeValue === "same_tab"
-                    ? "保留顶部标签栏，左键点击列表在当前标签切换，中键或 ⌘/Ctrl 点击在后台新开标签。"
-                    : multiTabModeValue === "new_tab"
-                      ? "保留已打开话题标签栏，点击新话题时自动在新标签打开，方便多帖对照。"
-                      : "单阅读视图模式，每次打开话题直接替换当前阅读区。"}
-                </p>
-              </div>
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "off" as const, label: "关闭" },
+                  { key: "new_tab" as const, label: "新标签打开" },
+                  { key: "same_tab" as const, label: "当前页切换" },
+                ]}
+                selected={multiTabModeValue}
+                onSelect={(next) =>
+                  onUpdatePreferences({
+                    ...preferences,
+                    keepOpenTopics: next !== "off",
+                    multiTabBrowserClickMode: next === "same_tab",
+                  })
+                }
+              />
             </ExpandableSetting>
 
             <ExpandableSetting
               icon={<LinDoIcons.Flame size={19} />}
               title="启动默认首页页签"
               value={defaultSortLabel}
+              info="设置每次启动应用进入首页时默认打开的列表页签；未登录时选择需登录页签会自动回退到「动态」。"
               expanded={expandedRow === "defaultFeedSort"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "defaultFeedSort" ? null : "defaultFeedSort")
@@ -1540,12 +1622,6 @@ export const ProfileSettingsView: React.FC<{
                   onUpdatePreferences({ ...preferences, defaultFeedSort })
                 }
               />
-              <p
-                className="mt-2 text-[12px] leading-relaxed"
-                style={{ color: "var(--ink-tertiary)" }}
-              >
-                设置每次启动应用进入首页时默认打开的列表页签；若选择了需登录的页签但当前未登录，会自动回退到「动态」。
-              </p>
             </ExpandableSetting>
             <ToggleSettingRow
               icon={<LinDoIcons.BookOpen size={19} />}
@@ -1558,31 +1634,25 @@ export const ProfileSettingsView: React.FC<{
               icon={<LinDoIcons.Bookmark size={19} />}
               title="收藏点击行为"
               value={bookmarkModeLabel}
+              info="直接收藏点击图标后立即加入书签；备注与提醒会在收藏时弹窗设置备注与定时提醒。"
               expanded={expandedRow === "bookmarkMode"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "bookmarkMode" ? null : "bookmarkMode")
               }
             >
-              <div className="space-y-2">
-                <SettingsSegmentedChoices
-                  options={[
-                    { key: "modal" as const, label: "备注与提醒" },
-                    { key: "silent" as const, label: "直接收藏" },
-                  ]}
-                  selected={bookmarkModeValue}
-                  onSelect={(next) =>
-                    onUpdatePreferences({
-                      ...preferences,
-                      quickSilentBookmark: next === "silent",
-                    })
-                  }
-                />
-                <p className="text-[11.5px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
-                  {bookmarkModeValue === "silent"
-                    ? "点击收藏图标立即加入书签；需要补充备注或提醒时可在「我的 → 收藏」中编辑。"
-                    : "点击收藏图标时弹出备注与提醒设置窗，方便按主题分类收藏。"}
-                </p>
-              </div>
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "modal" as const, label: "备注与提醒" },
+                  { key: "silent" as const, label: "直接收藏" },
+                ]}
+                selected={bookmarkModeValue}
+                onSelect={(next) =>
+                  onUpdatePreferences({
+                    ...preferences,
+                    quickSilentBookmark: next === "silent",
+                  })
+                }
+              />
             </ExpandableSetting>
             <ToggleSettingRow
               icon={<LinDoIcons.Refresh size={19} />}
@@ -1640,17 +1710,13 @@ export const ProfileSettingsView: React.FC<{
                 onUpdatePreferences({ ...preferences, discoverSectionOrder })
               }
             />
-          </SettingsAccordionGroup>
+                </section>
+              );
+            }
 
-          {/* 4. 账号与社区 */}
-          <SettingsAccordionGroup
-            groupKey="account"
-            icon={<LinDoIcons.User size={19} />}
-            title="账号与社区"
-            summary={accountSummary}
-            expanded={openGroups.account}
-            onToggle={() => toggleGroup("account")}
-          >
+            if (activeSettingsGroup === "account") {
+              return (
+                <section data-settings-subpage="account">
             <SettingRow
               icon={<LinDoIcons.Trophy size={19} />}
               title="社区徽章墙"
@@ -1688,21 +1754,16 @@ export const ProfileSettingsView: React.FC<{
             <SettingRow
               icon={<LinDoIcons.QrCode size={19} />}
               title="登录二维码"
-              value={isAuthorized && currentUser ? "生成二维码与口令" : "二维码 / 口令登录"}
+              value={isAuthorized && currentUser ? "生成登录码" : "扫码 / 口令"}
               hideDivider
               onClick={onOpenQrLoginSheet}
             />
-          </SettingsAccordionGroup>
+                </section>
+              );
+            }
 
-          {/* 5. 网络与系统 */}
-          <SettingsAccordionGroup
-            groupKey="network"
-            icon={<LinDoIcons.Globe size={19} />}
-            title="网络与系统"
-            summary={echRoutingSummary}
-            expanded={openGroups.network}
-            onToggle={() => toggleGroup("network")}
-          >
+            return (
+              <section data-settings-subpage="network">
             {!isAuthorized && <GuestPreference/>}
             <NetworkRoutingSetting
               mode={preferences.echRoutingMode}
@@ -1787,7 +1848,6 @@ export const ProfileSettingsView: React.FC<{
             <SettingRow
               icon={<LinDoIcons.MessageCircle size={19} />}
               title="问题与建议反馈"
-              value={`主贴 / @${LINDO_AUTHOR_USERNAME} / GitHub`}
               onClick={() => setShowAuthorFeedback(true)}
             />
             <SettingRow
@@ -1810,8 +1870,8 @@ export const ProfileSettingsView: React.FC<{
                 checkingUpdate
                   ? "检查中..."
                   : updateInfo?.hasUpdate
-                    ? `v${updateInfo.latestVersion}`
-                    : `v${updateInfo?.currentVersion || DESKTOP_APP_VERSION}`
+                    ? compactSettingVersionLabel(updateInfo.latestVersion)
+                    : compactSettingVersionLabel(updateInfo?.currentVersion || DESKTOP_APP_VERSION)
               }
               onClick={() => {
                 onCheckUpdate?.();
@@ -1831,7 +1891,7 @@ export const ProfileSettingsView: React.FC<{
                   ? "检查中..."
                   : installingBetaUpdate
                     ? `更新中 ${Math.max(1, Math.min(100, betaUpdateProgress?.percent ?? 1))}%`
-                    : "抢先体验测试版"
+                    : ""
               }
               onClick={() => {
                 if (checkingBetaUpdate || installingBetaUpdate) return;
@@ -1844,13 +1904,12 @@ export const ProfileSettingsView: React.FC<{
               hideDivider
               onClick={() => setSubSheet("about")}
             />
-          </SettingsAccordionGroup>
-              </>
+              </section>
             );
           })()}
 
-          {/* 6. 退出当前账号 */}
-          {isAuthorized && (
+          {/* 6. 退出当前账号（仅一级主页显示） */}
+          {!activeSettingsGroup && isAuthorized && (
             <button
               type="button"
               onClick={onRequestLogout}
@@ -2342,8 +2401,62 @@ export const ProfileSettingsView: React.FC<{
                       return (
                         <div
                           key={bm.id}
-                          className="flex items-start justify-between gap-2 px-4 py-3"
+                          className="px-4 py-3"
                         >
+                          <div
+                            className="flex items-center justify-between gap-2 text-[11.5px]"
+                            style={{ color: "var(--ink-tertiary)" }}
+                          >
+                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                              {catMeta && cv && (
+                                <LinDoCategoryBadge
+                                  name={catMeta.displayName || catMeta.name}
+                                  fallbackColor={cv.dotColor}
+                                  iconSize={10.5}
+                                  className="text-[11px]"
+                                />
+                              )}
+                              <span>#{floorNum} 楼</span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {bmTime && (
+                                <span
+                                  className="mr-0.5 text-[11px] tabular-nums"
+                                  style={{ color: "var(--ink-tertiary)" }}
+                                >
+                                  {formatRelativeTime(bmTime)}
+                                </span>
+                              )}
+                              <button
+                                type="button"
+                                title="编辑书签"
+                                aria-label="编辑书签"
+                                onClick={() => setEditingBookmarkRow(bm)}
+                                className="lindo-interactive rounded-full p-1"
+                                style={{ color: "var(--ink-tertiary)" }}
+                              >
+                                <LinDoIcons.Edit size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                title="移除书签"
+                                aria-label="移除书签"
+                                onClick={async () => {
+                                  try {
+                                    await deleteBookmarkById(Number(bm.id));
+                                    setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
+                                    setToast("已移除书签");
+                                  } catch {
+                                    setToast("移除失败");
+                                  }
+                                }}
+                                className="lindo-interactive rounded-full p-1"
+                                style={{ color: "var(--ink-tertiary)" }}
+                              >
+                                <LinDoIcons.Trash size={13.5} />
+                              </button>
+                            </div>
+                          </div>
                           <button
                             type="button"
                             onClick={() => {
@@ -2354,73 +2467,13 @@ export const ProfileSettingsView: React.FC<{
                                 floorNum
                               );
                             }}
-                            className="min-w-0 flex-1 text-left cursor-pointer"
+                            className="mt-1 block w-full min-w-0 text-left cursor-pointer"
                           >
-                            <div className="flex items-center justify-between gap-2">
-                              <span
-                                className="truncate text-[13.6px] font-semibold"
-                                style={{ color: "var(--ink-primary)" }}
-                              >
-                                {bm.title || bm.fancy_title || "收藏话题"}
-                              </span>
-                              {bmTime && (
-                                <span
-                                  className="shrink-0 text-[11px] tabular-nums"
-                                  style={{ color: "var(--ink-tertiary)" }}
-                                >
-                                  {formatRelativeTime(bmTime)}
-                                </span>
-                              )}
-                            </div>
                             <div
-                              className="mt-1 flex flex-wrap items-center gap-1.5 text-[11.5px]"
-                              style={{ color: "var(--ink-tertiary)" }}
+                              className="line-clamp-2 text-[13.6px] font-semibold leading-snug"
+                              style={{ color: "var(--ink-primary)" }}
                             >
-                              {catMeta && cv && (
-                                <LinDoCategoryBadge
-                                  name={catMeta.displayName || catMeta.name}
-                                  fallbackColor={cv.dotColor}
-                                  iconSize={10.5}
-                                  className="text-[11px]"
-                                />
-                              )}
-                              <span>#{floorNum} 楼</span>
-                              {bmTags.map((tag) => (
-                                <span
-                                  key={tag}
-                                  className="rounded-full px-1.5 py-[0.5px] text-[10.8px] font-medium"
-                                  style={{
-                                    backgroundColor: "var(--active-chip-bg)",
-                                    color: "var(--active-chip-text)",
-                                  }}
-                                >
-                                  #{tag}
-                                </span>
-                              ))}
-                              {bmNote && (
-                                <span
-                                  className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium"
-                                  style={{
-                                    backgroundColor: "var(--subtle-surface)",
-                                    color: "var(--ink-secondary)",
-                                    border: "0.5px solid var(--hairline)",
-                                  }}
-                                >
-                                  备注：{bmNote}
-                                </span>
-                              )}
-                              {reminderIso && (
-                                <span
-                                  className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium tabular-nums"
-                                  style={{
-                                    backgroundColor: "var(--subtle-surface)",
-                                    color: "var(--brand-gold)",
-                                    border: "0.5px solid var(--hairline)",
-                                  }}
-                                >
-                                  提醒：{reminderIso.slice(0, 16).replace("T", " ")}
-                                </span>
-                              )}
+                              <TopicTitleText title={String(bm.title || "收藏话题")} fancyTitle={bm.fancy_title} />
                             </div>
                             {excerptText && (
                               <p
@@ -2430,35 +2483,47 @@ export const ProfileSettingsView: React.FC<{
                                 {excerptText}
                               </p>
                             )}
+                            {(bmTags.length > 0 || bmNote || reminderIso) && (
+                              <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                {bmTags.map((tag) => (
+                                  <span
+                                    key={tag}
+                                    className="rounded-full px-1.5 py-[0.5px] text-[10.8px] font-medium"
+                                    style={{
+                                      backgroundColor: "var(--active-chip-bg)",
+                                      color: "var(--active-chip-text)",
+                                    }}
+                                  >
+                                    #{tag}
+                                  </span>
+                                ))}
+                                {bmNote && (
+                                  <span
+                                    className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium"
+                                    style={{
+                                      backgroundColor: "var(--subtle-surface)",
+                                      color: "var(--ink-secondary)",
+                                      border: "0.5px solid var(--hairline)",
+                                    }}
+                                  >
+                                    备注：{bmNote}
+                                  </span>
+                                )}
+                                {reminderIso && (
+                                  <span
+                                    className="rounded px-1.5 py-[0.5px] text-[10.8px] font-medium tabular-nums"
+                                    style={{
+                                      backgroundColor: "var(--subtle-surface)",
+                                      color: "var(--brand-gold)",
+                                      border: "0.5px solid var(--hairline)",
+                                    }}
+                                  >
+                                    提醒：{reminderIso.slice(0, 16).replace("T", " ")}
+                                  </span>
+                                )}
+                              </div>
+                            )}
                           </button>
-                          <div className="mt-0.5 flex shrink-0 items-center gap-0.5">
-                            <button
-                              type="button"
-                              title="编辑书签"
-                              onClick={() => setEditingBookmarkRow(bm)}
-                              className="lindo-interactive rounded-full p-1.5"
-                              style={{ color: "var(--ink-tertiary)" }}
-                            >
-                              <LinDoIcons.Edit size={13.5} />
-                            </button>
-                            <button
-                              type="button"
-                              title="移除书签"
-                              onClick={async () => {
-                                try {
-                                  await deleteBookmarkById(Number(bm.id));
-                                  setBookmarks((prev) => prev.filter((x) => x.id !== bm.id));
-                                  setToast("已移除书签");
-                                } catch {
-                                  setToast("移除失败");
-                                }
-                              }}
-                              className="lindo-interactive rounded-full p-1.5"
-                              style={{ color: "var(--ink-tertiary)" }}
-                            >
-                              <LinDoIcons.Trash size={14} />
-                            </button>
-                          </div>
                         </div>
                       );
                     })}
@@ -2500,45 +2565,38 @@ export const ProfileSettingsView: React.FC<{
                         </div>
                       </div>
                     )}
-                    {bookmarksHasMore && (
-                      <div className="py-3 text-center">
-                        <button
-                          type="button"
-                          disabled={loadingMoreBookmarks}
-                          onClick={async () => {
-                            if (!currentUser?.username || loadingMoreBookmarks) return;
-                            const nextPage = bookmarksPage + 1;
-                            setLoadingMoreBookmarks(true);
-                            setBookmarksError(null);
-                            try {
-                              const res = await fetchUserBookmarksPage(currentUser.username, nextPage);
-                              ingestBookmarkNamesIntoHistory(
-                                currentUser.username,
-                                res.bookmarks.map((b: any) => b?.name)
-                              );
-                              setBookmarks((prev) => {
-                                const seen = new Set(prev.map((x) => x.id));
-                                return [...prev, ...res.bookmarks.filter((x) => !seen.has(x.id))];
-                              });
-                              setBookmarksPage(nextPage);
-                              setBookmarksHasMore(res.hasMore);
-                            } catch (err: any) {
-                              setBookmarksError(classifyVerifyRecoveryError(err, "加载更多书签失败，请重试"));
-                            } finally {
-                              setLoadingMoreBookmarks(false);
-                            }
-                          }}
-                          className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                          style={{ color: "var(--active-chip-text)" }}
-                        >
-                          {loadingMoreBookmarks
-                            ? "正在加载..."
-                            : bookmarksError
-                              ? "重试加载更多书签"
-                              : "加载更多书签"}
-                        </button>
-                      </div>
-                    )}
+                    <AutoLoadMoreSentinel
+                      hasMore={bookmarksHasMore}
+                      loading={loadingMoreBookmarks}
+                      hasError={Boolean(bookmarksError)}
+                      itemCount={bookmarks.length}
+                      idleLabel="加载更多书签"
+                      loadingLabel="正在加载..."
+                      retryLabel="重试加载更多书签"
+                      onLoadMore={async () => {
+                        if (!currentUser?.username || loadingMoreBookmarks) return;
+                        const nextPage = bookmarksPage + 1;
+                        setLoadingMoreBookmarks(true);
+                        setBookmarksError(null);
+                        try {
+                          const res = await fetchUserBookmarksPage(currentUser.username, nextPage);
+                          ingestBookmarkNamesIntoHistory(
+                            currentUser.username,
+                            res.bookmarks.map((b: any) => b?.name)
+                          );
+                          setBookmarks((prev) => {
+                            const seen = new Set(prev.map((x) => x.id));
+                            return [...prev, ...res.bookmarks.filter((x) => !seen.has(x.id))];
+                          });
+                          setBookmarksPage(nextPage);
+                          setBookmarksHasMore(res.hasMore);
+                        } catch (err: any) {
+                          setBookmarksError(classifyVerifyRecoveryError(err, "加载更多书签失败，请重试"));
+                        } finally {
+                          setLoadingMoreBookmarks(false);
+                        }
+                      }}
+                    />
                     {editingBookmarkRow && (
                       <BookmarkReminderModal
                         postId={Number(editingBookmarkRow.bookmarkable_id || editingBookmarkRow.topic_id || 0)}
@@ -2842,40 +2900,36 @@ export const ProfileSettingsView: React.FC<{
                         );
                       })}
 
-                      {!hasSearchQuery && isAuthorized && historyHasMore && (
-                        <div className="py-3 text-center">
-                          <button
-                            type="button"
-                            disabled={loadingMoreHistory}
-                            onClick={async () => {
-                              if (loadingMoreHistory) return;
-                              const nextP = historyPage + 1;
-                              setLoadingMoreHistory(true);
-                              try {
-                                const more = await fetchReadHistoryTopics(nextP);
-                                setHistoryTopics((prev) => {
-                                  const seen = new Set(prev.map((x) => x.id));
-                                  return [
-                                    ...prev,
-                                    ...more.topics.filter((x) => !seen.has(x.id)),
-                                  ];
-                                });
-                                setHistoryPage(nextP);
-                                setHistoryHasMore(more.hasMore);
-                                setHistoryError(null);
-                              } catch (err: any) {
-                                setHistoryError(classifyVerifyRecoveryError(err, "加载更早浏览记录失败，请重试"));
-                              } finally {
-                                setLoadingMoreHistory(false);
-                              }
-                            }}
-                            className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                            style={{ color: "var(--active-chip-text)" }}
-                          >
-                            {loadingMoreHistory ? "正在加载..." : "加载更早浏览记录"}
-                          </button>
-                        </div>
-                      )}
+                      <AutoLoadMoreSentinel
+                        hasMore={!hasSearchQuery && isAuthorized && historyHasMore}
+                        loading={loadingMoreHistory}
+                        hasError={Boolean(historyError)}
+                        itemCount={historyTopics.length}
+                        idleLabel="加载更早浏览记录"
+                        loadingLabel="正在加载..."
+                        onLoadMore={async () => {
+                          if (loadingMoreHistory) return;
+                          const nextP = historyPage + 1;
+                          setLoadingMoreHistory(true);
+                          try {
+                            const more = await fetchReadHistoryTopics(nextP);
+                            setHistoryTopics((prev) => {
+                              const seen = new Set(prev.map((x) => x.id));
+                              return [
+                                ...prev,
+                                ...more.topics.filter((x) => !seen.has(x.id)),
+                              ];
+                            });
+                            setHistoryPage(nextP);
+                            setHistoryHasMore(more.hasMore);
+                            setHistoryError(null);
+                          } catch (err: any) {
+                            setHistoryError(classifyVerifyRecoveryError(err, "加载更早浏览记录失败，请重试"));
+                          } finally {
+                            setLoadingMoreHistory(false);
+                          }
+                        }}
+                      />
                     </>
                   );
                 })()
@@ -3394,40 +3448,33 @@ export const ProfileSettingsView: React.FC<{
                         </div>
                       </div>
                     )}
-                    {activityHasMore && (
-                      <div className="py-3 text-center">
-                        <button
-                          type="button"
-                          disabled={loadingMoreActivity}
-                          onClick={async () => {
-                            if (!currentUser?.username || loadingMoreActivity) return;
-                            setLoadingMoreActivity(true);
-                            setActivityError(null);
-                            try {
-                              const more = await fetchUserActions(
-                                currentUser.username,
-                                activityFilter,
-                                activities.length
-                              );
-                              setActivities((prev) => [...prev, ...more]);
-                              setActivityHasMore(more.length >= 25);
-                            } catch (err: any) {
-                              setActivityError(classifyVerifyRecoveryError(err, "加载更多动态失败，请重试"));
-                            } finally {
-                              setLoadingMoreActivity(false);
-                            }
-                          }}
-                          className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                          style={{ color: "var(--active-chip-text)" }}
-                        >
-                          {loadingMoreActivity
-                            ? "正在加载..."
-                            : activityError
-                              ? "重试加载更多动态"
-                              : "加载更多动态"}
-                        </button>
-                      </div>
-                    )}
+                    <AutoLoadMoreSentinel
+                      hasMore={activityHasMore}
+                      loading={loadingMoreActivity}
+                      hasError={Boolean(activityError)}
+                      itemCount={activities.length}
+                      idleLabel="加载更多动态"
+                      loadingLabel="正在加载..."
+                      retryLabel="重试加载更多动态"
+                      onLoadMore={async () => {
+                        if (!currentUser?.username || loadingMoreActivity) return;
+                        setLoadingMoreActivity(true);
+                        setActivityError(null);
+                        try {
+                          const more = await fetchUserActions(
+                            currentUser.username,
+                            activityFilter,
+                            activities.length
+                          );
+                          setActivities((prev) => [...prev, ...more]);
+                          setActivityHasMore(more.length >= 25);
+                        } catch (err: any) {
+                          setActivityError(classifyVerifyRecoveryError(err, "加载更多动态失败，请重试"));
+                        } finally {
+                          setLoadingMoreActivity(false);
+                        }
+                      }}
+                    />
                   </>
                 )
               ) : subSheet === "follows" ? (

@@ -466,6 +466,7 @@ export class DiscourseMappers {
     const t: TopicSummary = new TopicSummary();
     t.id = readNum(rec, 'id', 0);
     t.title = readStr(rec, 'title', '');
+    t.fancyTitle = readStr(rec, 'fancyTitle', '');
     t.slug = readStr(rec, 'slug', '');
     t.postsCount = readNum(rec, 'postsCount', 1);
     t.highestPostNumber = Math.max(readNum(rec, 'highestPostNumber', t.postsCount), t.postsCount);

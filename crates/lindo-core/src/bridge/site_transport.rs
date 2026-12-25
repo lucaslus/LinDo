@@ -848,6 +848,33 @@ impl BridgeEngine {
         should_notify && !was_notified
     }
 
+    pub fn canonical_route_signature(&self) -> String {
+        self.inner.lock().unwrap().last_built_route_signature.clone()
+    }
+
+    pub fn current_cf_clearance(&self) -> Option<String> {
+        let raw = self.state.lock().unwrap().raw_cookies.clone();
+        Self::parse_cookie_map(&raw).remove("cf_clearance")
+    }
+
+    /// Hides the reading-sync verify pill when an interactive `/challenge` verify starts,
+    /// while preserving `has_unresolved_timings_challenge`, `reading_sync_verify_armed_in_flight`,
+    /// and `last_non_empty_timings_cf_key` so closing without passing arms the 15-minute snooze.
+    pub fn hide_reading_sync_pill_for_verify_in_flight(&self, app: Option<&CoreHostHandle>) {
+        let was_notified = {
+            let rt = self.inner.lock().unwrap();
+            let mut st = rt.screentrack.lock().unwrap();
+            let prev = st.reading_sync_verify_needed;
+            st.reading_sync_verify_needed = false;
+            prev
+        };
+        if was_notified {
+            if let Some(handle) = app {
+                let _ = handle.emit("lindo://reading-sync-verify-needed", false);
+            }
+        }
+    }
+
     pub fn clear_reading_sync_challenge_state(&self, app: Option<&CoreHostHandle>) {
         let was_notified = {
             let rt = self.inner.lock().unwrap();
@@ -1101,7 +1128,7 @@ impl BridgeEngine {
                         return Ok(response);
                     }
                 }
-                if is_background {
+                if is_background && !(explicit_retry && interactive_search) {
                     if let Some(response) = rt.background_backoff(Instant::now()) {
                         return Ok(response);
                     }
@@ -1223,7 +1250,7 @@ impl BridgeEngine {
                 if let Some(response) = rt.pause_timing_backoff(session_gen, now) { return Some(response); }
             }
             rt.request_backoff_for_dispatch(now, operation, explicit_retry).or_else(|| {
-                if is_background {
+                if is_background && !(explicit_retry && interactive_search) {
                     rt.background_backoff(now).or_else(|| {
                         if passive_poll { rt.passive_poll_post_verify_backoff(now) } else { None }
                     })
@@ -1240,7 +1267,7 @@ impl BridgeEngine {
         let (eval_res, request_navigation, cf_at_dispatch, verify_round_at_dispatch) = loop {
             {
                 let rt = self.inner.lock().unwrap();
-                if is_background && !in_verification {
+                if is_background && !in_verification && !(explicit_retry && interactive_search) {
                     let now = Instant::now();
                     if let Some(response) = rt.background_backoff(now).or_else(|| {
                         if passive_poll { rt.passive_poll_post_verify_backoff(now) } else { None }

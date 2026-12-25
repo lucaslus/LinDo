@@ -75,7 +75,7 @@ export struct AccountSettingsContent {
   }
 
   private animEnabled(): boolean {
-    return this.enableAnimations && this.storedAnimationsEnabled;
+    return this.enableAnimations;
   }
 
   private scrimTransition(): TransitionEffect {

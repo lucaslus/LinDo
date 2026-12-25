@@ -83,6 +83,7 @@ export struct DebugDiagnosticsSheet {
   @State private expandedKey: string = '';
   @State private statusBanner: string = '';
   @State private statusBannerSuccess: boolean = true;
+  @State private statusBannerError: boolean = false;
   @State private exportModalVisible: boolean = true;
   @State private viewingLogDetails: boolean = false;
   @State private selectedExportRange: DiagnosticTimeRangeKey = 'ALL';
@@ -146,22 +147,28 @@ export struct DebugDiagnosticsSheet {
 
   private clearInlineBanner(): void {
     this.statusBanner = '';
+    this.statusBannerError = false;
     if (this.bannerTimerId >= 0) {
       clearTimeout(this.bannerTimerId);
       this.bannerTimerId = -1;
     }
   }
 
-  private showInlineBanner(msg: string, isSuccess: boolean = true): void {
+  private showInlineBanner(msg: string, isSuccess: boolean = true, isError: boolean = false): void {
     this.statusBannerSuccess = isSuccess;
+    this.statusBannerError = isError;
     this.statusBanner = msg;
     if (this.bannerTimerId >= 0) {
       clearTimeout(this.bannerTimerId);
-    }
-    this.bannerTimerId = setTimeout(() => {
-      this.statusBanner = '';
       this.bannerTimerId = -1;
-    }, 2600);
+    }
+    // 失败 / 未发送告警常驻弹窗内直到用户重试或关闭，绝不 2.6 秒闪退被忽略。
+    if (!isError) {
+      this.bannerTimerId = setTimeout(() => {
+        this.statusBanner = '';
+        this.bannerTimerId = -1;
+      }, 2800);
+    }
   }
 
   private refreshSnapshot(): void {
@@ -414,7 +421,9 @@ export struct DebugDiagnosticsSheet {
         return;
       }
       if (saveOutcome === 'failed') {
-        this.showInlineBanner(shareWithAuthor ? '导出失败，未发送' : '导出失败', false);
+        const errMsg: string = shareWithAuthor ? '导出失败，未发送' : '导出失败';
+        this.showInlineBanner(errMsg, false, true);
+        this.onToast(errMsg);
         return;
       }
       const savedHint: string = saveOutcome === 'saved_file'
@@ -428,11 +437,13 @@ export struct DebugDiagnosticsSheet {
       }
       if (senderSessionGen !== ArkWebApiBridge.shared().getSessionGen() ||
         senderUsername.toLowerCase() !== this.currentUsername.trim().toLowerCase()) {
-        this.showInlineBanner('已导出，账号已切换，未发送', false);
+        const switchMsg: string = '已导出到本地，账号已切换，未发送';
+        this.showInlineBanner(switchMsg, false, true);
+        this.onToast(switchMsg);
         return;
       }
       this.sendingToAuthor = true;
-      this.showInlineBanner('正在发送…', false);
+      this.showInlineBanner('正在发送给 @' + DiscourseClient.AUTHOR_FEEDBACK_USERNAME + '…', false, false);
       const sendRes: ApiResult<number> = await DiscourseClient.sendDiagnosticReportToAuthor(
         senderUsername,
         senderSessionGen,
@@ -443,27 +454,31 @@ export struct DebugDiagnosticsSheet {
         return;
       }
       if (!sendRes.ok || sendRes.data === null || sendRes.data <= 0) {
-        this.showInlineBanner(sendRes.errorMessage.length > 0 ? sendRes.errorMessage : '已导出，未发送', false);
+        const failMsg: string = sendRes.errorMessage.length > 0 ? sendRes.errorMessage : '已导出，未发送';
+        this.showInlineBanner(failMsg, false, true);
+        this.onToast(failMsg);
         return;
       }
       if (
         senderSessionGen !== ArkWebApiBridge.shared().getSessionGen() ||
         senderUsername.toLowerCase() !== this.currentUsername.trim().toLowerCase()
       ) {
-        this.showInlineBanner('已导出并发送，账号已切换', false);
+        this.showInlineBanner('已导出并发送，账号已切换', false, true);
         return;
       }
       const targetChannelId: number = sendRes.data;
       this.sendingToAuthor = false;
       this.exportingLogs = false;
-      this.showInlineBanner('已发送', true);
+      this.showInlineBanner('已发送', true, false);
       this.onClose();
       if (this.onOpenChatChannel !== null) {
         this.onOpenChatChannel(targetChannelId);
       }
     } catch (_err) {
       if (!this.disposed) {
-        this.showInlineBanner(this.sendingToAuthor ? '已导出，发送失败' : '导出失败', false);
+        const catchMsg: string = this.sendingToAuthor ? '已导出，发送失败，未发送' : '导出失败';
+        this.showInlineBanner(catchMsg, false, true);
+        this.onToast(catchMsg);
       }
     } finally {
       this.sendingToAuthor = false;
@@ -1113,9 +1128,36 @@ export struct DebugDiagnosticsSheet {
               }
               .width('100%')
               if (this.statusBanner.length > 0) {
-                Text(this.statusBanner)
-                  .fontSize(12)
-                  .fontColor(this.statusBannerSuccess ? this.palette.inkPrimary : this.palette.inkSecondary)
+                Row({ space: 8 }) {
+                  LinDoIcon({
+                    name: this.statusBannerSuccess ? 'Check' : 'InfoCircle',
+                    sizeVp: 15,
+                    color: this.statusBannerError
+                      ? '#EF4444'
+                      : (this.statusBannerSuccess ? this.palette.activeChipText : this.palette.brandGold)
+                  })
+                  Text(this.statusBanner)
+                    .fontSize(13)
+                    .lineHeight(18)
+                    .fontWeight(this.statusBannerError ? FontWeight.Medium : FontWeight.Normal)
+                    .fontColor(this.statusBannerError ? '#EF4444' : this.palette.inkPrimary)
+                    .layoutWeight(1)
+                }
+                .width('100%')
+                .padding({ left: 12, right: 12, top: 9, bottom: 9 })
+                .borderRadius(this.palette.isLightweight ? 4 : 10)
+                .backgroundColor(
+                  this.statusBannerError
+                    ? (this.palette.isDark ? '#2B1519' : '#FEF2F2')
+                    : this.palette.subtleSurface
+                )
+                .border({
+                  width: this.statusBannerError ? 1 : 0.5,
+                  color: this.statusBannerError
+                    ? (this.palette.isDark ? '#7F1D1D' : '#FECACA')
+                    : this.palette.hairline
+                })
+                .alignItems(VerticalAlign.Center)
               }
             }
             .enabled(!this.exportingLogs && !this.sendingToAuthor)

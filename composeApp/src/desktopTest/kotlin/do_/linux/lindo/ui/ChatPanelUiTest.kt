@@ -16,18 +16,27 @@ import javax.swing.SwingUtilities
 import kotlin.test.*
 import do_.linux.lindo.core.discourse.PlatformMediaPicker
 
+internal fun syntheticPortraitImage(argb: Int, width: Int = 64, height: Int = 64): coil3.Image {
+    val awt = java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB).apply {
+        val g = createGraphics()
+        g.color = java.awt.Color(argb, true)
+        g.fillRect(0, 0, width, height)
+        g.dispose()
+    }
+    val bytes = java.io.ByteArrayOutputStream().also { ImageIO.write(awt, "png", it) }.toByteArray()
+    val image = org.jetbrains.skia.Image.makeFromEncoded(bytes)
+    return org.jetbrains.skia.Bitmap.makeFromImage(image).asImage()
+}
+
 // Exercise the real post avatar at both thumbnail sizes without touching the CDN.
 @OptIn(coil3.annotation.ExperimentalCoilApi::class)
 internal val fixturePortraits = coil3.compose.AsyncImagePreviewHandler { request ->
-    val pose = when {
-        "moon" in request.data.toString() -> "rest"
-        "cloud" in request.data.toString() -> "reading"
-        else -> "greeting"
+    val argb = when {
+        "moon" in request.data.toString() -> 0xFF5B8DEF.toInt()
+        "cloud" in request.data.toString() -> 0xFF4CAF7D.toInt()
+        else -> 0xFFE59B38.toInt()
     }
-    val name = "src/commonMain/composeResources/drawable/lindo_mascot_$pose.png"
-    val file = listOf(File(name), File("composeApp/$name")).first { it.exists() }
-    val image = org.jetbrains.skia.Image.makeFromEncoded(file.readBytes())
-    org.jetbrains.skia.Bitmap.makeFromImage(image).asImage()
+    syntheticPortraitImage(argb)
 }
 
 @OptIn(ExperimentalTestApi::class)

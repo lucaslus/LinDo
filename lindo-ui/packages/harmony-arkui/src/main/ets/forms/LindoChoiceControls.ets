@@ -15,15 +15,24 @@ import {
   LindoThemeState
 } from '../foundations/LindoTheme';
 
+export type LindoSegmentLayout = 'inline' | 'grid';
+
 export interface LindoSegmentOption {
   readonly value: string;
   readonly label: string;
   readonly iconName?: string;
+  readonly badge?: string;
   readonly enabled?: boolean;
+}
+
+interface SegmentGridRow {
+  readonly rowIndex: number;
+  readonly items: LindoSegmentOption[];
 }
 
 /**
  * LD-SEGMENT: Single canonical segmented track (2-5 exclusive modes, 1:1 parity with Android Compose).
+ * Supports `inline` (with optional `wrap`), `grid` (multi-column cells), and optional option `badge` / `iconName`.
  */
 @Component
 export struct LindoSegmentedControl {
@@ -31,50 +40,111 @@ export struct LindoSegmentedControl {
   @Prop options: LindoSegmentOption[] = [];
   @Prop selected: string = '';
   @Prop fullWidth: boolean = false;
+  @Prop layout: LindoSegmentLayout = 'inline';
+  @Prop columns: number = 2;
+  @Prop wrap: boolean = false;
+  @Prop testId: string = '';
   onSelect?: (value: string) => void = undefined;
 
-  build() {
-    Row({ space: 2 }) {
-      ForEach(this.options, (opt: LindoSegmentOption) => {
-        Row({ space: 5 }) {
-          if (opt.iconName !== undefined && opt.iconName.length > 0) {
-            LindoIcon({
-              name: opt.iconName,
-              sizeVp: 14,
-              color: opt.value === this.selected ? this.theme.palette.activeChipFg : this.theme.palette.surface.inkSecondary
-            })
-          }
-          Text(opt.label)
-            .fontColor(opt.value === this.selected ? this.theme.palette.activeChipFg : this.theme.palette.surface.inkSecondary)
-            .fontSize(lindoChromeFp(13, this.theme))
-            .fontWeight(opt.value === this.selected ? FontWeight.Medium : FontWeight.Normal)
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-        }
-        .layoutWeight(this.fullWidth ? 1 : 0)
-        .constraintSize({ minHeight: 36 })
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-        .borderRadius(lindoRadiusVp('xs', this.theme))
-        .backgroundColor(opt.value === this.selected ? this.theme.palette.activeChipBg : Color.Transparent)
-        .opacity(opt.enabled === false ? 0.45 : 1.0)
-        .enabled(opt.enabled !== false)
-        .accessibilityRole(AccessibilityRoleType.RADIO)
-        .accessibilityText(opt.label)
-        .onClick(() => {
-          if (opt.enabled !== false && this.onSelect !== undefined) {
-            this.onSelect(opt.value);
-          }
-        })
-      }, (opt: LindoSegmentOption) => opt.value)
+  private gridRows(): SegmentGridRow[] {
+    const cols: number = Math.max(1, Math.floor(this.columns));
+    const rows: SegmentGridRow[] = [];
+    for (let i: number = 0; i < this.options.length; i += cols) {
+      rows.push({ rowIndex: rows.length, items: this.options.slice(i, i + cols) });
     }
-    .width(this.fullWidth ? '100%' : undefined)
-    .padding(2)
+    return rows;
+  }
+
+  @Builder
+  private segmentButton(opt: LindoSegmentOption, useWeight: boolean): void {
+    Row({ space: 5 }) {
+      if (opt.iconName !== undefined && opt.iconName.length > 0) {
+        LindoIcon({
+          name: opt.iconName,
+          sizeVp: 14,
+          color: opt.value === this.selected ? this.theme.palette.activeChipFg : this.theme.palette.surface.inkSecondary
+        })
+      }
+      if (opt.badge !== undefined && opt.badge.length > 0) {
+        Text(opt.badge)
+          .fontColor(opt.value === this.selected ? this.theme.palette.activeChipFg : this.theme.palette.surface.inkPrimary)
+          .fontSize(lindoChromeFp(13, this.theme))
+          .fontWeight(FontWeight.Medium)
+          .maxLines(1)
+      }
+      Text(opt.label)
+        .fontColor(opt.value === this.selected ? this.theme.palette.activeChipFg : this.theme.palette.surface.inkSecondary)
+        .fontSize(lindoChromeFp(13, this.theme))
+        .fontWeight(opt.value === this.selected ? FontWeight.Medium : FontWeight.Normal)
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .layoutWeight(useWeight ? 1 : 0)
+    .constraintSize({ minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+    .justifyContent(FlexAlign.Center)
     .alignItems(VerticalAlign.Center)
+    .padding({ left: 10, right: 10, top: 6, bottom: 6 })
     .borderRadius(lindoRadiusVp('xs', this.theme))
-    .backgroundColor(this.theme.palette.surface.subtleSurface)
-    .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
+    .backgroundColor(opt.value === this.selected ? this.theme.palette.activeChipBg : Color.Transparent)
+    .opacity(opt.enabled === false ? 0.45 : 1.0)
+    .enabled(opt.enabled !== false)
+    .accessibilityRole(AccessibilityRoleType.RADIO)
+    .accessibilityText(opt.label)
+    .onClick(() => {
+      if (opt.enabled !== false && this.onSelect !== undefined) {
+        this.onSelect(opt.value);
+      }
+    })
+  }
+
+  build() {
+    if (this.layout === 'grid') {
+      Column({ space: 2 }) {
+        ForEach(this.gridRows(), (row: SegmentGridRow) => {
+          Row({ space: 2 }) {
+            ForEach(row.items, (opt: LindoSegmentOption) => {
+              this.segmentButton(opt, true);
+            }, (opt: LindoSegmentOption) => opt.value)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+        }, (row: SegmentGridRow) => `seg_row_${row.rowIndex}`)
+      }
+      .width('100%')
+      .padding(2)
+      .borderRadius(lindoRadiusVp('xs', this.theme))
+      .backgroundColor(this.theme.palette.surface.subtleSurface)
+      .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
+      .id(this.testId.length > 0 ? this.testId : undefined)
+    } else if (this.wrap) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        ForEach(this.options, (opt: LindoSegmentOption) => {
+          Row() {
+            this.segmentButton(opt, false);
+          }
+          .margin({ right: 2, bottom: 2 })
+        }, (opt: LindoSegmentOption) => opt.value)
+      }
+      .width(this.fullWidth ? '100%' : undefined)
+      .padding(2)
+      .borderRadius(lindoRadiusVp('xs', this.theme))
+      .backgroundColor(this.theme.palette.surface.subtleSurface)
+      .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
+      .id(this.testId.length > 0 ? this.testId : undefined)
+    } else {
+      Row({ space: 2 }) {
+        ForEach(this.options, (opt: LindoSegmentOption) => {
+          this.segmentButton(opt, this.fullWidth);
+        }, (opt: LindoSegmentOption) => opt.value)
+      }
+      .width(this.fullWidth ? '100%' : undefined)
+      .padding(2)
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(lindoRadiusVp('xs', this.theme))
+      .backgroundColor(this.theme.palette.surface.subtleSurface)
+      .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
+      .id(this.testId.length > 0 ? this.testId : undefined)
+    }
   }
 }
 
@@ -192,6 +262,10 @@ export struct LindoRadioGroup {
   }
 }
 
+@Builder
+function emptySliderPreviewSlot(_previewValue: number): void {
+}
+
 export interface LindoDiscreteStep {
   readonly value: number;
   readonly label: string;
@@ -199,6 +273,7 @@ export interface LindoDiscreteStep {
 
 /**
  * LD-SLIDER: Ordered discrete step slider (live local preview during drag, global commit on release).
+ * Supports optional discrete ticks, flanking `startLabel`/`endLabel`, and live `previewContent(value)` slot.
  */
 @Component
 export struct LindoDiscreteSlider {
@@ -207,7 +282,13 @@ export struct LindoDiscreteSlider {
   @Prop @Watch('syncCommitted') value: number = 1.0;
   @Prop label: string = '';
   @Prop showLabels: boolean = true;
+  @Prop showTicks: boolean = true;
+  @Prop startLabel: string = '';
+  @Prop endLabel: string = '';
+  @Prop hasPreviewContent: boolean = false;
   @Prop isEnabled: boolean = true;
+  @Prop testId: string = '';
+  @BuilderParam previewContent: (previewValue: number) => void = emptySliderPreviewSlot;
   onPreviewChange?: (value: number) => void = undefined;
   onCommit?: (value: number) => void = undefined;
 
@@ -237,9 +318,17 @@ export struct LindoDiscreteSlider {
     this.displayIndex = this.findClosestIndex();
   }
 
+  private currentPreviewValue(): number {
+    if (this.steps.length === 0) {
+      return this.value;
+    }
+    const safeIdx: number = Math.max(0, Math.min(this.steps.length - 1, this.displayIndex));
+    return this.steps[safeIdx].value;
+  }
+
   build() {
     if (this.steps.length > 0) {
-      Column({ space: 4 }) {
+      Column({ space: 6 }) {
         if (this.label.length > 0) {
           Text(this.label)
             .fontColor(this.theme.palette.surface.inkSecondary)
@@ -247,54 +336,87 @@ export struct LindoDiscreteSlider {
             .fontWeight(FontWeight.Medium)
         }
 
-        Slider({
-          value: this.displayIndex,
-          min: 0,
-          max: Math.max(1, this.steps.length - 1),
-          step: 1,
-          style: SliderStyle.OutSet
-        })
+        if (this.hasPreviewContent) {
+          Column() {
+            this.previewContent(this.currentPreviewValue());
+          }
           .width('100%')
-          .blockColor(this.theme.palette.accent)
-          .selectedColor(this.theme.palette.accent)
-          .trackColor(this.theme.palette.surface.tonalPill)
-          .showSteps(true)
-          .enabled(this.isEnabled)
-          .onChange((raw: number, mode: SliderChangeMode) => {
-            const idx: number = Math.max(0, Math.min(this.steps.length - 1, Math.round(raw)));
-            this.displayIndex = idx;
-            const stepValue: number = this.steps[idx].value;
-            if (this.onPreviewChange !== undefined) {
-              this.onPreviewChange(stepValue);
-            }
-            if ((mode === SliderChangeMode.End || mode === SliderChangeMode.Click) && this.onCommit !== undefined) {
-              this.onCommit(stepValue);
-            }
+        }
+
+        Row({ space: 8 }) {
+          if (this.startLabel.length > 0) {
+            Text(this.startLabel)
+              .fontColor(this.theme.palette.surface.inkTertiary)
+              .fontSize(lindoMetaFp(12, this.theme))
+              .maxLines(1)
+          }
+
+          Slider({
+            value: this.displayIndex,
+            min: 0,
+            max: Math.max(1, this.steps.length - 1),
+            step: 1,
+            style: SliderStyle.OutSet
           })
+            .layoutWeight(1)
+            .blockColor(this.theme.palette.accent)
+            .selectedColor(this.theme.palette.accent)
+            .trackColor(this.theme.palette.surface.tonalPill)
+            .showSteps(this.showTicks)
+            .enabled(this.isEnabled)
+            .onChange((raw: number, mode: SliderChangeMode) => {
+              const idx: number = Math.max(0, Math.min(this.steps.length - 1, Math.round(raw)));
+              this.displayIndex = idx;
+              const stepValue: number = this.steps[idx].value;
+              if (this.onPreviewChange !== undefined) {
+                this.onPreviewChange(stepValue);
+              }
+              if ((mode === SliderChangeMode.End || mode === SliderChangeMode.Click) && this.onCommit !== undefined) {
+                this.onCommit(stepValue);
+              }
+            })
+
+          if (this.endLabel.length > 0) {
+            Text(this.endLabel)
+              .fontColor(this.theme.palette.surface.inkTertiary)
+              .fontSize(lindoMetaFp(12, this.theme))
+              .maxLines(1)
+          }
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
 
         if (this.showLabels) {
           Row() {
             ForEach(this.steps, (step: LindoDiscreteStep, idx: number) => {
-              Text(step.label)
-                .fontColor(idx === this.displayIndex ? this.theme.palette.accent : this.theme.palette.surface.inkTertiary)
-                .fontSize(lindoMetaFp(12, this.theme))
-                .fontWeight(idx === this.displayIndex ? FontWeight.Medium : FontWeight.Normal)
-                .padding({ left: 4, right: 4, top: 4, bottom: 4 })
-                .borderRadius(lindoRadiusVp('xs', this.theme))
-                .accessibilityRole(AccessibilityRoleType.BUTTON)
-                .accessibilityText(step.label)
-                .onClick(() => {
-                  if (!this.isEnabled) {
-                    return;
-                  }
-                  this.displayIndex = idx;
-                  if (this.onPreviewChange !== undefined) {
-                    this.onPreviewChange(step.value);
-                  }
-                  if (this.onCommit !== undefined) {
-                    this.onCommit(step.value);
-                  }
-                })
+              Row() {
+                Text(step.label)
+                  .fontColor(idx === this.displayIndex ? this.theme.palette.accent : this.theme.palette.surface.inkTertiary)
+                  .fontSize(lindoMetaFp(12, this.theme))
+                  .fontWeight(idx === this.displayIndex ? FontWeight.Medium : FontWeight.Normal)
+              }
+              .constraintSize({
+                minWidth: LindoMetrics.MOBILE_MIN_HIT_TARGET,
+                minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET
+              })
+              .justifyContent(FlexAlign.Center)
+              .alignItems(VerticalAlign.Center)
+              .padding({ left: 4, right: 4 })
+              .borderRadius(lindoRadiusVp('xs', this.theme))
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(step.label)
+              .onClick(() => {
+                if (!this.isEnabled) {
+                  return;
+                }
+                this.displayIndex = idx;
+                if (this.onPreviewChange !== undefined) {
+                  this.onPreviewChange(step.value);
+                }
+                if (this.onCommit !== undefined) {
+                  this.onCommit(step.value);
+                }
+              })
             }, (step: LindoDiscreteStep) => `${step.value}_${step.label}`)
           }
           .width('100%')
@@ -304,6 +426,7 @@ export struct LindoDiscreteSlider {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       .opacity(this.isEnabled ? 1.0 : 0.45)
+      .id(this.testId.length > 0 ? this.testId : undefined)
     }
   }
 }
@@ -316,12 +439,20 @@ export struct LindoThemeSwatchPicker {
   @Consume('lindoTheme') theme: LindoThemeState;
   @Prop selected: LindoBrandThemeKey = 'OFFICIAL_GOLD';
   @Prop themes: LindoBrandThemeSpec[] = LINDO_BRAND_THEMES;
+  @Prop testId: string = '';
   onSelect?: (themeKey: LindoBrandThemeKey) => void = undefined;
 
   private swatchRadius(): number {
     return this.theme.palette.isLightweight
       ? this.theme.palette.radius.none
       : this.theme.palette.radius.pill;
+  }
+
+  private swatchCheckInk(swatchHex: string): string {
+    const p = this.theme.palette;
+    const darkInk: string = p.isDark ? p.semantic.onDanger : p.surface.inkPrimary;
+    const lightInk: string = p.isDark ? p.surface.inkPrimary : p.semantic.onDanger;
+    return lindoHexLuminance(swatchHex) > 0.42 ? darkInk : lightInk;
   }
 
   build() {
@@ -335,7 +466,7 @@ export struct LindoThemeSwatchPicker {
                   LindoIcon({
                     name: 'Check',
                     sizeVp: 13,
-                    color: lindoHexLuminance(item.swatch) > 0.42 ? '#101217' : '#FFFFFF'
+                    color: this.swatchCheckInk(item.swatch)
                   })
                 }
               }
@@ -374,5 +505,6 @@ export struct LindoThemeSwatchPicker {
     }
     .scrollable(ScrollDirection.Horizontal)
     .scrollBar(BarState.Off)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }

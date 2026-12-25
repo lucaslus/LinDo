@@ -16,16 +16,18 @@ import {
   resolveLindoBadgeTierColor,
   resolveLindoBadgeTierLabel,
   resolveLindoCategoryVisual,
+  resolveLindoRefreshShouldAnimate,
   resolveLindoTagVisual
 } from '../foundations/LindoExtensibility';
-import { LindoIcon } from '../foundations/LindoFoundations';
+import { LindoDivider, LindoIcon } from '../foundations/LindoFoundations';
 import {
   lindoMetaFp,
   lindoRadiusVp,
+  lindoReadingFp,
   LindoThemeState,
   lindoWithAlpha
 } from '../foundations/LindoTheme';
-import { LindoButton, LindoIconButton } from './LindoButton';
+import { LindoButton, LindoButtonSize, LindoIconButton } from './LindoButton';
 
 /**
  * LD-CATEGORY-BADGE: Official LINUX DO 22-category badge with automatic `FaLock` for restricted categories.
@@ -184,12 +186,11 @@ export struct LindoTagChip {
               color: this.selected ? this.theme.palette.activeChipFg : this.theme.palette.surface.inkSecondary
             })
           }
-          .width(24)
-          .height(24)
+          .constraintSize({ minWidth: 32, minHeight: 24 })
           .justifyContent(FlexAlign.Center)
           .alignItems(VerticalAlign.Center)
           .borderRadius(lindoRadiusVp('xs', this.theme))
-          .responseRegion({ x: 0, y: -10, width: '100%', height: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+          .responseRegion({ x: 0, y: -10, width: 36, height: LindoMetrics.MOBILE_MIN_HIT_TARGET })
           .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilityText(`移除标签 ${this.cleanTag()}`)
           .onClick(() => {
@@ -340,9 +341,12 @@ export struct LindoGrantedBadge {
             color: resolveLindoBadgeTierColor(this.tier)
           })
         }
+        .constraintSize({
+          minWidth: LindoMetrics.MOBILE_MIN_HIT_TARGET,
+          minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET
+        })
         .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .responseRegion({ x: -14, y: -14, width: LindoMetrics.MOBILE_MIN_HIT_TARGET, height: LindoMetrics.MOBILE_MIN_HIT_TARGET })
         .accessibilityRole(AccessibilityRoleType.BUTTON)
         .accessibilityText(`${this.name}（${resolveLindoBadgeTierLabel(this.tier)}）`)
         .onClick(() => {
@@ -404,6 +408,8 @@ export struct LindoGrantedBadge {
 
 /**
  * LD-REFRESH-BTN: Smooth spinning refresh button with transient success `Check` receipt (1:1 parity with Android Compose).
+ * Blocker #5 (LD-211): Functional refresh spin keeps rotating under OS `reduceMotion` by default (`keepSpinOnReduceMotion = true`),
+ * while explicit `animated = false` or `keepSpinOnReduceMotion = false` stays static; `resetKey` clears transient `Check` state.
  */
 @Component
 export struct LindoRefreshButton {
@@ -414,6 +420,12 @@ export struct LindoRefreshButton {
   @Prop doneDurationMs: number = 1150;
   @Prop label: string = '刷新';
   @Prop isEnabled: boolean = true;
+  @Prop @Watch('syncSpinSubscription') animated: boolean = true;
+  @Prop @Watch('syncSpinSubscription') keepSpinOnReduceMotion: boolean = true;
+  @Prop @Watch('onResetKeyChanged') resetKey: number = 0;
+  @Prop buttonSize: LindoButtonSize = 'md';
+  @Prop iconName: string = 'Refresh';
+  @Prop testId: string = '';
   onRefresh?: () => void = undefined;
 
   @State private spinAngle: number = 0;
@@ -425,13 +437,38 @@ export struct LindoRefreshButton {
     this.spinAngle += 360;
   };
 
+  private effectiveAnimated(): boolean {
+    return resolveLindoRefreshShouldAnimate(
+      this.animated,
+      this.theme.defaults.loadingAnimated,
+      this.keepSpinOnReduceMotion,
+      this.theme.reduceMotion
+    );
+  }
+
+  private resolvedIconSizeVp(): number {
+    return this.buttonSize === 'sm' ? 15 : 16;
+  }
+
+  private onResetKeyChanged(): void {
+    if (this.doneTimerId >= 0) {
+      clearTimeout(this.doneTimerId);
+      this.doneTimerId = -1;
+    }
+    this.showDone = false;
+  }
+
+  private disposed: boolean = false;
+
   aboutToAppear(): void {
+    this.disposed = false;
     if (this.refreshing) {
       this.startSpin();
     }
   }
 
   aboutToDisappear(): void {
+    this.disposed = true;
     this.clearTimers();
   }
 
@@ -451,7 +488,7 @@ export struct LindoRefreshButton {
   }
 
   private syncSpinSubscription(): void {
-    if (this.refreshing && !this.theme.reduceMotion) {
+    if (this.refreshing && this.effectiveAnimated()) {
       if (!this.spinSubscribed) {
         this.spinAngle += 360;
         LindoSharedMotionTicker.subscribeSpin(this.spinTick);
@@ -459,6 +496,7 @@ export struct LindoRefreshButton {
       }
     } else {
       this.unsubscribeSpin();
+      this.spinAngle = 0;
     }
   }
 
@@ -482,10 +520,16 @@ export struct LindoRefreshButton {
     if (this.wasSpinning) {
       this.wasSpinning = false;
       if (!this.failed && this.showSuccessCheck) {
+        if (this.doneTimerId >= 0) {
+          clearTimeout(this.doneTimerId);
+          this.doneTimerId = -1;
+        }
         this.showDone = true;
         this.doneTimerId = setTimeout(() => {
-          this.showDone = false;
           this.doneTimerId = -1;
+          if (!this.disposed) {
+            this.showDone = false;
+          }
         }, this.doneDurationMs);
       }
     }
@@ -494,16 +538,20 @@ export struct LindoRefreshButton {
   build() {
     Row() {
       if (this.showDone) {
-        LindoIcon({ name: 'Check', sizeVp: 16, color: this.theme.palette.semantic.success })
+        LindoIcon({ name: 'Check', sizeVp: this.resolvedIconSizeVp(), color: this.theme.palette.semantic.success })
       } else {
         Row() {
-          LindoIcon({ name: 'Refresh', sizeVp: 16, color: this.theme.palette.surface.inkSecondary })
+          LindoIcon({
+            name: this.iconName.length > 0 ? this.iconName : 'Refresh',
+            sizeVp: this.resolvedIconSizeVp(),
+            color: this.theme.palette.surface.inkSecondary
+          })
         }
-        .rotate({ angle: this.spinAngle })
+        .rotate({ angle: this.effectiveAnimated() ? this.spinAngle : 0 })
         .animation(
-          this.theme.reduceMotion
+          !this.effectiveAnimated()
             ? undefined
-            : { duration: 760, curve: Curve.Linear }
+            : { duration: LindoMetrics.MOTION_REFRESH_SPIN_MS, curve: Curve.Linear }
         )
       }
     }
@@ -518,6 +566,7 @@ export struct LindoRefreshButton {
     .enabled(this.isEnabled && !this.refreshing)
     .accessibilityRole(AccessibilityRoleType.BUTTON)
     .accessibilityText(this.showDone ? '已刷新' : (this.refreshing ? '正在刷新' : this.label))
+    .id(this.testId.length > 0 ? this.testId : undefined)
     .onClick(() => {
       if (this.isEnabled && !this.refreshing && this.onRefresh !== undefined) {
         this.onRefresh();
@@ -530,6 +579,7 @@ export type LindoCopyActionVariant = 'icon' | 'button';
 
 /**
  * LD-COPY-ACTION: Behavioral copy trigger writing to HarmonyOS system pasteboard and morphing to `Check` for 1.6s.
+ * Supports optional dual-format copy (`secondaryText` / `secondaryLabel`) via a lightweight anchored format menu.
  */
 @Component
 export struct LindoCopyAction {
@@ -537,12 +587,16 @@ export struct LindoCopyAction {
   @Prop text: string = '';
   @Prop label: string = '复制';
   @Prop copiedLabel: string = '已复制';
+  @Prop secondaryText: string = '';
+  @Prop secondaryLabel: string = '复制备用格式';
   @Prop variant: LindoCopyActionVariant = 'icon';
   @Prop iconName: string = 'Copy';
   @Prop doneDurationMs: number = 1600;
+  @Prop testId: string = '';
   onCopied?: (copiedText: string) => void = undefined;
 
   @State private copied: boolean = false;
+  @State private menuOpen: boolean = false;
   private timerId: number = -1;
   private disposed: boolean = false;
 
@@ -554,10 +608,10 @@ export struct LindoCopyAction {
     }
   }
 
-  private async triggerCopy(): Promise<void> {
+  private async triggerCopyText(payload: string): Promise<void> {
     let writeSucceeded: boolean = false;
     try {
-      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, this.text);
+      const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, payload);
       const sysBoard: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
       await sysBoard.setData(data);
       writeSucceeded = true;
@@ -578,31 +632,109 @@ export struct LindoCopyAction {
       this.timerId = -1;
     }, this.doneDurationMs);
     if (this.onCopied !== undefined) {
-      this.onCopied(this.text);
+      this.onCopied(payload);
     }
   }
 
-  build() {
-    if (this.variant === 'button') {
-      LindoButton({
-        text: this.copied ? this.copiedLabel : this.label,
-        variant: 'ghost',
-        buttonSize: 'sm',
-        leadingIcon: this.copied ? 'Check' : this.iconName,
-        onAction: () => {
-          this.triggerCopy();
-        }
+  @Builder
+  private copyFormatMenuBuilder(): void {
+    Column() {
+      Row({ space: 8 }) {
+        LindoIcon({ name: 'Copy', sizeVp: 15, color: this.theme.palette.surface.inkPrimary })
+        Text(this.label)
+          .fontColor(this.theme.palette.surface.inkPrimary)
+          .fontSize(lindoReadingFp(14, this.theme))
+          .maxLines(1)
+      }
+      .width('100%')
+      .constraintSize({ minWidth: 168, minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .accessibilityRole(AccessibilityRoleType.MENU_ITEM)
+      .accessibilityText(this.label)
+      .onClick(() => {
+        this.menuOpen = false;
+        this.triggerCopyText(this.text);
       })
-    } else {
-      LindoIconButton({
-        iconName: this.copied ? 'Check' : this.iconName,
-        label: this.copied ? this.copiedLabel : this.label,
-        tone: this.copied ? 'accent' : 'default',
-        buttonSize: 'sm',
-        onAction: () => {
-          this.triggerCopy();
-        }
+
+      LindoDivider({ soft: true })
+
+      Row({ space: 8 }) {
+        LindoIcon({ name: 'FileText', sizeVp: 15, color: this.theme.palette.surface.inkPrimary })
+        Text(this.secondaryLabel)
+          .fontColor(this.theme.palette.surface.inkPrimary)
+          .fontSize(lindoReadingFp(14, this.theme))
+          .maxLines(1)
+      }
+      .width('100%')
+      .constraintSize({ minWidth: 168, minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+      .alignItems(VerticalAlign.Center)
+      .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+      .accessibilityRole(AccessibilityRoleType.MENU_ITEM)
+      .accessibilityText(this.secondaryLabel)
+      .onClick(() => {
+        this.menuOpen = false;
+        this.triggerCopyText(this.secondaryText);
       })
     }
+    .constraintSize({ minWidth: 176, maxWidth: 260 })
+    .padding({ top: 4, bottom: 4 })
+    .borderRadius(lindoRadiusVp('sm', this.theme))
+    .backgroundColor(this.theme.palette.surface.elevatedSurface)
+    .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
+  }
+
+  build() {
+    Row({ space: 0 }) {
+      if (this.variant === 'button') {
+        LindoButton({
+          text: this.copied ? this.copiedLabel : this.label,
+          variant: 'ghost',
+          buttonSize: 'sm',
+          leadingIcon: this.copied ? 'Check' : this.iconName,
+          onAction: () => {
+            this.triggerCopyText(this.text);
+          }
+        })
+      } else {
+        LindoIconButton({
+          iconName: this.copied ? 'Check' : this.iconName,
+          label: this.copied ? this.copiedLabel : this.label,
+          tone: this.copied ? 'accent' : 'default',
+          buttonSize: 'sm',
+          onAction: () => {
+            this.triggerCopyText(this.text);
+          }
+        })
+      }
+
+      if (this.secondaryText.length > 0) {
+        Row() {
+          LindoIconButton({
+            iconName: 'ChevronDown',
+            label: '更多复制格式',
+            buttonSize: 'sm',
+            onAction: () => {
+              this.menuOpen = !this.menuOpen;
+            }
+          })
+        }
+        .bindPopup(this.menuOpen, {
+          builder: this.copyFormatMenuBuilder,
+          placement: Placement.BottomRight,
+          enableArrow: false,
+          autoCancel: true,
+          popupColor: this.theme.palette.surface.elevatedSurface,
+          radius: lindoRadiusVp('sm', this.theme),
+          onStateChange: (e) => {
+            if (!e.isVisible && this.menuOpen) {
+              this.menuOpen = false;
+            }
+          }
+        })
+      }
+    }
+    .alignItems(VerticalAlign.Center)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }

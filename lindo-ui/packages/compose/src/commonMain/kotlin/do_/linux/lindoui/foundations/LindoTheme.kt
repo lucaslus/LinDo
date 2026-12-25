@@ -43,6 +43,8 @@ val LocalLindoThemePack = compositionLocalOf<LindoThemePack?> { null }
 val LocalLindoThemeExtensions = compositionLocalOf<Map<String, String>> { emptyMap() }
 val LocalLindoComponentDefaults = compositionLocalOf { LindoComponentDefaults() }
 val LocalLindoCustomIcons = compositionLocalOf<Map<String, ImageVector>> { emptyMap() }
+val LocalLindoPageLoaderIndicator =
+    compositionLocalOf<(@Composable (animated: Boolean, compact: Boolean) -> Unit)?> { null }
 
 /** Ergonomic theme accessor mirroring MaterialTheme / SwiftUI Environment. */
 object LindoTheme {
@@ -63,6 +65,9 @@ object LindoTheme {
 
     val defaults: LindoComponentDefaults
         @Composable @ReadOnlyComposable get() = LocalLindoComponentDefaults.current
+
+    val pageLoaderIndicator: (@Composable (animated: Boolean, compact: Boolean) -> Unit)?
+        @Composable @ReadOnlyComposable get() = LocalLindoPageLoaderIndicator.current
 }
 
 @Composable
@@ -195,6 +200,7 @@ fun LindoThemeProvider(
     animateThemeTransition: Boolean = true,
     componentDefaults: LindoComponentDefaults = LindoComponentDefaults(),
     customIcons: Map<String, ImageVector> = emptyMap(),
+    pageLoaderIndicator: (@Composable (animated: Boolean, compact: Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
     paintCanvasBackground: Boolean = false,
     content: @Composable () -> Unit,
@@ -262,6 +268,7 @@ fun LindoThemeProvider(
         LocalLindoThemeExtensions provides (resolvedPack?.extensions ?: emptyMap()),
         LocalLindoComponentDefaults provides componentDefaults,
         LocalLindoCustomIcons provides customIcons,
+        LocalLindoPageLoaderIndicator provides pageLoaderIndicator,
         LocalContentColor provides effectivePalette.surface.inkPrimary,
     ) {
         if (paintCanvasBackground || modifier != Modifier) {

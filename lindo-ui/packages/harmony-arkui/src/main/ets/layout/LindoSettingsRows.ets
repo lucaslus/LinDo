@@ -25,18 +25,54 @@ export struct LindoExpandableSettingRow {
   @Prop subtitle: string = '';
   @Prop value: string = '';
   @Prop initialExpanded: boolean = false;
+  @Prop isControlledExpanded: boolean = false;
+  @Prop expanded: boolean = false;
   @Prop fullWidth: boolean = false;
   @Prop showDivider: boolean = true;
   @Prop hasValueVisual: boolean = false;
   @Prop hasHeaderAction: boolean = false;
+  @Prop testId: string = '';
   @BuilderParam valueVisual: () => void = emptySettingSlot;
   @BuilderParam headerAction: () => void = emptySettingSlot;
   @BuilderParam content: () => void = emptySettingSlot;
+  onExpandedChange?: (next: boolean) => void = undefined;
 
-  @State private expanded: boolean = false;
+  @State private internalExpanded: boolean = false;
 
   aboutToAppear(): void {
-    this.expanded = this.initialExpanded;
+    this.internalExpanded = this.initialExpanded;
+  }
+
+  private isControlled(): boolean {
+    return this.isControlledExpanded;
+  }
+
+  private effectiveExpanded(): boolean {
+    return this.isControlled() ? this.expanded : this.internalExpanded;
+  }
+
+  private toggleExpanded(): void {
+    const next: boolean = !this.effectiveExpanded();
+    if (this.isControlled()) {
+      if (this.onExpandedChange !== undefined) {
+        this.onExpandedChange(next);
+      }
+      return;
+    }
+    if (this.theme.reduceMotion) {
+      this.internalExpanded = next;
+    } else {
+      try {
+        this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
+          this.internalExpanded = next;
+        });
+      } catch (_err) {
+        this.internalExpanded = next;
+      }
+    }
+    if (this.onExpandedChange !== undefined) {
+      this.onExpandedChange(next);
+    }
   }
 
   private hasSub(): boolean {
@@ -76,7 +112,7 @@ export struct LindoExpandableSettingRow {
         .layoutWeight(1)
         .alignItems(HorizontalAlign.Start)
 
-        if (!this.expanded && (this.value.length > 0 || this.hasValueVisual)) {
+        if (!this.effectiveExpanded() && (this.value.length > 0 || this.hasValueVisual)) {
           Row({ space: 6 }) {
             if (this.hasValueVisual) {
               this.valueVisual();
@@ -93,12 +129,12 @@ export struct LindoExpandableSettingRow {
           .alignItems(VerticalAlign.Center)
         }
 
-        if (this.expanded && this.hasHeaderAction) {
+        if (this.effectiveExpanded() && this.hasHeaderAction) {
           this.headerAction();
         }
 
         LindoIcon({
-          name: this.expanded ? 'ChevronUp' : 'ChevronDown',
+          name: this.effectiveExpanded() ? 'ChevronUp' : 'ChevronDown',
           sizeVp: 14,
           color: this.theme.palette.surface.inkTertiary
         })
@@ -113,17 +149,12 @@ export struct LindoExpandableSettingRow {
         bottom: 12
       })
       .accessibilityRole(AccessibilityRoleType.BUTTON)
+      .accessibilityText(this.title)
       .onClick(() => {
-        if (this.theme.reduceMotion) {
-          this.expanded = !this.expanded;
-        } else {
-          this.getUIContext().animateTo({ duration: 180, curve: Curve.EaseOut }, () => {
-            this.expanded = !this.expanded;
-          });
-        }
+        this.toggleExpanded();
       })
 
-      if (this.expanded) {
+      if (this.effectiveExpanded()) {
         Column() {
           this.content();
         }
@@ -143,6 +174,7 @@ export struct LindoExpandableSettingRow {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }
 
@@ -158,11 +190,28 @@ export struct LindoSwitchSettingRow {
   @Prop description: string = '';
   @Prop info: string = '';
   @Prop statusNote: string = '';
+  @Prop inlineStatusNote: string = '';
   @Prop isEnabled: boolean = true;
   @Prop showDivider: boolean = true;
+  @Prop testId: string = '';
   onCheckedChange?: (next: boolean) => void = undefined;
 
   @State private infoOpen: boolean = false;
+
+  private toggleInfo(): void {
+    const next: boolean = !this.infoOpen;
+    if (this.theme.reduceMotion) {
+      this.infoOpen = next;
+    } else {
+      try {
+        this.getUIContext().animateTo({ duration: 160, curve: Curve.EaseOut }, () => {
+          this.infoOpen = next;
+        });
+      } catch (_err) {
+        this.infoOpen = next;
+      }
+    }
+  }
 
   private hasSecondary(): boolean {
     return this.description.length > 0 || this.statusNote.length > 0;
@@ -191,6 +240,14 @@ export struct LindoSwitchSettingRow {
               .fontWeight(FontWeight.Medium)
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.inlineStatusNote.length > 0) {
+              Text(this.inlineStatusNote)
+                .fontColor(this.theme.palette.accent)
+                .fontSize(lindoMetaFp(11.5, this.theme))
+                .fontWeight(FontWeight.Medium)
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
             if (this.info.length > 0) {
               Row() {
                 LindoIcon({
@@ -208,7 +265,7 @@ export struct LindoSwitchSettingRow {
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .accessibilityText('查看说明')
               .onClick(() => {
-                this.infoOpen = !this.infoOpen;
+                this.toggleInfo();
               })
             }
           }
@@ -268,5 +325,6 @@ export struct LindoSwitchSettingRow {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }

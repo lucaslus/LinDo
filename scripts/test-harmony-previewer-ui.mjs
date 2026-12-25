@@ -1124,10 +1124,10 @@ async function runPhoneProfile(buildPaths, captures, results) {
     const c8b = session.captureScreenshot('08b-phone-profile-color-scheme-expanded.jpg');
     captures.push({ ...c8b, screenName: c8b.file, width: profile.width, height: profile.height, sd: profile.sd });
     steps.push('08b-phone-profile-color-scheme-expanded');
-    // Collapse 配色预设 & 外观与主题 back so ProfileTabView stays compact for subsequent tabs
+    // Collapse 配色预设 & return from 外观与主题 secondary page back to Profile root
     tree = await session.tapNode((t) => nodeByText(t, '配色预设'), 'collapse 配色预设');
     await sleep(180);
-    tree = await session.tapNode((t) => nodeById(t, 'settings_group_appearance') || nodeByText(t, '外观与主题'), 'collapse 外观与主题');
+    tree = await session.tapNode((t) => nodeById(t, 'settings_subpage_back') || nodeByText(t, '返回'), 'back from 外观与主题');
     await sleep(220);
 
     await session.tapNode((t) => nodeById(t, 'bottom_nav_DISCOVER'), 'bottom_nav_DISCOVER');

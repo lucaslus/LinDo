@@ -1441,6 +1441,7 @@ internal val profileImagePlaceholder = Regex("\\[(?:IMG|PXL|DSC|Screenshot)[-_ ]
 internal fun ProfileActivityRow(
     activity: UserActivityItem,
     showActionLabel: Boolean = true,
+    headerAction: (@Composable () -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
@@ -1477,14 +1478,17 @@ internal fun ProfileActivityRow(
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Normal,
                         color = palette.inkTertiary,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
                 }
                 if (activity.postNumber > 1) {
                     Text(
                         text = "· ${LinDoReaderCopy.FLOOR_LABEL.format(activity.postNumber)}",
                         fontSize = 11.5.sp,
-                        color = palette.inkTertiary
+                        color = palette.inkTertiary,
+                        maxLines = 1
                     )
                 }
                 Spacer(modifier = Modifier.weight(1f))
@@ -1496,9 +1500,11 @@ internal fun ProfileActivityRow(
                         maxLines = 1
                     )
                 }
+                headerAction?.invoke()
             }
-            Text(
-                activity.title,
+            TopicTitleText(
+                title = activity.title,
+                fancyTitle = activity.fancyTitle,
                 color = palette.inkPrimary,
                 fontSize = 15.sp,
                 lineHeight = 21.sp,

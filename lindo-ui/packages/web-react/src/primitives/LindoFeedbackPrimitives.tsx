@@ -1,9 +1,12 @@
 import React from "react";
+import { useLindoTheme } from "../foundations/LindoThemeProvider";
 import { cn } from "../utils/cn";
 
 export interface LindoSpinnerProps {
   size?: number;
   label?: string;
+  /** Toggle spinner rotation (`undefined` inherits `components.loading.animated ?? true`; always disabled when `reduceMotion` is true). */
+  animated?: boolean;
   className?: string;
 }
 
@@ -11,8 +14,12 @@ export interface LindoSpinnerProps {
 export function LindoSpinner({
   size = 16,
   label = "加载中",
+  animated,
   className,
 }: LindoSpinnerProps): React.ReactElement {
+  const { reduceMotion, components } = useLindoTheme();
+  const shouldAnimate = (animated ?? components.loading?.animated ?? true) && !reduceMotion;
+
   return (
     <svg
       width={size}
@@ -21,7 +28,8 @@ export function LindoSpinner({
       fill="none"
       role="status"
       aria-label={label}
-      className={cn("lindo-spin shrink-0 inline-block", className)}
+      data-lindo-animated={shouldAnimate ? "true" : "false"}
+      className={cn(shouldAnimate && "lindo-spin", "shrink-0 inline-block", className)}
     >
       <circle
         cx="12"
@@ -45,6 +53,8 @@ export interface LindoSkeletonProps {
   width?: number | string;
   height?: number | string;
   rounded?: "none" | "xs" | "sm" | "pill";
+  /** Toggle calm 900ms breathing pulse (`undefined` inherits `components.loading.animated ?? true`; always disabled when `reduceMotion` is true). */
+  animated?: boolean;
   className?: string;
 }
 
@@ -52,8 +62,11 @@ export function LindoSkeleton({
   width = "100%",
   height = 14,
   rounded = "xs",
+  animated,
   className,
 }: LindoSkeletonProps): React.ReactElement {
+  const { reduceMotion, components } = useLindoTheme();
+  const shouldAnimate = (animated ?? components.loading?.animated ?? true) && !reduceMotion;
   const radiusVar =
     rounded === "none"
       ? "var(--lindo-radius-none)"
@@ -65,12 +78,14 @@ export function LindoSkeleton({
   return (
     <span
       aria-hidden="true"
-      className={cn("block shrink-0", className)}
+      data-lindo-animated={shouldAnimate ? "true" : "false"}
+      className={cn("block shrink-0", shouldAnimate && "lindo-skeleton-pulse", className)}
       style={{
         width,
         height,
         borderRadius: radiusVar,
-        backgroundColor: "var(--lindo-subtle-surface)",
+        backgroundColor: "var(--lindo-tonal-pill)",
+        opacity: shouldAnimate ? undefined : 0.72,
       }}
     />
   );

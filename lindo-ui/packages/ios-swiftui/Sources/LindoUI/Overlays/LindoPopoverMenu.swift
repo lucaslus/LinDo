@@ -1,7 +1,7 @@
 // Lindo UI iOS / macOS SwiftUI — L4 Overlays: LindoPopoverMenu & LindoTooltip (1:1 parity with Android Compose)
 import SwiftUI
 
-public struct LindoMenuItem: Identifiable {
+public struct LindoMenuItem: Identifiable, Sendable {
     public let id: String
     public let label: String
     public let description: String?
@@ -11,7 +11,7 @@ public struct LindoMenuItem: Identifiable {
     public let destructive: Bool
     public let enabled: Bool
     public let dividerBefore: Bool
-    public let onSelect: () -> Void
+    public let onSelect: @MainActor @Sendable () -> Void
 
     public init(
         id: String,
@@ -23,7 +23,7 @@ public struct LindoMenuItem: Identifiable {
         destructive: Bool = false,
         enabled: Bool = true,
         dividerBefore: Bool = false,
-        onSelect: @escaping () -> Void
+        onSelect: @escaping @MainActor @Sendable () -> Void
     ) {
         self.id = id
         self.label = label
@@ -38,29 +38,42 @@ public struct LindoMenuItem: Identifiable {
     }
 }
 
-/// LD-POPOVER: Lightweight anchored popover menu (`sm(10pt)`, `elevatedSurface`, `0.5pt` hairline).
+/// LD-POPOVER: Lightweight anchored popover menu (`sm(10pt)`, `elevatedSurface`, `0.5pt` hairline),
+/// supporting optional coordinate `anchorPoint` and `.lindoAccessibilityId(...)`.
 /// Auto-centers rows when `description == nil`.
 public struct LindoPopoverMenu<Anchor: View>: View {
     @Environment(\.lindoTheme) private var theme
+    @Environment(\.lindoEscapeStack) private var escapeStack
 
     @Binding public var isPresented: Bool
     public let items: [LindoMenuItem]
+    public let anchorPoint: CGPoint?
+    public let accessibilityId: String?
     private let anchor: Anchor
 
     public init(
         isPresented: Binding<Bool>,
         items: [LindoMenuItem],
+        anchorPoint: CGPoint? = nil,
+        accessibilityId: String? = nil,
         @ViewBuilder anchor: () -> Anchor
     ) {
         self._isPresented = isPresented
         self.items = items
+        self.anchorPoint = anchorPoint
+        self.accessibilityId = accessibilityId
         self.anchor = anchor()
     }
 
     public var body: some View {
         let p = theme.palette
+        let attachment: PopoverAttachmentAnchor = anchorPoint.map {
+            .rect(.rect(CGRect(origin: $0, size: CGSize(width: 1, height: 1))))
+        } ?? .rect(.bounds)
+
         anchor
-            .popover(isPresented: $isPresented) {
+            .lindoOverlayPresence(active: isPresented)
+            .popover(isPresented: $isPresented, attachmentAnchor: attachment) {
                 VStack(spacing: 0) {
                     ForEach(items) { item in
                         if item.dividerBefore {
@@ -112,6 +125,8 @@ public struct LindoPopoverMenu<Anchor: View>: View {
                 .padding(.vertical, 4)
                 .background(p.surface.elevatedSurface)
                 .environment(\.lindoTheme, theme)
+                .environment(\.lindoEscapeStack, escapeStack)
+                .lindoAccessibilityId(accessibilityId)
             }
     }
 }

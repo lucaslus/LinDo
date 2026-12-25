@@ -229,7 +229,7 @@ public struct LindoPalette: Sendable, Equatable {
     public let swatch: Color
     public let logoDo: Color
 
-    /// Resolved from semantic.tokens.json (fixed non-red verifyTint & surface subtleSurface verifyBg — Verify-Never-Red redline).
+    /// Resolved from semantic.tokens.json (fixed non-red verifyTint & fixed neutral verifyBg — Verify-Never-Red redline).
     public var verifyTint: Color { semantic.verifyTint }
     public var verifyBg: Color { semantic.verifyBg }
     public var unreadBadgeBg: Color { semantic.unreadBadgeBg }
@@ -264,6 +264,12 @@ public enum LindoTokens {
     public static let motionFastSeconds: Double = 0.12
     public static let motionNormalSeconds: Double = 0.20
     public static let motionSheetSeconds: Double = 0.26
+    public static let motionSpinnerSeconds: Double = 0.72
+    public static let motionRefreshSpinSeconds: Double = 0.76
+    public static let motionSkeletonPulseSeconds: Double = 0.90
+    public static let motionBrandPulseSeconds: Double = 1.40
+    public static let motionCometSpinSeconds: Double = 1.35
+    public static let motionWaveDotSeconds: Double = 0.96
 
     static let standardLightDefault = LindoSurfacePalette(
         canvas: Color(lindoHex: 0xF4F6F8),
@@ -426,7 +432,7 @@ public enum LindoTokens {
         inkPrimary: Color(lindoHex: 0xECEEF2),
         inkBody: Color(lindoHex: 0xD4D7DD),
         inkSecondary: Color(lindoHex: 0x949BA8),
-        inkTertiary: Color(lindoHex: 0x7D8492),
+        inkTertiary: Color(lindoHex: 0x7E8593),
         hairline: Color(lindoHex: 0x23262E),
         hairlineSoft: Color(lindoHex: 0x1C1F26),
         codeBg: Color(lindoHex: 0x1A1D22),

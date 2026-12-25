@@ -46,7 +46,7 @@ export struct LindoAppUpdateDialog {
   }
 
   private animEnabled(): boolean {
-    return this.enableAnimations && this.storedAnimationsEnabled;
+    return this.enableAnimations;
   }
 
   private dialogCardTransition(): TransitionEffect {

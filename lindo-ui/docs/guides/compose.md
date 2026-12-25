@@ -4,7 +4,7 @@
 - **Gradle 模块 / Maven 坐标**：`:lindo-ui-compose` / `do.linux.lindo:lindo-ui-compose`
 - **包路径**：[`packages/compose`](../../packages/compose)
 - **Kotlin 命名空间**：`do_.linux.lindoui.*`
-- **覆盖范围**：全量 **61 件规范组件**（L0–L5）+ **157 枚懒加载矢量图标**（`LindoIcons`）+ 4 维主题与可拓展 `LindoThemePack` + 220ms 丝滑色彩过渡。
+- **覆盖范围**：全量 **99 件规范组件**（L0–L5）+ **157 枚懒加载矢量图标**（`LindoIcons`）+ 4 维主题与可拓展 `LindoThemePack` + 220ms 丝滑色彩过渡。
 
 ---
 
@@ -42,7 +42,7 @@ LindoCommunityRegistry.registerCategories(listOf(...))
 
 ## 3. Compose 工程守则
 1. **D8/ART 字节码红线**：单个 `@Composable` 函数务必保持精简（远离 `62,500 B` JVM 字节码与 `200` DEX 寄存器门禁阈值），复杂界面拆分子 Composable。
-2. **触控热区**：所有按钮、芯片、图标、复选框必须确保 `heightIn(min = 44.dp)` / `48.dp` 命中区域。
+2. **触控热区**：所有按钮、芯片、图标、复选框必须确保 `.sizeIn(minWidth = 44.dp, minHeight = 44.dp)` 双向命中区域（外层可点盒优先，绝不嵌套交互控件）。
 3. **无图库强耦合**：`LindoAvatar` 与 `LindoImageLightbox` 通过 `imageContent: (@Composable (Modifier) -> Unit)?` 槽位解耦，宿主按需接入 Coil 3。
 4. **禁止裸弹层**：禁止直接使用未包装的 Material3 默认 28dp `AlertDialog` / `ModalBottomSheet` / `DropdownMenu`，统一经由 `LindoModalShell` / `LindoBottomSheet` / `LindoPopoverMenu`。
 5. **缺省居中契约**：`LindoRadioGroup`、`LindoCheckbox`、`LindoSwitch`、`LindoSettingActionRow` 在未传 `description` 时自动采用 `Alignment.CenterVertically`。

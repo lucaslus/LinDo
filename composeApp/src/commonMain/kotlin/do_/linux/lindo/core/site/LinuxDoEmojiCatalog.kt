@@ -543,6 +543,11 @@ object LinuxDoEmojiCatalog {
         return base + String(Character.toChars(0x1F3FB + tone.groupValues[1].toInt() - 2))
     }
 
+    fun resolveRegisteredCustomUrl(reactionIdOrShortcode: String): String? {
+        val lower = reactionIdOrShortcode.trim().removeSurrounding(":").lowercase()
+        return dynamicCustomUrls[lower]?.takeIf { it.isNotBlank() }
+    }
+
     /**
      * 解析任意表情或 Reaction ID 的官方图片 URL（优先使用 `/emojis.json` 同步的自定义 URL，否则回退至官方 Twemoji 地址，兼容 `:t2`~`:t6` 肤色后缀）
      */

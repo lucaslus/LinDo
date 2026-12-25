@@ -150,6 +150,7 @@ public func lindoDynamicTypeScaleFactor(_ category: DynamicTypeSize) -> CGFloat 
 public struct LindoThemeRoot<Content: View>: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @StateObject private var escapeStack = LindoOverlayEscapeStack()
 
     private let isDark: Bool
     private let preset: LindoColorPreset
@@ -208,6 +209,7 @@ public struct LindoThemeRoot<Content: View>: View {
 
         content
             .environment(\.lindoTheme, state)
+            .environment(\.lindoEscapeStack, escapeStack)
             .preferredColorScheme(isDark ? .dark : .light)
             .animation(shouldAnimate ? .easeInOut(duration: 0.22) : nil, value: state.animationKey)
     }
@@ -233,7 +235,10 @@ public struct LindoFlowLayout: Layout {
         var maxRowWidth: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            var size = subview.sizeThatFits(.unspecified)
+            if maxWidth.isFinite && size.width > maxWidth {
+                size = subview.sizeThatFits(ProposedViewSize(width: maxWidth, height: nil))
+            }
             if x > 0 && x + size.width > maxWidth {
                 maxRowWidth = max(maxRowWidth, x - horizontalSpacing)
                 x = 0
@@ -253,7 +258,10 @@ public struct LindoFlowLayout: Layout {
         var rowHeight: CGFloat = 0
 
         for subview in subviews {
-            let size = subview.sizeThatFits(.unspecified)
+            var size = subview.sizeThatFits(.unspecified)
+            if bounds.width.isFinite && bounds.width > 0 && size.width > bounds.width {
+                size = subview.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+            }
             if x > bounds.minX && x + size.width > bounds.maxX {
                 x = bounds.minX
                 y += rowHeight + verticalSpacing

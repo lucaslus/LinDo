@@ -133,9 +133,12 @@ fun LindoBottomSheet(
             }
 
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (dragOffsetPx > 0f) {
+                if (dragOffsetPx > 0f && available.y > 0f) {
                     settleOrDismiss(available.y)
                     return available
+                }
+                if (dragOffsetPx > 0f) {
+                    dragOffsetPx = 0f
                 }
                 return Velocity.Zero
             }

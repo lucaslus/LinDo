@@ -54,14 +54,9 @@ import kotlinx.coroutines.launch
 import do_.linux.lindo.ui.components.LinDoIcons
 import do_.linux.lindo.ui.components.LocalOpenInAppWebUrl
 import do_.linux.lindo.ui.components.LocalRequestGuestLogin
-import lindo.composeapp.generated.resources.Res
-import lindo.composeapp.generated.resources.lindo_mascot_rest
-import lindo.composeapp.generated.resources.lindo_mascot_retry
-import lindo.composeapp.generated.resources.lindo_mascot_success
-import lindo.composeapp.generated.resources.lindo_mascot_waiting
-import org.jetbrains.compose.resources.painterResource
 
 val LocalLinDoAnimations = staticCompositionLocalOf { true }
+val LocalLinDoHeavyEffects = staticCompositionLocalOf { false }
 val LocalLinDoAllowProgressSpin = staticCompositionLocalOf { false }
 val LocalLinDoDarkTheme = staticCompositionLocalOf { false }
 val LocalLinDoHideMascot = staticCompositionLocalOf { false }
@@ -83,8 +78,8 @@ enum class LinDoMascotState(
 }
 
 /**
- * 零度娘统一形象组件：
- * - 加载 / 刷新状态下自带灵动的「左右摇摆」不倒翁动效（不绘制外圈转圈光弧，仅保留零度娘本体）
+ * 统一品牌状态与 Logo 环形加载组件（对齐 `lindo-ui` Logo + Orbit Loading 规范）：
+ * - 加载 / 刷新态展示当前 App Logo + 环形彗星光弧；其余态展示品牌图标；轻量/隐藏吉祥物模式降级为极简 Spinner / 语义图标。
  */
 @Composable
 fun LinDoMascot(
@@ -92,9 +87,7 @@ fun LinDoMascot(
     size: Dp = 80.dp,
     compact: Boolean = false,
     animate: Boolean = true,
-    showSpinnerRing: Boolean = false,
-    modifier: Modifier = Modifier,
-    useIconArtwork: Boolean = false
+    modifier: Modifier = Modifier
 ) {
     val hideMascot = LocalLinDoHideMascot.current
     val selectedArtwork = LocalLinDoAppIcon.current?.artwork
@@ -161,71 +154,101 @@ fun LinDoMascot(
     }
 
     val isActivelyLoading = state in setOf(LinDoMascotState.Loading, LinDoMascotState.Refreshing)
-    val moving = LocalLinDoAnimations.current && animate &&
-        (isActivelyLoading || state == LinDoMascotState.Empty)
+    val moving = LocalLinDoAnimations.current && animate && isActivelyLoading
+    val effectiveArtwork = selectedArtwork ?: LinDoIconArtwork.Happy
 
-    val transition = if (moving) rememberInfiniteTransition(label = "lingdu_motion") else null
-    val rotation = if (transition != null) {
-        transition.animateFloat(
-            initialValue = if (isActivelyLoading) -11f else -3.5f,
-            targetValue = if (isActivelyLoading) 11f else 3.5f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(if (isActivelyLoading) 480 else 1400, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sway_rotation"
+    if (isActivelyLoading) {
+        LinDoLogoOrbitLoader(
+            artwork = effectiveArtwork,
+            size = size,
+            compact = compact,
+            animate = moving,
+            modifier = modifier
         )
-    } else rememberUpdatedState(0f)
-
-    val swayOffsetX = if (transition != null && isActivelyLoading) {
-        transition.animateFloat(
-            initialValue = -3.2f,
-            targetValue = 3.2f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(480, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sway_offset_x"
-        )
-    } else rememberUpdatedState(0f)
-
-    val bobOffsetY = if (transition != null && isActivelyLoading) {
-        transition.animateFloat(
-            initialValue = -1.8f,
-            targetValue = 1.2f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(240, easing = FastOutSlowInEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "sway_bob_y"
-        )
-    } else rememberUpdatedState(0f)
-
-    val art = when (state) {
-        LinDoMascotState.Loading, LinDoMascotState.Refreshing -> Res.drawable.lindo_mascot_waiting
-        LinDoMascotState.NetworkError -> Res.drawable.lindo_mascot_retry
-        LinDoMascotState.Empty, LinDoMascotState.End -> Res.drawable.lindo_mascot_rest
-        LinDoMascotState.Success -> Res.drawable.lindo_mascot_success
+    } else {
+        Box(
+            modifier = modifier.size(size),
+            contentAlignment = Alignment.Center
+        ) {
+            LinDoIconArtworkImage(
+                artwork = effectiveArtwork,
+                modifier = Modifier.fillMaxSize(),
+                respectHideMascot = false
+            )
+        }
     }
+}
+
+@Composable
+private fun LinDoLogoOrbitLoader(
+    artwork: LinDoIconArtwork,
+    size: Dp,
+    compact: Boolean,
+    animate: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalPalette.current
+    val ringSize = if (compact) (size + 8.dp).coerceAtLeast(28.dp) else (size + 16.dp)
+    val logoSize = if (compact) (ringSize * 0.64f).coerceAtLeast(16.dp) else (size * 0.72f).coerceAtLeast(24.dp)
+
+    val transition = if (animate) rememberInfiniteTransition(label = "lindo_logo_orbit") else null
+    val angle = if (transition != null) {
+        transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(1350, easing = LinearEasing)),
+            label = "orbit_deg"
+        )
+    } else rememberUpdatedState(0f)
+    val sweep = if (transition != null) {
+        transition.animateFloat(
+            initialValue = 54f,
+            targetValue = 148f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(675, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orbit_sweep"
+        )
+    } else rememberUpdatedState(92f)
+    val coreScale = if (transition != null) {
+        transition.animateFloat(
+            initialValue = 0.96f,
+            targetValue = 1.03f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1400, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "core_scale"
+        )
+    } else rememberUpdatedState(1f)
 
     Box(
-        modifier = modifier.size(size),
+        modifier = modifier.size(ringSize),
         contentAlignment = Alignment.Center
     ) {
-        val artworkModifier = Modifier.fillMaxSize().graphicsLayer {
-            rotationZ = rotation.value
-            translationX = if (compact) 0f else swayOffsetX.value * density
-            translationY = if (compact) 0f else bobOffsetY.value * density
-            transformOrigin = TransformOrigin(0.5f, 0.85f)
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackW = (if (compact) 1.8f else 2.0f).dp.toPx()
+            val arcW = (if (compact) 2.2f else 2.4f).dp.toPx()
+            drawCircle(color = palette.hairline, style = Stroke(width = trackW, cap = StrokeCap.Round))
+            drawArc(
+                color = palette.brandGold,
+                startAngle = angle.value - 90f,
+                sweepAngle = sweep.value,
+                useCenter = false,
+                style = Stroke(width = arcW, cap = StrokeCap.Round)
+            )
         }
-        val selected = LocalLinDoAppIcon.current?.takeUnless { it == LinDoAppIcon.Default }?.artwork
-        if (useOfficeIconForState && selectedArtwork != null) {
-            LinDoIconArtworkImage(selectedArtwork, artworkModifier, respectHideMascot = false)
-        } else if (useIconArtwork && selected != null) {
-            LinDoIconArtworkImage(selected, artworkModifier)
-        } else {
-            Image(painterResource(art), null, artworkModifier, contentScale = ContentScale.Fit)
-        }
+        LinDoIconArtworkImage(
+            artwork = artwork,
+            modifier = Modifier
+                .size(logoSize)
+                .graphicsLayer {
+                    scaleX = coreScale.value
+                    scaleY = coreScale.value
+                },
+            respectHideMascot = false
+        )
     }
 }
 
@@ -277,7 +300,7 @@ fun LinDoWaveDots(
 
 /**
  * 全局统一加载组件：
- * - 默认屏幕/容器居中展示：左右摇摆的零度娘 + 外圈转圈圈光弧 + 极简文案（`加载中`）+ 跳动点点点（`•••`）；
+ * - 默认屏幕/容器居中展示：App Logo 环形轨道加载器 + 极简文案（`加载中`）+ 跳动点点点（`•••`）；
  * - `compactInline = true` 时提供紧凑行内模式（用于顶栏胶囊或底部加载条）。
  */
 @Composable
@@ -288,8 +311,7 @@ fun LinDoLoadingIndicator(
     progress: (() -> Float)? = null,
     label: String = LinDoCommonCopy.LOADING.text,
     state: LinDoMascotState = LinDoMascotState.Loading,
-    compactInline: Boolean = false,
-    useIconArtwork: Boolean = false
+    compactInline: Boolean = false
 ) {
     val cleanLabel = remember(label) {
         val stripped = label
@@ -320,7 +342,7 @@ fun LinDoLoadingIndicator(
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LinDoMascot(state = state, compact = true, size = 24.dp, animate = true, useIconArtwork = useIconArtwork)
+            LinDoMascot(state = state, compact = true, size = 24.dp, animate = true)
             Spacer(Modifier.width(7.dp))
             Text(cleanLabel, fontSize = 12.sp, lineHeight = 16.sp, color = color, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Spacer(Modifier.width(4.dp))
@@ -349,9 +371,7 @@ fun LinDoLoadingIndicator(
                     state = state,
                     compact = false,
                     size = 56.dp,
-                    animate = true,
-                    showSpinnerRing = false,
-                    useIconArtwork = useIconArtwork
+                    animate = true
                 )
                 Spacer(Modifier.height(10.dp))
                 Row(
@@ -501,7 +521,6 @@ fun LinDoStatePanel(
     onRetry: (() -> Unit)? = null,
     actionLabel: String = if (state == LinDoMascotState.NetworkError) LinDoCommonCopy.RETRY.text else LinDoCommonCopy.REFRESH.text,
     modifier: Modifier = Modifier,
-    useIconArtwork: Boolean = false,
     iconOverride: ImageVector? = null,
     showActionIcon: Boolean = true,
     emphasizeAction: Boolean = false,
@@ -514,8 +533,7 @@ fun LinDoStatePanel(
         LinDoLoadingIndicator(
             modifier = modifier,
             label = title,
-            state = state,
-            useIconArtwork = useIconArtwork
+            state = state
         )
         return
     }

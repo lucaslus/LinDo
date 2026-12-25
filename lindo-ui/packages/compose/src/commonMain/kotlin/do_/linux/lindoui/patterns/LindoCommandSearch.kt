@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import do_.linux.lindoui.forms.LindoSearchInput
@@ -85,6 +87,9 @@ fun LindoCommandSearch(
     showScopeBar: Boolean = true,
     showSortBar: Boolean = true,
     maxCollapsedRecent: Int = 6,
+    hideCloseButton: Boolean = true,
+    ariaLabel: String = "全站搜索",
+    testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
     var scope by remember { mutableStateOf(LindoSearchScope.ALL) }
@@ -99,9 +104,11 @@ fun LindoCommandSearch(
     LindoModalShell(
         open = open,
         onDismiss = onDismiss,
+        modifier = Modifier.semantics { contentDescription = ariaLabel },
         size = LindoModalSize.SEARCH,
-        hideCloseButton = true,
-        showHeaderDivider = false,
+        hideCloseButton = hideCloseButton,
+        showHeaderDivider = !hideCloseButton,
+        testTag = testTag,
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(

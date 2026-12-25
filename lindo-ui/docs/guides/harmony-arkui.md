@@ -4,7 +4,7 @@
 - **OHPM 包名 / 模块类型**：`@lindo/ui-arkui`（静态共享包 HAR，`lindo_ui_arkui`）
 - **包路径**：[`packages/harmony-arkui`](../../packages/harmony-arkui)
 - **移动端统一原则**：API 能力、可选槽位行为、交互反馈与视觉密度 **1:1 对齐 Android Compose（`:lindo-ui-compose`）**，从源头消除移动端多端交互分叉。
-- **覆盖范围**：全量 **61 件规范组件**（L0–L5）+ **157 枚矢量图标**（`LindoIcons.ets`）+ 4 维主题与可拓展 `LindoThemePack` + 220ms `animateTo` 丝滑主题切换。
+- **覆盖范围**：全量 **99 件规范组件**（L0–L5）+ **157 枚矢量图标**（`LindoIcons.ets`）+ 4 维主题与可拓展 `LindoThemePack` + 220ms `animateTo` 丝滑主题切换。
 
 ---
 
@@ -95,7 +95,7 @@ LindoCommunityRegistry.registerTagRule({
 ```
 
 ## 3. HarmonyOS ArkTS 工程守则
-1. **严格 ArkTS 零妥协**：禁止 `any`/`unknown`、未类型化对象字面量、对象展开与索引对象访问；组件属性避开 `CustomComponent` 保留方法名（统一使用 `isEnabled`、`buttonSize`、`headerSize`、`modalSize`）。
+1. **严格 ArkTS 零妥协**：禁止 `any`/`unknown`、`@Prop x?: T`、未类型化对象字面量、逐实例 `setInterval`（统一复用 `LindoSharedMotionTicker`）与负 `x` `responseRegion`；组件属性避开 `CustomComponent` 保留名（统一使用 `isEnabled`、`buttonSize`、`headerSize`、`modalSize`、`arrowDirection`）。
 2. **矢量图标物理像素绘制**：`LindoIcon` 与 `LindoBrandMark` 强制使用 `CanvasRenderingContext2D(settings, LengthMetricsUnit.PX)` + `new Path2D(d, LengthMetricsUnit.PX)`，避免 vp/px 混用导致图标缩微。
 3. **原生浮层与门户化**：`LindoModalShell` 与 `LindoImageLightbox` 通过 `bindContentCover` 挂窗体根层防分栏裁切；`LindoBottomSheet` / `LindoSelect` / `LindoDatePicker` 使用原生 `bindSheet`（`blurStyle: BlurStyle.NONE` 严守毛玻璃白名单）；`LindoPopoverMenu` 使用 `bindPopup` 锚定弹出。
 4. **缺省居中契约**：`LindoRadioGroup`、`LindoCheckbox`、`LindoSwitch`、`LindoSettingActionRow`、`LindoStatusBanner`、`LindoPopoverMenu` 在未传 `description` 时自动 `VerticalAlign.Center` 垂直居中。

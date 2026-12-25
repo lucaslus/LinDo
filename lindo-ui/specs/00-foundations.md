@@ -42,4 +42,8 @@
 ## 6. 主题可拓展性与丝滑切换契约（全端必选）
 1. **声明式 ThemePack 拓展**：任意新主题（节日/护眼/OLED/自定义）均以 `tokens/packs/<id>.pack.json` 声明，编译生成四端 `LindoThemePack`；同时支持运行时注入/覆写任意语义 Token 与 `extensions` 扩展键。
 2. **组件库开放扩展点**：四端均预留自定义图标注册、社区版块/标签规则动态扩展、插槽扩展与 Provider 级全局默认配置。
-3. **丝滑无损主题过渡**：切换深浅/预设/主题色/主题包默认启用平滑过渡（Web：View Transitions `ripple`/`crossfade` + 240ms 降级；Compose：`animateColorAsState`；ArkUI：`animateTo`；SwiftUI：`.animation`），常态滚动零开销，`reduceMotion` 下立即切为即时模式。
+3. **丝滑无损主题过渡**：切换深浅/预设/主题色/主题包默认启用平滑过渡（Web：View Transitions `ripple`/`crossfade` + 240ms 降级，并在 Linux WebKitGTK 环境下自动回退瞬时切换以规避 WebKit #324730；Compose：`animateColorAsState`；ArkUI：`animateTo`；SwiftUI：`.animation`），常态滚动零开销，`reduceMotion` 下立即切为即时模式。
+
+## 7. 全局 Z-Index 分层与 Portal 豁免契约（Blocker #1）
+- 规范分层：`base (0)` < `sticky (20)` < `floatingBar (100)` < `popover (1000)` < `sheet (1100)` < `modal (1200)` < `windowControls (1300)` < `lightbox (1400)` < `toast (1500)`。
+- 桌面端无边框系统窗口控制条（如 Windows 最小化/最大化/关闭按钮）使用 `--lindo-z-window-controls (1300)` 并标记 `data-lindo-inert-exempt="true"`，永不被 Modal/Sheet 的背景 `inert` 阻断；`LindoToastHost` 同样标记 `data-lindo-inert-exempt="true"` 且位于 `1500`，确保弹窗与灯箱之上触发的 Toast 操作（撤销/重试/关闭）始终可交互。

@@ -16,6 +16,7 @@ import type { SiteWindowRescueEvent, UserPreferences } from "../../lib/types";
 export interface ReadingSyncVerifyPillProps {
   inMainApp: boolean;
   isWideLayout: boolean;
+  isMacos?: boolean;
   isAuthorized: boolean;
   pillVisible: boolean;
   cfAttentionNeeded: boolean;
@@ -45,6 +46,7 @@ export interface ReadingSyncVerifyPillProps {
 export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React.memo(({
   inMainApp,
   isWideLayout,
+  isMacos = false,
   isAuthorized,
   pillVisible,
   cfAttentionNeeded,
@@ -223,41 +225,48 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
       {/* 验证/登录/OTP 窗口检测到验证码受阻/循环时的双向救援条 */}
       {siteWindowRescue?.visible &&
         typeof document !== "undefined" &&
-        createPortal(
-          (() => {
-            const targetMode =
-              siteWindowRescue.recommendedMode ??
-              (siteWindowRescue.canForceDirect ? "ech_force_direct" : null);
-            const targetLabel =
-              targetMode === "ech_force_direct"
-                ? "切换内置直连"
-                : targetMode === "smart_auto"
-                  ? "切换代理优先"
-                  : targetMode === "system_default"
-                    ? "跟随系统网络"
-                    : null;
-            const summaryText =
-              siteWindowRescue.reason === "challenge_loop"
-                ? siteWindowRescue.vpnYielded
-                  ? "验证反复跳转，可切换代理为全局模式重试"
-                  : targetMode === "ech_force_direct"
-                    ? "验证反复跳转，可切换内置直连重试"
-                    : targetMode === "smart_auto"
-                      ? "验证反复跳转，可切换代理优先重试"
-                      : targetMode === "system_default"
-                        ? "验证反复跳转，可切换跟随系统网络重试"
-                        : "验证反复跳转"
-                : siteWindowRescue.vpnYielded
-                  ? "验证码加载受阻，可切换代理为全局模式重试"
+        (() => {
+          const targetMode =
+            siteWindowRescue.recommendedMode ??
+            (siteWindowRescue.canForceDirect ? "ech_force_direct" : null);
+          // macOS native sheet already displays `_forceDirectBtn` in its header bar for
+          // verify/login/otp windows; suppress duplicate background clickable card on macOS
+          // while preserving `browser_callback` and text-only VPN guidance (`targetMode == null`).
+          if (isMacos && siteWindowRescue.mode !== "browser_callback" && Boolean(targetMode)) {
+            return null;
+          }
+          const targetLabel =
+            targetMode === "ech_force_direct"
+              ? "切换内置直连"
+              : targetMode === "smart_auto"
+                ? "切换代理优先"
+                : targetMode === "system_default"
+                  ? "跟随系统网络"
+                  : null;
+          const summaryText =
+            siteWindowRescue.reason === "challenge_loop"
+              ? siteWindowRescue.vpnYielded
+                ? "验证反复跳转，可切换代理为全局模式重试"
+                : targetMode === "ech_force_direct"
+                  ? "验证反复跳转，可切换内置直连重试"
                   : targetMode === "smart_auto"
-                    ? "直连验证码受阻，可切换代理优先重试"
+                    ? "验证反复跳转，可切换代理优先重试"
                     : targetMode === "system_default"
-                      ? "直连验证码受阻，可切换跟随系统网络重试"
-                      : "验证码加载受阻";
-            return (
-          <div
-            data-testid="site-window-rescue-card"
-            className="fixed bottom-16 right-5 z-[60] flex max-w-[calc(100vw-2.5rem)] items-center gap-2.5 rounded-full py-2 pl-3.5 pr-2 shadow-2xl"
+                      ? "验证反复跳转，可切换跟随系统网络重试"
+                      : "验证反复跳转"
+              : siteWindowRescue.vpnYielded
+                ? "验证码加载受阻，可切换代理为全局模式重试"
+                : targetMode === "smart_auto"
+                  ? "直连验证码受阻，可切换代理优先重试"
+                  : targetMode === "system_default"
+                    ? "直连验证码受阻，可切换跟随系统网络重试"
+                    : "验证码加载受阻";
+          return createPortal(
+            <div
+              role="status"
+              aria-live="polite"
+              data-testid="site-window-rescue-card"
+              className="fixed bottom-16 right-5 z-[60] flex max-w-[calc(100vw-2.5rem)] items-center gap-2.5 rounded-2xl py-2 pl-3.5 pr-2 shadow-2xl"
             style={{
               backgroundColor: "color-mix(in srgb, var(--card-surface) 97%, transparent)",
               backdropFilter: "blur(16px)",
@@ -315,10 +324,11 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
                       onSetRescueSwitching(false);
                     });
                 }}
-                className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-semibold cursor-pointer disabled:opacity-60"
+                className="lindo-interactive shrink-0 whitespace-nowrap w-max rounded-full px-2.5 py-1 text-[11.6px] font-medium cursor-pointer disabled:opacity-60"
                 style={{
-                  backgroundColor: "var(--accent)",
-                  color: "var(--on-accent, #111318)",
+                  backgroundColor: "color-mix(in srgb, var(--brand-gold) 14%, transparent)",
+                  border: "0.5px solid color-mix(in srgb, var(--brand-gold) 36%, transparent)",
+                  color: "var(--brand-gold)",
                 }}
               >
                 {rescueSwitching ? "切换中…" : targetLabel}
@@ -333,11 +343,10 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
             >
               <LinDoIcons.Close size={13} />
             </button>
-          </div>
-            );
-          })(),
-          document.body
-        )}
+          </div>,
+            document.body
+          );
+        })()}
 
       {/* 全局通知 Toast */}
       {globalNotice && (

@@ -443,19 +443,24 @@ class PinnedTopicsAndFeedbackUiTest {
                 }
             }
 
-            // LD-193: expand 账号与社区 & 网络与系统 accordions; confirm 「固定帖子」与「我的发帖」未重复放入账号与社区
+            // LD-193: tap 账号与社区 to open dedicated secondary page; confirm no other Level-1 entries mix in and 「固定帖子」/「我的发帖」 absent
             waitForTag("settings_group_account")
             edt {
                 onNodeWithTag("settings_group_account").performClick()
+            }
+            waitForTag("settings_subpage_back")
+            edt {
+                assertTrue(onAllNodesWithTag("settings_group_network").fetchSemanticsNodes().isEmpty())
+                assertTrue(onAllNodesWithTag("profile_pinned_topics_row").fetchSemanticsNodes().isEmpty())
+                assertTrue(onAllNodesWithText("固定帖子").fetchSemanticsNodes().isEmpty())
+                assertTrue(onAllNodesWithText("我的发帖").fetchSemanticsNodes().isEmpty())
+                onNodeWithTag("settings_subpage_back").performClick()
+            }
+            waitForTag("settings_group_network")
+            edt {
                 onNodeWithTag("settings_group_network").performClick()
             }
             waitForTag("profile_feedback_row")
-            edt {
-                assertTrue(onAllNodesWithTag("profile_pinned_topics_row").fetchSemanticsNodes().isEmpty())
-                assertTrue(onAllNodesWithText("固定帖子").fetchSemanticsNodes().isEmpty())
-                // Must NOT add 「我的发帖」
-                assertTrue(onAllNodesWithText("我的发帖").fetchSemanticsNodes().isEmpty())
-            }
             assertEquals(0, pinnedOpenedCount)
 
             // Open upgraded 3-row FeedbackGuideDialog

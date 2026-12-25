@@ -7,26 +7,58 @@ let savedHtmlOverflow: string | null = null;
 let savedHtmlOverscroll: string | null = null;
 const inertRefCounts = new Map<HTMLElement, { count: number; hadInert: boolean }>();
 
+function isInertExempt(el: HTMLElement): boolean {
+  return (
+    el.hasAttribute("data-lindo-inert-exempt") &&
+    el.getAttribute("data-lindo-inert-exempt") !== "false"
+  );
+}
+
+function hasInertExemptDescendant(el: HTMLElement): boolean {
+  return (
+    el.querySelector('[data-lindo-inert-exempt]:not([data-lindo-inert-exempt="false"])') !== null
+  );
+}
+
+function markElementOrNonExemptChildren(
+  el: HTMLElement,
+  container: HTMLElement,
+  marked: HTMLElement[]
+): void {
+  if (el === container || el.contains(container)) return;
+  if (el.tagName === "SCRIPT" || el.tagName === "STYLE") return;
+  if (isInertExempt(el)) return;
+  if (hasInertExemptDescendant(el)) {
+    for (const child of Array.from(el.children)) {
+      if (child instanceof HTMLElement) {
+        markElementOrNonExemptChildren(child, container, marked);
+      }
+    }
+    return;
+  }
+  const entry = inertRefCounts.get(el);
+  if (entry) {
+    entry.count += 1;
+  } else {
+    inertRefCounts.set(el, { count: 1, hadInert: el.hasAttribute("inert") });
+    el.setAttribute("inert", "");
+  }
+  marked.push(el);
+}
+
 function acquireBackgroundInert(container: HTMLElement | null): HTMLElement[] {
   if (!container || typeof document === "undefined") return [];
   const marked: HTMLElement[] = [];
   // Walk up from `container` to `document.body`, marking sibling subtrees at each ancestor level
-  // so both document.body Portals AND inline non-portal overlays cleanly inert the background without inerting themselves.
+  // so both document.body Portals AND inline non-portal overlays cleanly inert the background
+  // without inerting themselves or `data-lindo-inert-exempt` hosts (e.g. Windows caption controls / toasts).
   let current: HTMLElement | null = container;
   while (current && current !== document.body && current.parentElement) {
     const parent: HTMLElement = current.parentElement;
     for (const sibling of Array.from(parent.children)) {
       if (!(sibling instanceof HTMLElement)) continue;
       if (sibling === current || sibling.contains(container)) continue;
-      if (sibling.tagName === "SCRIPT" || sibling.tagName === "STYLE") continue;
-      const entry = inertRefCounts.get(sibling);
-      if (entry) {
-        entry.count += 1;
-      } else {
-        inertRefCounts.set(sibling, { count: 1, hadInert: sibling.hasAttribute("inert") });
-        sibling.setAttribute("inert", "");
-      }
-      marked.push(sibling);
+      markElementOrNonExemptChildren(sibling, container, marked);
     }
     current = parent;
   }

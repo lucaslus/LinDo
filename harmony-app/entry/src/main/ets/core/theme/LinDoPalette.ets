@@ -185,6 +185,7 @@ export function blendSurface(surface: string, accent: string, fraction: number):
 }
 
 export const LIGHTWEIGHT_STYLE_KEY: string = 'lindo.lightweightStyle';
+export const HEAVY_EFFECTS_ENABLED_KEY: string = 'lindo.heavyEffectsEnabled';
 
 function buildBaseLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, lightweight: boolean): LinDoPalette {
   const opt: BrandThemeSpec = findBrandTheme(themeKey);

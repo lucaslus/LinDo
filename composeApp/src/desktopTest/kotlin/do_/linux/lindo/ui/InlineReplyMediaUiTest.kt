@@ -56,18 +56,19 @@ class InlineReplyMediaUiTest {
                 post(371,"木木","""<p>切到跟随系统网络就可以了，谢谢！</p>"""))
             val fixtures = AsyncImagePreviewHandler { request ->
                 val url = request.data.toString()
-                val pose = when {
-                    "user368" in url -> "greeting"
-                    "user369" in url -> "reading"
-                    "user370" in url -> "success"
-                    else -> "rest"
-                }
                 val screen = if (url.contains("poster")) "welcome-lite-390" else "welcome-standard-390"
-                val shot = System.getenv("LINDO_PREVIEW_DIR")?.let { File(it,"$screen.png") }
-                val resource = "src/commonMain/composeResources/drawable/lindo_mascot_$pose.png"
-                val file = shot?.takeIf { "/uploads/" in url && it.isFile }
-                    ?: listOf(File(resource),File("composeApp/$resource")).first { it.exists() }
-                org.jetbrains.skia.Bitmap.makeFromImage(org.jetbrains.skia.Image.makeFromEncoded(file.readBytes())).asImage()
+                val shot = System.getenv("LINDO_PREVIEW_DIR")?.let { File(it, "$screen.png") }
+                if (shot != null && "/uploads/" in url && shot.isFile) {
+                    org.jetbrains.skia.Bitmap.makeFromImage(org.jetbrains.skia.Image.makeFromEncoded(shot.readBytes())).asImage()
+                } else {
+                    val argb = when {
+                        "user368" in url -> 0xFFE59B38.toInt()
+                        "user369" in url -> 0xFF4CAF7D.toInt()
+                        "user370" in url -> 0xFF9C6ADE.toInt()
+                        else -> 0xFF5B8DEF.toInt()
+                    }
+                    syntheticPortraitImage(argb)
+                }
             }
             var floor = 0
             setContent {

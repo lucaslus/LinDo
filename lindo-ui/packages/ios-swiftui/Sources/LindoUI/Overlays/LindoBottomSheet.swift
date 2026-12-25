@@ -93,6 +93,7 @@ private struct LindoBottomSheetSurface<HeaderActions: View, Footer: View, Conten
 /// Idiomatic SwiftUI ViewModifier attaching a LindoBottomSheet directly to any host view (avoids 0×0 anchor views).
 public struct LindoBottomSheetModifier<HeaderActions: View, Footer: View, SheetContent: View>: ViewModifier {
     @Environment(\.lindoTheme) private var theme
+    @Environment(\.lindoEscapeStack) private var escapeStack
 
     @Binding public var isPresented: Bool
     public let title: String?
@@ -128,21 +129,24 @@ public struct LindoBottomSheetModifier<HeaderActions: View, Footer: View, SheetC
     }
 
     public func body(content: Content) -> some View {
-        content.sheet(isPresented: $isPresented) {
-            LindoBottomSheetSurface(
-                isPresented: $isPresented,
-                title: title,
-                subtitle: subtitle,
-                showHandle: showHandle,
-                hideCloseButton: hideCloseButton,
-                hasHeaderActions: hasHeaderActions,
-                hasFooter: hasFooter,
-                headerActions: headerActions(),
-                footer: footer(),
-                content: sheetContent()
-            )
-            .environment(\.lindoTheme, theme)
-        }
+        content
+            .lindoOverlayPresence(active: isPresented)
+            .sheet(isPresented: $isPresented) {
+                LindoBottomSheetSurface(
+                    isPresented: $isPresented,
+                    title: title,
+                    subtitle: subtitle,
+                    showHandle: showHandle,
+                    hideCloseButton: hideCloseButton,
+                    hasHeaderActions: hasHeaderActions,
+                    hasFooter: hasFooter,
+                    headerActions: headerActions(),
+                    footer: footer(),
+                    content: sheetContent()
+                )
+                .environment(\.lindoTheme, theme)
+                .environment(\.lindoEscapeStack, escapeStack)
+            }
     }
 }
 
@@ -217,9 +221,13 @@ public extension View {
 }
 
 /// LD-SHEET: Adaptive-height mobile bottom sheet built on native SwiftUI `.sheet` with crisp `elevatedSurface` (zero blur),
-/// restrained `32×3.5pt` handle, and visible close button even when `title` is omitted.
+/// restrained `32×3.5pt` handle, scene-scoped `lindoEscapeStack` registration, and visible close button even when `title` is omitted.
+///
+/// Prefer the `.lindoBottomSheet(...)` view modifier on a real host view in idiomatic SwiftUI screens;
+/// this struct is preserved for 1:1 cross-platform parity across all 99 canonical Lindo UI symbols.
 public struct LindoBottomSheet<HeaderActions: View, Footer: View, Content: View>: View {
     @Environment(\.lindoTheme) private var theme
+    @Environment(\.lindoEscapeStack) private var escapeStack
 
     @Binding public var isPresented: Bool
     public let title: String?
@@ -254,6 +262,28 @@ public struct LindoBottomSheet<HeaderActions: View, Footer: View, Content: View>
         self.content = content()
     }
 
+    /// Creates a bottom sheet with a `footer` slot and no `headerActions`.
+    public init(
+        isPresented: Binding<Bool>,
+        title: String? = nil,
+        subtitle: String? = nil,
+        showHandle: Bool = true,
+        hideCloseButton: Bool = false,
+        @ViewBuilder footer: () -> Footer,
+        @ViewBuilder content: () -> Content
+    ) where HeaderActions == EmptyView {
+        self.init(
+            isPresented: isPresented,
+            title: title,
+            subtitle: subtitle,
+            showHandle: showHandle,
+            hideCloseButton: hideCloseButton,
+            headerActions: { EmptyView() },
+            footer: footer,
+            content: content
+        )
+    }
+
     public init(
         isPresented: Binding<Bool>,
         title: String? = nil,
@@ -276,6 +306,7 @@ public struct LindoBottomSheet<HeaderActions: View, Footer: View, Content: View>
 
     public var body: some View {
         EmptyView()
+            .lindoOverlayPresence(active: isPresented)
             .sheet(isPresented: $isPresented) {
                 LindoBottomSheetSurface(
                     isPresented: $isPresented,
@@ -290,6 +321,7 @@ public struct LindoBottomSheet<HeaderActions: View, Footer: View, Content: View>
                     content: content
                 )
                 .environment(\.lindoTheme, theme)
+                .environment(\.lindoEscapeStack, escapeStack)
             }
     }
 }

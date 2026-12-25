@@ -19,6 +19,10 @@ import { LindoAvatar } from '../primitives/LindoAvatar';
 import { LindoChip } from '../primitives/LindoBadge';
 import { LindoIconButton } from '../primitives/LindoButton';
 
+@Builder
+function emptyBoostSlot(): void {
+}
+
 export interface LindoBoostItem {
   readonly id: string;
   readonly username: string;
@@ -28,13 +32,16 @@ export interface LindoBoostItem {
 }
 
 /**
- * LD-BOOST-PILL: Single LINUX DO floor Boost capsule (16vp avatar + short text + tap to reveal `@username` & semantic danger delete).
+ * LD-BOOST-PILL: Single LINUX DO floor Boost capsule (16vp avatar or custom `avatarSlot` + short text + tap to reveal `@username` & semantic danger delete).
  */
 @Component
 export struct LindoBoostPill {
   @Consume('lindoTheme') theme: LindoThemeState;
   @Prop item: LindoBoostItem = { id: '', username: '', content: '' };
   @Prop expanded: boolean = false;
+  @Prop hasAvatarSlot: boolean = false;
+  @Prop testId: string = '';
+  @BuilderParam avatarSlot: () => void = emptyBoostSlot;
   onToggleExpand?: () => void = undefined;
   onInspectUser?: (username: string) => void = undefined;
   onDelete?: (id: string) => void = undefined;
@@ -42,14 +49,18 @@ export struct LindoBoostPill {
   build() {
     Row({ space: 5 }) {
       Row({ space: 5 }) {
-        LindoAvatar({
-          name: this.item.username,
-          username: this.item.username,
-          imageSrc: this.item.avatarSrc ?? '',
-          sizeVp: 16,
-          useDefaultsAutoRules: false,
-          autoSiteRules: false
-        })
+        if (this.hasAvatarSlot) {
+          this.avatarSlot();
+        } else {
+          LindoAvatar({
+            name: this.item.username,
+            username: this.item.username,
+            imageSrc: this.item.avatarSrc ?? '',
+            sizeVp: 16,
+            useDefaultsAutoRules: false,
+            autoSiteRules: false
+          })
+        }
         Text(this.item.content)
           .fontColor(this.theme.palette.surface.inkPrimary)
           .fontSize(lindoMetaFp(12, this.theme))
@@ -92,10 +103,12 @@ export struct LindoBoostPill {
               .fontSize(lindoMetaFp(11.5, this.theme))
           }
         }
+        .constraintSize({ minWidth: 32, minHeight: 28 })
+        .justifyContent(FlexAlign.Center)
         .alignItems(VerticalAlign.Center)
-        .padding({ left: 4, right: 4, top: 1, bottom: 1 })
+        .padding({ left: 6, right: 6, top: 2, bottom: 2 })
         .borderRadius(lindoRadiusVp('pill', this.theme))
-        .responseRegion({ x: 0, y: -10, width: '100%', height: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+        .responseRegion({ x: 0, y: -8, width: 36, height: LindoMetrics.MOBILE_MIN_HIT_TARGET })
         .accessibilityRole(AccessibilityRoleType.BUTTON)
         .accessibilityText('删除短评')
         .onClick(() => {
@@ -111,6 +124,7 @@ export struct LindoBoostPill {
     .borderRadius(lindoRadiusVp('pill', this.theme))
     .backgroundColor(this.theme.palette.surface.subtleSurface)
     .border({ width: LindoMetrics.HAIRLINE, color: this.theme.palette.surface.hairline })
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }
 

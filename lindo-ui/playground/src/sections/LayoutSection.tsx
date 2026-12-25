@@ -1,9 +1,11 @@
 import React, { useState } from "react";
 import {
   LindoAppIconTile,
+  LindoBottomNavBar,
   LindoCopyAction,
   LindoExpandableSettingRow,
   LindoFloatingGlassBar,
+  LindoFullScreenPage,
   LindoIconButton,
   LindoListRow,
   LindoMetricStrip,
@@ -11,6 +13,7 @@ import {
   LindoRefreshButton,
   LindoReorderableList,
   LindoSectionHeader,
+  LindoSegmentedControl,
   LindoSettingActionRow,
   LindoSplitPane,
   LindoSwitchSettingRow,
@@ -41,14 +44,23 @@ export function LayoutSection({
   const [sw2, setSw2] = useState(false);
   const [selectedAppIcon, setSelectedAppIcon] = useState<"amber" | "ceramic">("amber");
   const [reorderItems, setReorderItems] = useState<LindoReorderableItem[]>(DEFAULT_REORDER_ITEMS);
+  const [bottomTab, setBottomTab] = useState("home");
+  const [flatNav, setFlatNav] = useState(false);
+  const [splitWidth, setSplitWidth] = useState(240);
 
   return (
     <SectionBlock
       id="l3"
-      title="L3 · 平铺列表、设置行与导航"
-      subtitle="全宽平铺 + 0.5 细分隔、展开式就地设置行、严格白名单毛玻璃胶囊。"
+      title="列表与导航"
+      count={14}
+      subtitle="全宽平铺与 0.5px 细分隔、展开式就地设置行、桌面分栏与白名单毛玻璃底栏。"
     >
-      <DemoRow label="频道 Tabs 与设置折叠行" specId="LD-TABS / LD-SETTING-EXPAND / LD-SETTING-SWITCH">
+      <DemoRow
+        label="频道 Tabs 与设置折叠行"
+        specId="LD-TABS / LD-SETTING-EXPAND / LD-SETTING-SWITCH / LD-SETTING-ACTION"
+        keywords="LindoTabs LindoExpandableSettingRow LindoSwitchSettingRow LindoSettingActionRow settings"
+        span="half"
+      >
         <div
           className="overflow-hidden"
           style={{
@@ -80,6 +92,9 @@ export function LayoutSection({
           <LindoSettingActionRow
             icon="InfoCircle"
             title="诊断日志与版本信息"
+            badgeText="BETA"
+            dot
+            highlightValue
             value="v1.1.77-beta.3"
             onClick={() => pushToast("打开诊断设置")}
             showDivider={false}
@@ -88,8 +103,68 @@ export function LayoutSection({
       </DemoRow>
 
       <DemoRow
+        label="移动端全屏子页壳 & 底部主导航栏"
+        specId="LD-FULLSCREEN-PAGE / LD-BOTTOM-NAV"
+        keywords="LindoFullScreenPage LindoBottomNavBar bottom nav mobile"
+        note="复用毛玻璃白名单，支持轻量平铺与 99+ 徽章"
+        span="half"
+        stageSurface="recessed"
+      >
+        <div className="flex flex-col gap-3">
+          <div className="flex items-center gap-2">
+            <LindoSegmentedControl
+              size="sm"
+              ariaLabel="底栏形态"
+              value={flatNav ? "flat" : "floating"}
+              onChange={(v) => setFlatNav(v === "flat")}
+              options={[
+                { value: "floating", label: "悬浮毛玻璃" },
+                { value: "flat", label: "轻量平铺" },
+              ]}
+            />
+          </div>
+          <div
+            className="h-[248px] overflow-hidden flex flex-col"
+            style={{
+              backgroundColor: "var(--lindo-card-surface)",
+              border: "var(--lindo-hairline-width) solid var(--lindo-hairline)",
+              borderRadius: "var(--lindo-radius-md)",
+            }}
+          >
+            <LindoFullScreenPage
+              title="移动端全屏子页"
+              subtitle="统一安全区与键盘避让"
+              onBack={() => pushToast("返回上级页面")}
+              footer={
+                <div className={flatNav ? "-mx-4 -my-2.5" : "flex justify-center"}>
+                  <LindoBottomNavBar
+                    activeKey={bottomTab}
+                    onSelect={setBottomTab}
+                    lightweightFlat={flatNav}
+                    centerAction={{ label: "发帖", onAction: () => pushToast("打开发帖器") }}
+                    items={[
+                      { key: "home", label: "首页", icon: "Home", selectedIcon: "HomeSelected" },
+                      { key: "discover", label: "发现", icon: "Compass", badgeDot: true },
+                      { key: "bell", label: "消息", icon: "Bell", selectedIcon: "BellSelected", badgeCount: 128 },
+                      { key: "me", label: "我的", icon: "User", selectedIcon: "UserSelected" },
+                    ]}
+                  />
+                </div>
+              }
+            >
+              <div className="p-4 lindo-text-sub" style={{ color: "var(--lindo-ink-secondary)" }}>
+                当前激活目的地：<strong style={{ color: "var(--lindo-ink-primary)" }}>{bottomTab}</strong>
+              </div>
+            </LindoFullScreenPage>
+          </div>
+        </div>
+      </DemoRow>
+
+      <DemoRow
         label="页面顶栏、指标条、可排序导航与图标切换块"
-        specId="LD-TOP-BAR / LD-SETTING-ACTION / LD-METRIC-STRIP / LD-REORDER-LIST / LD-APP-ICON-TILE"
+        specId="LD-TOP-BAR / LD-METRIC-STRIP / LD-REORDER-LIST / LD-APP-ICON-TILE"
+        keywords="LindoPageTopBar LindoMetricStrip LindoReorderableList LindoAppIconTile"
+        span="full"
       >
         <div className="flex flex-col gap-4">
           <div
@@ -134,7 +209,7 @@ export function LayoutSection({
               onReset={() => setReorderItems(DEFAULT_REORDER_ITEMS)}
             />
 
-            <div className="flex flex-wrap items-center gap-2" role="radiogroup" aria-label="应用图标">
+            <div className="flex flex-wrap items-center gap-2.5" role="radiogroup" aria-label="应用图标">
               <LindoAppIconTile
                 brandVariant="amber"
                 label="朝阳琥珀"
@@ -155,20 +230,32 @@ export function LayoutSection({
         </div>
       </DemoRow>
 
-      <DemoRow label="桌面分栏布局 & 毛玻璃白名单胶囊" specId="LD-SPLIT / LD-GLASS-BAR">
-        <div className="flex flex-col gap-3">
+      <DemoRow
+        label="桌面分栏布局 & 毛玻璃白名单胶囊"
+        specId="LD-SPLIT / LD-GLASS-BAR / LD-LIST-ROW / LD-SECTION-HEADER"
+        keywords="LindoSplitPane LindoFloatingGlassBar LindoListRow LindoSectionHeader split glass"
+        span="full"
+        stageSurface="recessed"
+      >
+        <div className="flex flex-col gap-3.5">
           <div
-            className="h-[180px] overflow-hidden"
+            className="h-[184px] overflow-hidden"
             style={{
+              backgroundColor: "var(--lindo-card-surface)",
               border: "var(--lindo-hairline-width) solid var(--lindo-hairline)",
               borderRadius: "var(--lindo-radius-sm)",
             }}
           >
             <LindoSplitPane
-              listWidth={240}
+              listWidth={splitWidth}
+              resizable
+              minListWidth={180}
+              maxListWidth={380}
+              defaultListWidth={240}
+              onListWidthChange={setSplitWidth}
               list={
                 <div>
-                  <LindoSectionHeader title="固定帖子" />
+                  <LindoSectionHeader title="固定帖子" density="compact" />
                   <LindoListRow selected onClick={() => {}}>
                     <span className="lindo-text-sub truncate block">Lindo 设计系统规范 v1</span>
                   </LindoListRow>
@@ -179,15 +266,15 @@ export function LayoutSection({
               }
               detail={
                 <div className="p-4 flex flex-col gap-1.5">
-                  <span className="lindo-text-heading">详情阅读区（零 transform 裁剪陷阱）</span>
+                  <span className="lindo-text-heading">详情阅读区（可拖拽调宽 · 零 transform 裁剪陷阱）</span>
                   <span className="lindo-text-sub" style={{ color: "var(--lindo-ink-secondary)" }}>
-                    分栏容器绝不残留永久 transform / contain，保证内部 Portal 弹层与划词浮条定位准确。
+                    拖动中缝可调整左栏宽度（当前 {splitWidth}px），双击中缝复位。
                   </span>
                 </div>
               }
             />
           </div>
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <LindoFloatingGlassBar ariaLabel="悬浮导航示例">
               <LindoIconButton icon="HomeSelected" label="首页" active />
               <LindoIconButton icon="Compass" label="发现" />

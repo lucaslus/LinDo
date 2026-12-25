@@ -82,15 +82,23 @@ it("applies customization immediately, drops background tabs on disable, and rel
     expect(el.textContent).not.toContain("真诚 · 友善 · 团结 · 专业");
     await read(711);
     expect(bar()).toBeNull();
-    const expandGroup = async (key: "appearance" | "reading" | "navigation" | "account" | "network") => {
+    const openGroup = async (key: "appearance" | "reading" | "navigation" | "account" | "network") => {
+      if (el.querySelector(`[data-settings-subpage="${key}"]`)) {
+        return;
+      }
+      const backBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]');
+      if (backBtn) {
+        await click(backBtn);
+      }
       const btn = el.querySelector<HTMLButtonElement>(`[data-testid="settings-group-toggle-${key}"]`);
       expect(btn).toBeTruthy();
-      if (btn!.getAttribute("aria-expanded") !== "true") {
-        await click(btn!);
-      }
+      await click(btn!);
+      expect(el.querySelector(`[data-settings-subpage="${key}"]`)).toBeTruthy();
+      // Dedicated secondary page must hide top-level group entries so Level-1 & Level-2 never mix
+      expect(el.querySelector('[data-testid="settings-group-toggle-appearance"]')).toBeNull();
     };
     const selectMultiTabOption = async (label: "关闭" | "新标签打开" | "当前页切换") => {
-      await expandGroup("navigation");
+      await openGroup("navigation");
       const rowBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button")).find(
         (b) => b.textContent?.includes("多标签页阅读")
       )!;
@@ -112,9 +120,9 @@ it("applies customization immediately, drops background tabs on disable, and rel
     expect(settingsText.indexOf("导航与交互")).toBeLessThan(settingsText.indexOf("账号与社区"));
     expect(settingsText.indexOf("账号与社区")).toBeLessThan(settingsText.indexOf("网络与系统"));
     for (const key of ["appearance", "reading", "navigation", "account", "network"] as const) {
-      expect(el.querySelector(`[data-testid="settings-group-toggle-${key}"]`)?.getAttribute("aria-expanded")).toBe("false");
+      expect(el.querySelector(`[data-testid="settings-group-toggle-${key}"]`)).toBeTruthy();
     }
-    await expandGroup("appearance");
+    await openGroup("appearance");
     // Clicking info icon expands explanation without toggling switch
     const mottoInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
       .find(b => b.getAttribute("aria-label")?.includes("首页顶部标语"))!;
@@ -333,7 +341,7 @@ it("respects the saved first-topic preference and keeps an explicitly closed rea
     await settle();
     expect(current()).toBeUndefined();
     expect(empty()).toBe(true);
-    expect(el.querySelector('img[src*="lindo_mascot_reading"]')).toBeTruthy();
+    expect(el.querySelector('.lindo-reader-pages [data-brand-mark]')).toBeTruthy();
 
     await toggle();
     expect(preferences?.autoOpenFirstTopic).toBe(false);

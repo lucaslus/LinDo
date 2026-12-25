@@ -542,7 +542,7 @@ pub(crate) fn registry() -> &'static Registry {
     REG.get_or_init(Registry::new)
 }
 
-pub(super) fn is_canonical_app_scope(name: &str) -> bool {
+pub(crate) fn is_canonical_app_scope(name: &str) -> bool {
     matches!(name, "default" | "desktop" | "android" | "harmony" | "ios")
 }
 

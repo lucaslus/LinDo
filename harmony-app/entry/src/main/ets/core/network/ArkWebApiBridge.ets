@@ -3435,15 +3435,15 @@ export class ArkWebApiBridge {
       const args: Record<string, Object> = {};
       args['filename'] = fileName;
       args['mime'] = mimeType;
-      args['data_base64'] = base64Data;
-      args['upload_type'] = safeUploadType;
-      args['upload_id'] = uploadId;
+      args['dataBase64'] = base64Data;
+      args['uploadType'] = safeUploadType;
+      args['uploadId'] = uploadId;
       if (this.csrfOwnerTag !== 'guest' && this.csrfOwnerTag.length > 0) {
         const expSession: Record<string, Object> = {};
         expSession['username'] = this.csrfOwnerTag;
         expSession['generation'] = 0;
         expSession['hostGeneration'] = generation;
-        args['expected_session'] = expSession as Object;
+        args['expectedSession'] = expSession as Object;
       }
       controller?.bindAbort(() => {
         abortedByUser = true;

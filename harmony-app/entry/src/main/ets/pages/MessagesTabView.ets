@@ -100,6 +100,7 @@ export struct MessagesTabView {
   onNotificationPosition: (away: boolean) => void = () => {};
   @Prop notificationsInitialized: boolean = false;
   @Prop @Watch('maybeAutoFetchForEmptyFilter') notificationsLoadingMore: boolean = false;
+  @Prop notificationsLoadMoreError: boolean = false;
   @Prop notificationsHasMore: boolean = false;
   @Prop notificationsError: string = '';
 
@@ -592,25 +593,21 @@ export struct MessagesTabView {
   }
 
   private returnNotificationsToTop(): void {
-    if (this.notifFirstVisibleIdx > 0) {
-      this.notifFirstVisibleIdx = 0;
-      this.onNotificationPosition(false);
-      try {
-        this.notifListScroller.scrollToIndex(0, false, ScrollAlign.START);
-      } catch (_err) {
-        // A newly mounted sub-tab already starts at index zero.
-      }
+    this.notifFirstVisibleIdx = 0;
+    this.onNotificationPosition(false);
+    try {
+      this.notifListScroller.scrollToIndex(0, false, ScrollAlign.START);
+    } catch (_err) {
+      // A newly mounted sub-tab already starts at index zero.
     }
   }
 
   private returnPmToTop(): void {
-    if (this.pmFirstVisibleIdx > 0) {
-      this.pmFirstVisibleIdx = 0;
-      try {
-        this.pmListScroller.scrollToIndex(0, false, ScrollAlign.START);
-      } catch (_err) {
-        // A newly mounted sub-tab already starts at index zero.
-      }
+    this.pmFirstVisibleIdx = 0;
+    try {
+      this.pmListScroller.scrollToIndex(0, false, ScrollAlign.START);
+    } catch (_err) {
+      // A newly mounted sub-tab already starts at index zero.
     }
   }
 
@@ -876,41 +873,18 @@ export struct MessagesTabView {
               }, (item: NotificationItem) => 'notif_' + item.id.toString())
 
               ListItem() {
-                if (this.notifFilter !== 'all' && this.notificationsHasMore && this.getFilteredNotifications().length < 10) {
-                  Row({ space: 6 }) {
-                    if (this.notificationsLoadingMore) {
-                      LinDoLoadingIndicator({
-                        label: LinDoCopy.LOADING,
-                        palette: this.palette,
-                        compact: true,
-                        enableAnimations: this.enableAnimations
-                      })
-                    } else {
-                      Text('加载更早通知')
-                        .fontSize(13.5)
-                        .fontWeight(600)
-                        .fontColor(this.palette.activeChipText)
-                        .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                        .onClick(() => {
-                          this.onLoadMoreNotifications();
-                        })
-                    }
+                LinearPulseLoadingFooter({
+                  loading: this.notificationsLoadingMore,
+                  hasMore: this.notificationsHasMore,
+                  atEnd: !this.notificationsHasMore && !this.notificationsLoadingMore && !this.notificationsLoadMoreError,
+                  isError: this.notificationsLoadMoreError,
+                  moreText: this.notifFilter !== 'all' ? '加载更早通知' : '加载更多',
+                  palette: this.palette,
+                  enableAnimations: this.enableAnimations,
+                  onLoadMore: () => {
+                    this.onLoadMoreNotifications();
                   }
-                  .width('100%')
-                  .padding({ top: 8, bottom: 8 })
-                  .justifyContent(FlexAlign.Center)
-                } else {
-                  LinearPulseLoadingFooter({
-                    loading: this.notificationsLoadingMore,
-                    hasMore: this.notificationsHasMore,
-                    atEnd: !this.notificationsHasMore && !this.notificationsLoadingMore,
-                    palette: this.palette,
-                    enableAnimations: this.enableAnimations,
-                    onLoadMore: () => {
-                      this.onLoadMoreNotifications();
-                    }
-                  })
-                }
+                })
               }
 
               ListItem() {
@@ -924,14 +898,39 @@ export struct MessagesTabView {
             .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
             .cachedCount(HARMONY_LIST_CACHED_COUNT)
             .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-            .onScrollIndex((first: number) => {
+            .onScrollIndex((first: number, end: number) => {
               if ((this.notifFirstVisibleIdx > 0) !== (first > 0)) {
                 this.onNotificationPosition(first > 0);
               }
               this.notifFirstVisibleIdx = first;
+              const filteredLen: number = this.getFilteredNotifications().length;
+              const allowAutoFilterLoad: boolean =
+                this.notifFilter === 'all' || filteredLen >= 10 || first > 0;
+              if (
+                allowAutoFilterLoad &&
+                this.notificationsHasMore &&
+                !this.notificationsLoadingMore &&
+                !this.notificationsLoading &&
+                !this.notificationsLoadMoreError &&
+                this.notificationsError.length === 0 &&
+                filteredLen > 0 &&
+                end >= filteredLen - 3
+              ) {
+                this.onLoadMoreNotifications();
+              }
             })
             .onReachEnd(() => {
-              if (this.notificationsHasMore && !this.notificationsLoadingMore && !this.notificationsLoading) {
+              const filteredLen: number = this.getFilteredNotifications().length;
+              const allowAutoFilterLoad: boolean =
+                this.notifFilter === 'all' || filteredLen >= 10 || this.notifFirstVisibleIdx > 0;
+              if (
+                allowAutoFilterLoad &&
+                this.notificationsHasMore &&
+                !this.notificationsLoadingMore &&
+                !this.notificationsLoading &&
+                !this.notificationsLoadMoreError &&
+                this.notificationsError.length === 0
+              ) {
                 this.onLoadMoreNotifications();
               }
             })
@@ -1054,7 +1053,9 @@ export struct MessagesTabView {
               LinearPulseLoadingFooter({
                 loading: this.pmLoading && this.pmTopics.length > 0 && !this.pmPullRefreshing,
                 hasMore: this.pmHasMore,
-                atEnd: !this.pmHasMore && !this.pmLoading,
+                atEnd: !this.pmHasMore && !this.pmLoading && this.pmError.length === 0,
+                isError: this.pmError.length > 0,
+                errorText: this.pmError.length > 0 ? this.pmError : '网络异常，点击重试',
                 palette: this.palette,
                 enableAnimations: this.enableAnimations,
                 onLoadMore: () => {
@@ -1074,11 +1075,20 @@ export struct MessagesTabView {
           .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
           .cachedCount(HARMONY_LIST_CACHED_COUNT)
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-          .onScrollIndex((first: number) => {
+          .onScrollIndex((first: number, end: number) => {
             this.pmFirstVisibleIdx = first;
+            if (
+              this.pmHasMore &&
+              !this.pmLoading &&
+              this.pmError.length === 0 &&
+              this.pmTopics.length > 0 &&
+              end >= this.pmTopics.length - 3
+            ) {
+              this.onLoadMorePm();
+            }
           })
           .onReachEnd(() => {
-            if (this.pmHasMore && !this.pmLoading) {
+            if (this.pmHasMore && !this.pmLoading && this.pmError.length === 0) {
               this.onLoadMorePm();
             }
           })
@@ -1250,7 +1260,9 @@ export struct MessagesTabView {
             LinearPulseLoadingFooter({
               loading: this.pmLoading && this.pmTopics.length > 0,
               hasMore: this.pmHasMore,
-              atEnd: !this.pmHasMore && !this.pmLoading,
+              atEnd: !this.pmHasMore && !this.pmLoading && this.pmError.length === 0,
+              isError: this.pmError.length > 0,
+              errorText: this.pmError.length > 0 ? this.pmError : '网络异常，点击重试',
               palette: this.palette,
               enableAnimations: this.enableAnimations,
               onLoadMore: () => {
@@ -1270,8 +1282,19 @@ export struct MessagesTabView {
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .cachedCount(HARMONY_LIST_CACHED_COUNT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onScrollIndex((_first: number, end: number) => {
+          if (
+            this.pmHasMore &&
+            !this.pmLoading &&
+            this.pmError.length === 0 &&
+            this.pmTopics.length > 0 &&
+            end >= this.pmTopics.length - 3
+          ) {
+            this.onLoadMorePm();
+          }
+        })
         .onReachEnd(() => {
-          if (this.pmHasMore && !this.pmLoading) {
+          if (this.pmHasMore && !this.pmLoading && this.pmError.length === 0) {
             this.onLoadMorePm();
           }
         })

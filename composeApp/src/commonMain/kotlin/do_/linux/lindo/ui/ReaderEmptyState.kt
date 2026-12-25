@@ -31,9 +31,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.copy.LinDoReaderCopy
 import do_.linux.lindo.ui.components.LinDoIcons
-import lindo.composeapp.generated.resources.Res
-import lindo.composeapp.generated.resources.lindo_mascot_reading
-import org.jetbrains.compose.resources.painterResource
 
 @Composable
 internal fun ReaderEmptyState() {
@@ -120,8 +117,13 @@ internal fun ReaderEmptyState() {
                     sheet(-84f, 16f, -17f, false)
                     sheet(5f, 12f, 13f, true)
                 }
-                Image(painterResource(Res.drawable.lindo_mascot_reading), contentDescription = null,
-                    modifier = Modifier.size(132.dp))
+                val emptyArtwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Happy)
+                    .resolveDisplayedArtwork(LocalLinDoHideMascot.current)
+                LinDoIconArtworkImage(
+                    artwork = emptyArtwork,
+                    modifier = Modifier.size(92.dp),
+                    respectHideMascot = false
+                )
             }
             Spacer(Modifier.height(12.dp))
             Text(LinDoReaderCopy.EMPTY_READER_PLACEHOLDER.text, fontSize = 16.sp,

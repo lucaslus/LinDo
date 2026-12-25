@@ -13,12 +13,19 @@ import {
   APP_STORAGE_BRIDGE_MODAL_VISIBLE,
   APP_STORAGE_BRIDGE_RESCUE_LABEL,
   APP_STORAGE_BRIDGE_RESCUE_MODE,
+  APP_STORAGE_BRIDGE_RESCUE_REASON,
   APP_STORAGE_BRIDGE_RESCUE_VISIBLE,
+  APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED,
   HarmonyLindoWebViewHost,
 } from '../core/network/HarmonyLindoWebViewHost';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { WebBridgeContract } from '../core/network/WebBridgeContract';
-import { APP_STORAGE_TOP_AVOID_VP } from '../ui/layout/LayoutMetrics';
+import {
+  APP_STORAGE_BOTTOM_AVOID_VP,
+  APP_STORAGE_LEFT_AVOID_VP,
+  APP_STORAGE_RIGHT_AVOID_VP,
+  APP_STORAGE_TOP_AVOID_VP,
+} from '../ui/layout/LayoutMetrics';
 
 /**
  * 统一单实例常驻 ArkWeb 宿主（对齐 Android 单 WebView reparent 与 macOS/iOS 单 WKWebView 显隐模型）：
@@ -36,16 +43,22 @@ export struct HiddenApiWebHost {
   private pageEpoch: number = 0;
 
   @StorageProp(APP_STORAGE_TOP_AVOID_VP) topAvoidVp: number = 0;
+  @StorageProp(APP_STORAGE_BOTTOM_AVOID_VP) bottomAvoidVp: number = 0;
+  @StorageProp(APP_STORAGE_LEFT_AVOID_VP) leftAvoidVp: number = 0;
+  @StorageProp(APP_STORAGE_RIGHT_AVOID_VP) rightAvoidVp: number = 0;
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_VISIBLE) bridgeModalVisible: boolean = false;
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_LOGIN) bridgeModalLogin: boolean = false;
   @StorageLink(APP_STORAGE_BRIDGE_MASK_VISIBLE) bridgeMaskVisible: boolean = false;
   @StorageLink(APP_STORAGE_BRIDGE_MASK_MESSAGE) bridgeMaskMessage: string = '';
   @StorageLink(APP_STORAGE_BRIDGE_MASK_DARK) bridgeMaskDark: boolean = true;
   @StorageLink(APP_STORAGE_BRIDGE_RESCUE_VISIBLE) bridgeRescueVisible: boolean = false;
-  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_MODE) bridgeRescueMode: string = 'ech_force_direct';
-  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_LABEL) bridgeRescueLabel: string = '切换内置直连';
+  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_MODE) bridgeRescueMode: string = '';
+  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED) bridgeRescueVpnYielded: boolean = false;
+  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_LABEL) bridgeRescueLabel: string = '';
+  @StorageLink(APP_STORAGE_BRIDGE_RESCUE_REASON) bridgeRescueReason: string = 'widget_blocked';
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_URL) bridgeModalUrl: string = '';
   @StorageLink(APP_STORAGE_BRIDGE_MODAL_LOADING) bridgeModalLoading: boolean = false;
+  @State private switchingRescueMode: boolean = false;
 
   aboutToAppear(): void {
     try {
@@ -87,7 +100,13 @@ export struct HiddenApiWebHost {
       try {
         const res: string = await this.controller.runJavaScript(
           '(function(){try{if(!window.location||window.location.origin!=="https://linux.do")return "bad_origin";' +
-            'var hasTurnstile=Boolean(document.querySelector(".cf-turnstile,iframe[src*=\'challenges.cloudflare.com\']"));' +
+            'if(document.querySelector("#data-preloaded, header.d-header"))return "ok";' +
+            'var turnstileEl=document.querySelector(".cf-turnstile,iframe[src*=\'challenges.cloudflare.com\']");' +
+            'var hasTurnstile=false;' +
+            'if(turnstileEl){var rect=turnstileEl.getBoundingClientRect?turnstileEl.getBoundingClientRect():null;' +
+            'var cs=window.getComputedStyle?window.getComputedStyle(turnstileEl):null;' +
+            'var vis=!cs||(cs.display!=="none"&&cs.visibility!=="hidden"&&cs.opacity!=="0");' +
+            'hasTurnstile=vis&&(!rect||(rect.width>2&&rect.height>2));}' +
             'var t=(document.title||"").trim();' +
             'var ch=hasTurnstile||Boolean(document.querySelector("#challenge-running,#challenge-stage,#challenge-form"))||' +
             '/^(Just a moment|请稍候|Attention Required|Security Check)/i.test(t);' +
@@ -162,100 +181,182 @@ export struct HiddenApiWebHost {
     }
   }
 
-  private switchNetworkModeAndReload(targetMode: string): void {
+  private async switchNetworkModeAndReload(targetMode: string): Promise<void> {
+    if (this.switchingRescueMode || targetMode.trim().length === 0) {
+      return;
+    }
     const normalized: string = (targetMode === 'smart_auto' || targetMode === 'system_default')
       ? targetMode
       : 'ech_force_direct';
-    EchGatewayBridge.setRoutingMode(normalized)
-      .catch(() => {
-        // ignore
-      })
-      .then(() => {
-        if (HarmonyLindoWebViewHost.shared().isRegistered()) {
-          const args: Record<string, Object> = {};
-          args['targetMode'] = normalized;
-          LindoDiscourseClient.invokeCoreAsync('switch_site_window_network_mode', args).catch(() => {
-            this.reloadBridgeWeb();
-          });
-        } else {
-          this.reloadBridgeWeb();
-        }
+    this.switchingRescueMode = true;
+    try {
+      await EchGatewayBridge.setRoutingMode(normalized).catch(() => {
+        // ignore transient routing store error
       });
+      await EchGatewayBridge.awaitReconcileAndProxyReady(2500).catch(() => false);
+      if (HarmonyLindoWebViewHost.shared().isRegistered()) {
+        const args: Record<string, Object> = {};
+        args['targetMode'] = normalized;
+        await LindoDiscourseClient.invokeCoreAsync('switch_site_window_network_mode', args).catch(() => {
+          this.reloadBridgeWeb();
+        });
+      } else {
+        this.reloadBridgeWeb();
+      }
+    } finally {
+      this.switchingRescueMode = false;
+    }
+  }
+
+  private resolvedRescueHintText(): string {
+    if (this.bridgeRescueMode.length === 0 && this.bridgeRescueVpnYielded) {
+      return '当前 VPN 拦截了直连，请切为全局代理模式后重试';
+    }
+    if (this.bridgeRescueReason === 'challenge_loop') {
+      return '验证反复跳转，可切换线路重试';
+    }
+    return '当前线路验证较慢，可切换重试';
   }
 
   build() {
-    Column() {
-      if (this.bridgeModalVisible) {
-        Row({ space: 10 }) {
-          Text('关闭')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
-            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-            .onClick(() => {
-              HarmonyLindoWebViewHost.shared().noteModalDismissedByUser();
-            })
+    Stack({ alignContent: Alignment.Center }) {
+      // Permanently mounted scrim (child 0) so the sibling Column hosting `Web` (child 1)
+      // NEVER shifts child index and ArkUI never recreates/destroys the single live ArkWeb.
+      Column()
+        .width('100%')
+        .height('100%')
+        .backgroundColor(this.bridgeMaskDark ? '#99000000' : '#6B000000')
+        .visibility(this.bridgeModalVisible && !this.bridgeModalLogin ? Visibility.Visible : Visibility.None)
+        .hitTestBehavior(this.bridgeModalVisible && !this.bridgeModalLogin ? HitTestMode.Default : HitTestMode.None)
+        .onClick(() => {
+          if (this.bridgeModalVisible && !this.bridgeModalLogin) {
+            HarmonyLindoWebViewHost.shared().noteModalDismissedByUser();
+          }
+        })
 
-          Column({ space: 2 }) {
-            Text(this.bridgeModalLogin ? '登录 LINUX DO' : '站点安全验证')
-              .fontSize(15)
+      Column() {
+        if (this.bridgeModalVisible) {
+          Row({ space: 10 }) {
+            Text('关闭')
+              .fontSize(14)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
+              .maxLines(1)
+              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
+              .onClick(() => {
+                HarmonyLindoWebViewHost.shared().noteModalDismissedByUser();
+              })
+
+            Column({ space: 2 }) {
+              Text(this.bridgeModalLogin ? '登录 LINUX DO' : '安全确认')
+                .fontSize(15)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.bridgeMaskDark ? '#F3F4F6' : '#18181B')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              Text(this.bridgeModalUrl.replace(/^https?:\/\//, '') || 'linux.do')
+                .fontSize(11)
+                .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .alignItems(HorizontalAlign.Start)
+
+            Text('刷新')
+              .fontSize(14)
               .fontWeight(FontWeight.Medium)
               .fontColor(this.bridgeMaskDark ? '#F3F4F6' : '#18181B')
               .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.bridgeModalUrl.replace(/^https?:\/\//, '') || 'linux.do')
-              .fontSize(11)
-              .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-          .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start)
-
-          if (this.bridgeRescueVisible) {
-            Text(this.bridgeRescueLabel.length > 0 ? this.bridgeRescueLabel : '切换内置直连')
-              .fontSize(12)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
-              .backgroundColor('#E89B2D')
-              .borderRadius(999)
-              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+              .padding({ left: 8, right: 8, top: 6, bottom: 6 })
               .onClick(() => {
-                this.switchNetworkModeAndReload(this.bridgeRescueMode);
+                this.reloadBridgeWeb();
               })
           }
+          .width('100%')
+          .padding({
+            left: this.bridgeModalLogin ? Math.max(12, this.leftAvoidVp + 8) : 12,
+            right: this.bridgeModalLogin ? Math.max(12, this.rightAvoidVp + 8) : 12,
+            top: this.bridgeModalLogin ? Math.max(10, this.topAvoidVp + 6) : 10,
+            bottom: 10,
+          })
+          .backgroundColor(this.bridgeMaskDark ? '#1C1E23' : '#FFFFFF')
 
-          Text('刷新')
-            .fontSize(14)
-            .fontWeight(FontWeight.Medium)
-            .fontColor(this.bridgeMaskDark ? '#F3F4F6' : '#18181B')
-            .padding({ left: 8, right: 8, top: 6, bottom: 6 })
-            .onClick(() => {
-              this.reloadBridgeWeb();
-            })
-        }
-        .width('100%')
-        .padding({
-          left: 12,
-          right: 12,
-          top: Math.max(10, this.topAvoidVp + 6),
-          bottom: 10,
-        })
-        .backgroundColor(this.bridgeMaskDark ? '#1C1E23' : '#FFFFFF')
+          Divider()
+            .strokeWidth(0.5)
+            .color(this.bridgeMaskDark ? '#2B2E36' : '#E5E7EB')
 
-        Divider()
-          .strokeWidth(0.5)
-          .color(this.bridgeMaskDark ? '#2B2E36' : '#E5E7EB')
+          if (this.bridgeRescueVisible) {
+            Row({ space: 8 }) {
+              Row()
+                .width(6)
+                .height(6)
+                .borderRadius(999)
+                .backgroundColor('#E89B2D')
 
-        if (this.bridgeModalLoading) {
-          Progress({ value: 45, total: 100, type: ProgressType.Linear })
+              Text(this.resolvedRescueHintText())
+                .fontSize(12)
+                .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
+                .maxLines(this.bridgeRescueMode.length === 0 ? 2 : 1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .layoutWeight(1)
+
+              if (this.bridgeRescueMode.length > 0) {
+                Text(this.switchingRescueMode ? '切换中…' : (this.bridgeRescueLabel.length > 0 ? this.bridgeRescueLabel : '切内置直连'))
+                  .fontSize(12)
+                  .fontWeight(FontWeight.Medium)
+                  .fontColor(this.bridgeMaskDark ? '#F3B353' : '#B86E08')
+                  .backgroundColor(this.bridgeMaskDark ? '#29E89B2D' : '#1FE89B2D')
+                  .opacity(this.switchingRescueMode ? 0.55 : 1.0)
+                  .border({
+                    width: 0.5,
+                    color: this.bridgeMaskDark ? '#61E89B2D' : '#57E89B2D',
+                    radius: 999
+                  })
+                  .padding({ left: 11, right: 11, top: 5, bottom: 5 })
+                  .enabled(!this.switchingRescueMode)
+                  .onClick(() => {
+                    this.switchNetworkModeAndReload(this.bridgeRescueMode);
+                  })
+              }
+
+              Stack({ alignContent: Alignment.Center }) {
+                Text('×')
+                  .fontSize(15)
+                  .fontColor(this.bridgeMaskDark ? '#9CA3AF' : '#6B7280')
+              }
+              .width(36)
+              .height(36)
+              .borderRadius(18)
+              .accessibilityText('关闭切换提示')
+              .onClick(() => {
+                HarmonyLindoWebViewHost.shared().dismissRescueBanner();
+              })
+            }
             .width('100%')
-            .height(2)
-            .color('#E89B2D')
-        }
-      }
+            .padding({ left: 14, right: 8, top: 5, bottom: 5 })
+            .alignItems(VerticalAlign.Center)
+            .backgroundColor(this.bridgeMaskDark ? '#1D1B17' : '#FFFBF3')
 
-      Stack({ alignContent: Alignment.Center }) {
+            Divider()
+              .strokeWidth(0.5)
+              .color(this.bridgeMaskDark ? '#2B2E36' : '#E5E7EB')
+          }
+
+          // Reserve fixed 2vp slot so embedded ArkWeb height never jitters as loading toggles.
+          Stack() {
+            if (this.bridgeModalLoading) {
+              Progress({ value: 45, total: 100, type: ProgressType.Linear })
+                .width('100%')
+                .height(2)
+                .color('#E89B2D')
+            }
+          }
+          .width('100%')
+          .height(2)
+        }
+
+        Stack({ alignContent: Alignment.Center }) {
         Web({ src: WebBridgeContract.BRIDGE_BOOTSTRAP_URL, controller: this.controller })
           .width(this.bridgeModalVisible ? '100%' : 360)
           .height(this.bridgeModalVisible ? '100%' : 640)
@@ -418,14 +519,48 @@ export struct HiddenApiWebHost {
           .alignItems(HorizontalAlign.Center)
           .backgroundColor(this.bridgeMaskDark ? '#141518' : '#FAFAFB')
         }
+        }
+        .width(this.bridgeModalVisible ? '100%' : 1)
+        .height(this.bridgeModalVisible ? undefined : 1)
+        .layoutWeight(this.bridgeModalVisible ? 1 : 0)
       }
-      .width(this.bridgeModalVisible ? '100%' : 1)
-      .height(this.bridgeModalVisible ? undefined : 1)
-      .layoutWeight(this.bridgeModalVisible ? 1 : 0)
+      .width(this.bridgeModalVisible ? (this.bridgeModalLogin ? '100%' : '92%') : 1)
+      .height(this.bridgeModalVisible ? (this.bridgeModalLogin ? '100%' : 460) : 1)
+      .constraintSize(
+        this.bridgeModalVisible && !this.bridgeModalLogin
+          ? { maxWidth: 460, maxHeight: '82%' }
+          : { maxWidth: '100%', maxHeight: '100%' }
+      )
+      .borderRadius(this.bridgeModalVisible && !this.bridgeModalLogin ? 16 : 0)
+      .border(
+        this.bridgeModalVisible && !this.bridgeModalLogin
+          ? { width: 0.5, color: this.bridgeMaskDark ? '#14FFFFFF' : '#E5E7EB', radius: 16 }
+          : { width: 0, color: Color.Transparent, radius: 0 }
+      )
+      .shadow(
+        this.bridgeModalVisible && !this.bridgeModalLogin
+          ? { radius: 24, color: '#66000000', offsetX: 0, offsetY: 8 }
+          : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
+      )
+      .backgroundColor(this.bridgeModalVisible ? (this.bridgeMaskDark ? '#141518' : '#FAFAFB') : Color.Transparent)
+      .padding(this.bridgeModalVisible && this.bridgeModalLogin
+        ? { bottom: this.bottomAvoidVp }
+        : 0)
+      .margin(this.bridgeModalVisible && !this.bridgeModalLogin
+        ? {
+            top: Math.max(16, this.topAvoidVp),
+            bottom: Math.max(16, this.bottomAvoidVp),
+            left: Math.max(0, this.leftAvoidVp),
+            right: Math.max(0, this.rightAvoidVp),
+          }
+        : 0)
+      .clip(true)
+      .onClick(() => {
+        // Consume taps on the card chrome so they never fall through to the dimmed scrim.
+      })
     }
     .width(this.bridgeModalVisible ? '100%' : 1)
     .height(this.bridgeModalVisible ? '100%' : 1)
-    .backgroundColor(this.bridgeModalVisible ? (this.bridgeMaskDark ? '#141518' : '#FAFAFB') : Color.Transparent)
     .clip(!this.bridgeModalVisible)
     .opacity(this.bridgeModalVisible ? 1 : 0.01)
     .hitTestBehavior(this.bridgeModalVisible ? HitTestMode.Default : HitTestMode.None)

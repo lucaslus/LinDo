@@ -85,6 +85,8 @@ export class SearchService {
     params['query'] = trimmed;
     params['page'] = Math.max(1, page);
     params['omitPageOne'] = true;
+    // 严格携带 Discourse-Background: true，绝不触发前台自动弹盾或连坐全站；
+    // 若命中 CF 质询则向 UI 透传 challengeRequired=true，由用户主动点击「去验证」按钮后再续搜。
     params['background'] = true;
     params['includeInlineUsers'] = page === 1;
     params['inlineUserLimit'] = 6;
@@ -92,7 +94,14 @@ export class SearchService {
     const res: DiscourseCallResult = await callDiscourse('search_community', params);
     if (!res.ok) {
       if (res.isChallenge) {
-        return new ApiResult<GlobalSearchBundle>(false, null, res.status, '搜索暂不可用，请稍后重试', false, false);
+        return new ApiResult<GlobalSearchBundle>(
+          false,
+          null,
+          res.status,
+          '需要完成站点安全验证后继续搜索',
+          true,
+          false
+        );
       }
       if (res.status === 401 || res.status === 403) {
         const needsLogin: boolean = res.isUnauthenticated || res.status === 401;
@@ -304,7 +313,8 @@ export class SearchService {
   static async searchDirectoryUsers(
     term: string,
     limit: number,
-    callDiscourse: (op: string, params: Record<string, Object>) => Promise<DiscourseCallResult>
+    callDiscourse: (op: string, params: Record<string, Object>) => Promise<DiscourseCallResult>,
+    surfaceChallenge: boolean = false
   ): Promise<ApiResult<GlobalSearchBundle>> {
     const clean: string = term.trim().replace(/^[@＠]+/, '').trim();
     const bundle: GlobalSearchBundle = new GlobalSearchBundle();
@@ -326,7 +336,22 @@ export class SearchService {
       params['background'] = true;
       const res: DiscourseCallResult = await callDiscourse('search_directory_users', params);
       if (gen !== ArkWebApiBridge.shared().getSessionGen() || !res.ok) {
-        return new ApiResult<GlobalSearchBundle>(false, null, res.status, unavailable);
+        if (surfaceChallenge && res.isChallenge) {
+          return new ApiResult<GlobalSearchBundle>(
+            false,
+            null,
+            res.status,
+            '需要完成站点安全验证后继续搜索',
+            true,
+            false
+          );
+        }
+        return new ApiResult<GlobalSearchBundle>(
+          false,
+          null,
+          res.status,
+          surfaceChallenge && res.errorMessageZh.trim().length > 0 ? res.errorMessageZh : unavailable
+        );
       }
       const root: Record<string, Object> | null = asRecord(res.data);
       if (root === null || !Array.isArray(root['users'])) {

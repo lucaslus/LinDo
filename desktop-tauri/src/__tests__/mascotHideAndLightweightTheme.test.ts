@@ -11,6 +11,8 @@ import {
 import { BrandMarkIcon, MascotIllustration } from "../components/MascotIllustration";
 import { SideRail } from "../components/SideRail";
 import { TopicReaderPane } from "../components/TopicReaderPane";
+import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { DEFAULT_PREFS } from "../state/appStateDefaults";
 import { App } from "../App";
 import type { UserPreferences } from "../lib/types";
 
@@ -364,18 +366,77 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     expect(savedPrefsRef.current?.themeStyle).toBe("lightweight");
     expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(true);
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(true);
-    // Lightweight theme also automatically forces zero motion (lindo-reduce-motion) and locks 界面过渡与头像动效 off
+    // Lightweight theme also automatically forces zero motion (lindo-reduce-motion) and locks 动态头像与高耗能特效 off
     expect(document.documentElement.classList.contains("lindo-reduce-motion")).toBe(true);
     expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
     const animSwitch = el.querySelector<HTMLButtonElement>(
-      'button[role="switch"][aria-label="界面过渡与头像动效"]'
+      'button[role="switch"][aria-label="动态头像与高耗能特效"]'
     );
     expect(animSwitch?.getAttribute("aria-checked")).toBe("false");
     expect(animSwitch?.disabled).toBe(true);
+    // Description/status note is tucked behind (i) info button instead of cluttering the row title
+    expect(el.textContent).not.toContain("轻量主题下已关闭");
+    const animInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]")).find(
+      (b) => b.getAttribute("aria-label")?.includes("动态头像与高耗能特效")
+    );
+    expect(animInfoBtn).toBeTruthy();
+    await act(async () => {
+      animInfoBtn!.click();
+    });
     expect(el.textContent).toContain("轻量主题下已关闭");
   });
 
-  it("renders swaying mascot loader in standard theme and minimal spinner when hideMascot is enabled", () => {
+  it("applies forward/back sub-page transition classes when navigating L1 <-> L2 settings groups", async () => {
+    const el = mount(
+      React.createElement(ProfileSettingsView, {
+        isAuthorized: true,
+        isDark: false,
+        currentUser: { userId: 1, username: "alice", displayName: "Alice", avatarTemplate: "", trustLevel: 2 },
+        savedAccounts: [],
+        preferences: { ...DEFAULT_PREFS, themeStyle: "standard", enableAnimations: false },
+        readFloors: {},
+        drafts: {},
+        knownTopics: [],
+        onUpdatePreferences: () => {},
+        onToggleDark: () => {},
+        onRequestLogin: () => {},
+        onOpenAuthSheet: () => {},
+        onOpenQrLoginSheet: () => {},
+        onRequestGuestLogin: () => {},
+        onOpenInAppUrl: () => {},
+        onRequestLogout: () => {},
+        onOpenTopicById: () => {},
+        onResumeComposerDraft: () => {},
+        onInspectUser: () => {},
+        onHistoryCleared: () => {},
+        onDraftsChanged: () => {},
+        onProfileUpdated: () => {},
+      })
+    );
+    const initialContainer = el.querySelector('[data-profile-container="1"]');
+    expect(initialContainer?.classList.contains("lindo-subpage-enter-forward")).toBe(false);
+    expect(initialContainer?.classList.contains("lindo-subpage-enter-back")).toBe(false);
+
+    const readingGroupBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-reading"]');
+    expect(readingGroupBtn).toBeTruthy();
+    await act(async () => {
+      readingGroupBtn!.click();
+    });
+    const subpageContainer = el.querySelector('[data-profile-container="1"]');
+    expect(subpageContainer?.classList.contains("lindo-subpage-enter-forward")).toBe(true);
+    expect(el.querySelector('[data-settings-subpage="reading"]')).toBeTruthy();
+
+    const backBtn = el.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]');
+    expect(backBtn).toBeTruthy();
+    await act(async () => {
+      backBtn!.click();
+    });
+    const backContainer = el.querySelector('[data-profile-container="1"]');
+    expect(backContainer?.classList.contains("lindo-subpage-enter-back")).toBe(true);
+    expect(el.querySelector('[data-settings-subpage="reading"]')).toBeNull();
+  });
+
+  it("renders unified App Logo orbital loader in standard theme and minimal spinner when hideMascot is enabled", () => {
     const withMascot = mount(
       React.createElement(
         UiVisualModeProvider,
@@ -383,11 +444,11 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
         React.createElement(MascotIllustration, {
           pose: "waiting",
           sizePx: 20,
-          className: "lindo-mascot-sway",
         })
       )
     );
-    expect(withMascot.querySelector("img.lindo-mascot-sway")).not.toBeNull();
+    expect(withMascot.querySelector('[data-logo-loader="1"] .lindo-logo-loader-orbit')).not.toBeNull();
+    expect(withMascot.querySelector('img[src="/brand/lindo-mark.svg"]')).not.toBeNull();
 
     act(() => {
       root!.render(
@@ -397,14 +458,12 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
           React.createElement(MascotIllustration, {
             pose: "waiting",
             sizePx: 20,
-            className: "lindo-mascot-sway",
           })
         )
       );
     });
     const fallbackSpan = withMascot.querySelector('[data-standard-mascot-fallback="waiting"]');
     expect(fallbackSpan).not.toBeNull();
-    expect(fallbackSpan!.classList.contains("lindo-mascot-sway")).toBe(false);
     expect(fallbackSpan!.querySelector(".lindo-std-spinner")).not.toBeNull();
   });
 });

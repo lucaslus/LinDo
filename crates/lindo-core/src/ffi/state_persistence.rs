@@ -16,7 +16,7 @@ pub(super) struct SiteRequestArgs {
     pub(super) form: Option<HashMap<String, String>>,
     #[serde(default)]
     pub(super) headers: Option<HashMap<String, String>>,
-    #[serde(default)]
+    #[serde(default, alias = "expected_session")]
     pub(super) expected_session: Option<ExpectedSession>,
 }
 
@@ -25,12 +25,13 @@ pub(super) struct SiteRequestArgs {
 pub(super) struct SiteUploadArgs {
     pub(super) filename: String,
     pub(super) mime: String,
+    #[serde(alias = "data_base64")]
     pub(super) data_base64: String,
-    #[serde(default)]
+    #[serde(default, alias = "expected_session")]
     pub(super) expected_session: Option<ExpectedSession>,
-    #[serde(default)]
+    #[serde(default, alias = "upload_type")]
     pub(super) upload_type: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "upload_id")]
     pub(super) upload_id: Option<String>,
 }
 
@@ -107,5 +108,47 @@ pub(super) fn merge_preferences_patch(
             serde_json::from_value(merged).map_err(|e| format!("invalid preferences: {e}"))
         }
         other => serde_json::from_value(other).map_err(|e| format!("invalid preferences: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_upload_args_accepts_camel_case_and_legacy_snake_case_aliases() {
+        let camel: SiteUploadArgs = serde_json::from_value(json!({
+            "filename": "diag.txt",
+            "mime": "text/plain",
+            "dataBase64": "aGVsbG8=",
+            "uploadType": "chat-composer",
+            "uploadId": "up_1",
+            "expectedSession": { "username": "jedilus", "generation": 1 }
+        }))
+        .expect("camelCase SiteUploadArgs must parse");
+        assert_eq!(camel.data_base64, "aGVsbG8=");
+        assert_eq!(camel.upload_type.as_deref(), Some("chat-composer"));
+        assert_eq!(camel.upload_id.as_deref(), Some("up_1"));
+        assert_eq!(
+            camel.expected_session.as_ref().map(|s| s.username.as_str()),
+            Some("jedilus")
+        );
+
+        let snake: SiteUploadArgs = serde_json::from_value(json!({
+            "filename": "diag.txt",
+            "mime": "text/plain",
+            "data_base64": "aGVsbG8=",
+            "upload_type": "chat-composer",
+            "upload_id": "up_2",
+            "expected_session": { "username": "jedilus", "generation": 2 }
+        }))
+        .expect("snake_case alias SiteUploadArgs must also parse");
+        assert_eq!(snake.data_base64, "aGVsbG8=");
+        assert_eq!(snake.upload_type.as_deref(), Some("chat-composer"));
+        assert_eq!(snake.upload_id.as_deref(), Some("up_2"));
+        assert_eq!(
+            snake.expected_session.as_ref().map(|s| s.username.as_str()),
+            Some("jedilus")
+        );
     }
 }

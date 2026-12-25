@@ -29,7 +29,10 @@ import do_.linux.lindo.core.network.SmartDohDns
 import do_.linux.lindo.core.session.AuthenticatedUserProfile
 import do_.linux.lindo.core.network.CF_MITIGATED_CHALLENGE_PREFIX
 import do_.linux.lindo.core.cf.CookieSentinel
+import do_.linux.lindo.core.connect.UserPresenceService
 import do_.linux.lindo.core.network.LinuxDoRepository
+import do_.linux.lindo.core.network.NetworkPolicyEngine
+import do_.linux.lindo.core.network.NetworkRecoveryPolicy
 import do_.linux.lindo.core.session.UserApiKeyAuthManager
 import do_.linux.lindo.core.network.looksLikeCloudflareChallenge
 import kotlinx.coroutines.test.runTest
@@ -60,23 +63,44 @@ class DiagnosticsAndForensicsTest {
         savedDraftPersist = LocalComposerDrafts.onPersist
         savedPersistSession = UserApiKeyAuthManager.onPersistSession
         savedUnreadCallback = UserApiKeyAuthManager.onUnreadCountChanged
+        NetworkRecoveryPolicy.androidEnabled = false
+        NetworkRecoveryPolicy.androidVerifying = false
+        NetworkRecoveryPolicy.reads.clear()
+        UserPresenceService.setAppForeground(true)
         UserApiKeyAuthManager.onPersistSession = null
         UserApiKeyAuthManager.onUnreadCountChanged = null
+        UserApiKeyAuthManager.onAuthStateChanged = null
+        UserApiKeyAuthManager.logout()
         UserApiKeyAuthManager.requireBrowserTransportOnly = true
         LocalComposerDrafts.onPersist = null
+        CookieSentinel.clearAll()
+        LinuxDoRepository.clearUserSessionCaches()
+        LinuxDoRepository.clearAllLocalCaches()
+        LinuxDoRepository.clearChallengeCooldown()
+        LinuxDoRepository.clearTransientRateLimit()
+        NetworkPolicyEngine.resetForTesting()
         LinDoDiagnosticLogger.resetForTest()
     }
 
     @AfterTest
     fun tearDown() {
+        NetworkRecoveryPolicy.androidEnabled = false
+        NetworkRecoveryPolicy.androidVerifying = false
+        NetworkRecoveryPolicy.reads.clear()
+        UserPresenceService.setAppForeground(true)
         UserApiKeyAuthManager.webViewHttpExecutor = savedHttpExecutor
         UserApiKeyAuthManager.requireBrowserTransportOnly = savedRequireBrowserOnly
         UserApiKeyAuthManager.onUnreadCountChanged = savedUnreadCallback
         LocalComposerDrafts.onPersist = savedDraftPersist
         UserApiKeyAuthManager.onPersistSession = null
+        UserApiKeyAuthManager.onAuthStateChanged = null
         UserApiKeyAuthManager.logout()
         CookieSentinel.clearAll()
+        LinuxDoRepository.clearUserSessionCaches()
         LinuxDoRepository.clearAllLocalCaches()
+        LinuxDoRepository.clearChallengeCooldown()
+        LinuxDoRepository.clearTransientRateLimit()
+        NetworkPolicyEngine.resetForTesting()
         LinDoDiagnosticLogger.resetForTest()
         UserApiKeyAuthManager.onPersistSession = savedPersistSession
     }

@@ -7,6 +7,7 @@
 
 import { openUrl } from "@tauri-apps/plugin-opener";
 import React,{ useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { AutoLoadMoreSentinel } from "../components/AutoLoadMoreSentinel";
 import {
 LinDoCategoryBadge,
 LinDoIcons
@@ -1094,9 +1095,17 @@ export const PublicUserCardModal: React.FC<{
                   );
                 })}
 
-                {activeHasMore && (
-                  <div className="py-3 text-center">
-                    {loadMoreError && (
+                <AutoLoadMoreSentinel
+                  hasMore={activeHasMore}
+                  loading={loadingMore}
+                  hasError={Boolean(loadMoreError)}
+                  itemCount={activeActivityList.length}
+                  onLoadMore={handleLoadMoreActions}
+                  idleLabel="加载更多"
+                  loadingLabel="正在加载…"
+                  retryLabel="重试加载更多"
+                  errorNode={
+                    loadMoreError ? (
                       <div
                         className="mb-1.5 flex items-center justify-center gap-2 text-[11.5px]"
                         style={{ color: "#EF4444" }}
@@ -1116,18 +1125,9 @@ export const PublicUserCardModal: React.FC<{
                           </button>
                         )}
                       </div>
-                    )}
-                    <button
-                      type="button"
-                      disabled={loadingMore}
-                      onClick={() => void handleLoadMoreActions()}
-                      className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium disabled:opacity-55"
-                      style={{ color: "var(--active-chip-text)" }}
-                    >
-                      {loadingMore ? "正在加载…" : loadMoreError ? "重试加载更多" : "加载更多"}
-                    </button>
-                  </div>
-                )}
+                    ) : null
+                  }
+                />
               </div>
             )}
           </div>

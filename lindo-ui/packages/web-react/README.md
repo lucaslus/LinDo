@@ -1,6 +1,6 @@
 # `@lindo/ui-react` (Desktop / Web — React 19 + TypeScript + Tailwind CSS v4)
 
-Lindo UI native React component library sharing the single-source-of-truth design tokens (`lindo-ui/tokens/*.json`), 61 canonical components (`L0`–`L5`), 157 vector icons, and extensible `LindoThemePack`s.
+Lindo UI native React component library sharing the single-source-of-truth design tokens (`lindo-ui/tokens/*.json`), 99 canonical components (`L0`–`L5`), shared rich-content CSS (`@lindo/ui-react/rich-content.css`), 157 vector icons, and extensible `LindoThemePack`s.
 
 ## Prerequisites & Tailwind CSS v4 `@source` Setup
 
@@ -10,6 +10,7 @@ Because `@lindo/ui-react` ships TypeScript/TSX source files using Tailwind utili
 @import "tailwindcss";
 @import "@lindo/ui-react/tokens.css";
 @import "@lindo/ui-react/styles.css";
+@import "@lindo/ui-react/rich-content.css";
 
 /* Required: let Tailwind CSS v4 scan @lindo/ui-react component sources */
 @source "../node_modules/@lindo/ui-react/src";
@@ -42,7 +43,7 @@ export function App() {
 The package declares `"sideEffects": false`:
 
 1. **Zero-table icon specs (`@lindo/ui-react/icons`)**: Import `LindoIconSvg` and individual icon specs (`HomeIcon`, `SearchIcon`, etc.) directly (< 2 KB minified per icon).
-2. **Main-entry fixed-icon components**: Internal fixed icons across library components (`LindoSwitch`, `LindoCheckbox`, `LindoBottomSheet`, `LindoSelect`, `LindoImageLightbox`, `LindoToastHost`, `LindoSelectionQuoteBar`, `LindoPageTopBar`, `LindoAppIconTile`, `LindoRefreshButton`, `LindoRadioGroup`, `LindoThemeSwatchPicker`, `LindoFloorActionBar`, `LindoLoadStateFooter`, `LindoLoadFailure`, `LindoButtonBase`, `LindoIconSvgButton`) render via `LindoIconSvg` + per-icon specs and tree-shake `LINDO_ICONS` (68.6 KB) completely even when imported from the main `@lindo/ui-react` entry.
+2. **Main-entry fixed-icon components (45 tree-shaken components)**: Internal fixed icons across library components (Waves 0–3, including `LindoProgressBar`, `LindoUploadStatusBar`, `LindoFullScreenPage`, `LindoFloorScrubberRail`, `LindoPollCard`, `LindoInlineQuoteCard`, `LindoChatBubble`, `LindoChatComposerBar`, `LindoNewItemsPill`, `LindoTypographyPanel`, `LindoTocPanel`, `LindoRevisionDiffView`, `LindoSuggestionStrip`, `LindoDataTable`, `LindoAccordion`, `LindoPostHeaderLine`, `LindoInTopicFindBar`, `LindoFloatingEdgeFab`, `LindoPinnedTopicsBar`, `LindoEarlierRepliesDivider`, `LindoPullRefreshContainer`, `LindoDateRangeBar`, `LindoTopicMapStrip`, `LindoReactionPicker`, `LindoFileAttachmentCard`, `LindoInlineConfirmBar`, `LindoActivityRow`, `LindoShortcutGuide`, plus `LindoButtonBase` / `LindoIconSvgButton`) render via `LindoIconSvg` + per-icon specs and tree-shake `LINDO_ICONS` (68.6 KB) completely even when imported from the main `@lindo/ui-react` entry.
 3. **Dynamic string-name lookup (`LindoIcon` / string `icon="Name"` props)**: Importing `LindoIcon` or components that resolve arbitrary runtime string icon names (`LindoButton`, `LindoIconButton`, `LindoCategoryBadge`, `LindoTagChip`, etc.) intentionally links `LINDO_ICONS` for synchronous zero-flash SSR/client resolution.
 
 ```tsx

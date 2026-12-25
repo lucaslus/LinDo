@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -41,38 +42,44 @@ import do_.linux.lindoui.tokens.LindoTokens
 enum class LindoBadgeKind { DOT, COUNT, TRUST_LEVEL, SEMANTIC }
 enum class LindoBadgeTone { NEUTRAL, ACCENT, SUCCESS, WARNING, DANGER, INFO }
 
-/** Canonical Badge (`LD-BADGE`): unread dot, 99+ count, unified `Lv.N` trust level, and semantic pill. */
+/** Canonical Badge (`LD-BADGE`): unread dot, `maxCount+` (default `99+`) count, unified `Lv.N` trust level, and semantic pill with merged a11y. */
 @Composable
 fun LindoBadge(
     modifier: Modifier = Modifier,
     kind: LindoBadgeKind = LindoBadgeKind.SEMANTIC,
     tone: LindoBadgeTone = LindoBadgeTone.NEUTRAL,
     count: Int = 0,
+    maxCount: Int = 99,
     level: Int = 0,
     text: String? = null,
     icon: ImageVector? = null,
+    testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
+    val baseMod = modifier.then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
     when (kind) {
         LindoBadgeKind.DOT -> {
             val dotColor = if (tone == LindoBadgeTone.ACCENT) palette.accent else palette.semantic.unreadDot
             Box(
-                modifier = modifier
+                modifier = baseMod
                     .size(7.dp)
                     .clip(CircleShape)
                     .background(dotColor)
-                    .semantics { contentDescription = "未读" },
+                    .semantics(mergeDescendants = true) { contentDescription = "未读" },
             )
         }
         LindoBadgeKind.COUNT -> {
-            val label = if (count > 99) "99+" else count.toString()
+            val safeCount = count.coerceAtLeast(0)
+            val cap = maxCount.coerceAtLeast(1)
+            val label = if (safeCount > cap) "${cap}+" else safeCount.toString()
             Box(
-                modifier = modifier
+                modifier = baseMod
                     .widthIn(min = 18.dp)
                     .heightIn(min = 18.dp)
                     .clip(CircleShape)
                     .background(palette.unreadBadgeBg)
-                    .padding(horizontal = 5.dp),
+                    .padding(horizontal = 5.dp)
+                    .semantics(mergeDescendants = true) { contentDescription = "$safeCount 条未读" },
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -85,16 +92,18 @@ fun LindoBadge(
             }
         }
         LindoBadgeKind.TRUST_LEVEL -> {
+            val safeLevel = level.coerceAtLeast(0)
             val shape = palette.shape(LindoRadiusToken.XS)
             Box(
-                modifier = modifier
+                modifier = baseMod
                     .clip(shape)
                     .background(palette.surface.subtleSurface)
                     .border(LindoTokens.HairlineWidth, palette.surface.hairline, shape)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .semantics(mergeDescendants = true) { contentDescription = "信任等级 Lv.$safeLevel" },
             ) {
                 Text(
-                    text = "Lv.${level.coerceAtLeast(0)}",
+                    text = "Lv.$safeLevel",
                     color = palette.surface.inkSecondary,
                     fontSize = lindoMetaSp(11.5f),
                     fontWeight = FontWeight.Medium,
@@ -113,10 +122,13 @@ fun LindoBadge(
             }
             val shape = palette.shape(LindoRadiusToken.XS)
             Row(
-                modifier = modifier
+                modifier = baseMod
                     .clip(shape)
                     .background(bg)
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                    .semantics(mergeDescendants = true) {
+                        if (!text.isNullOrEmpty()) contentDescription = text
+                    },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -137,7 +149,7 @@ fun LindoBadge(
 }
 
 /**
- * Canonical Chip (`LD-CHIP`) — uniform `xs(6.dp)` / lightweight `0.dp` radius.
+ * Canonical Chip (`LD-CHIP`) — uniform `xs(6.dp)` / lightweight `0.dp` radius, optional leading `dotColor`.
  * Interactive chips attach `.clickable(...)` directly on a `>= 44.dp` (`MobileMinHitTarget`) container
  * while keeping the visual pill compact (`28.dp`) so touch accessibility never distorts visual rhythm.
  */
@@ -146,6 +158,7 @@ fun LindoChip(
     label: String,
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
+    dotColor: Color? = null,
     selected: Boolean = false,
     showCheckWhenSelected: Boolean = false,
     enabled: Boolean = true,
@@ -159,10 +172,9 @@ fun LindoChip(
     val fg = if (selected) palette.activeChipFg else palette.surface.inkSecondary
     val border = if (selected) palette.accent.copy(alpha = 0.34f) else palette.surface.hairline
     val cornerDp = palette.radius.xs
-    val tagMod = if (testTag != null) Modifier.testTag(testTag) else Modifier
+    val tagMod = if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier
 
     if (onRemove != null) {
-        // Sibling >= 44.dp hit targets over a centered 28.dp visual pill (zero nested clickables, zero stretched pill)
         Row(
             modifier = modifier
                 .then(tagMod)
@@ -202,11 +214,7 @@ fun LindoChip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (selected && showCheckWhenSelected) {
-                    LindoIcon(imageVector = LindoIcons.Check, size = 12.dp, tint = fg)
-                } else if (icon != null) {
-                    LindoIcon(imageVector = icon, size = 12.dp, tint = fg)
-                }
+                ChipLeadingContent(dotColor = dotColor, icon = icon, selected = selected, showCheckWhenSelected = showCheckWhenSelected, fg = fg)
                 Text(
                     text = label,
                     color = fg,
@@ -231,7 +239,6 @@ fun LindoChip(
     }
 
     if (onClick != null) {
-        // Clickable sits directly on the >= 44x44.dp outer Box; inner visual pill stays a compact 28.dp
         Box(
             modifier = modifier
                 .then(tagMod)
@@ -251,11 +258,7 @@ fun LindoChip(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                if (selected && showCheckWhenSelected) {
-                    LindoIcon(imageVector = LindoIcons.Check, size = 12.dp, tint = fg)
-                } else if (icon != null) {
-                    LindoIcon(imageVector = icon, size = 12.dp, tint = fg)
-                }
+                ChipLeadingContent(dotColor = dotColor, icon = icon, selected = selected, showCheckWhenSelected = showCheckWhenSelected, fg = fg)
                 Text(
                     text = label,
                     color = fg,
@@ -281,11 +284,7 @@ fun LindoChip(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        if (selected && showCheckWhenSelected) {
-            LindoIcon(imageVector = LindoIcons.Check, size = 12.dp, tint = fg)
-        } else if (icon != null) {
-            LindoIcon(imageVector = icon, size = 12.dp, tint = fg)
-        }
+        ChipLeadingContent(dotColor = dotColor, icon = icon, selected = selected, showCheckWhenSelected = showCheckWhenSelected, fg = fg)
         Text(
             text = label,
             color = fg,
@@ -294,5 +293,28 @@ fun LindoChip(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+@Composable
+private fun ChipLeadingContent(
+    dotColor: Color?,
+    icon: ImageVector?,
+    selected: Boolean,
+    showCheckWhenSelected: Boolean,
+    fg: Color,
+) {
+    if (dotColor != null) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(dotColor),
+        )
+    }
+    if (selected && showCheckWhenSelected) {
+        LindoIcon(imageVector = LindoIcons.Check, size = 12.dp, tint = fg)
+    } else if (icon != null) {
+        LindoIcon(imageVector = icon, size = 12.dp, tint = fg)
     }
 }

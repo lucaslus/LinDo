@@ -6,6 +6,7 @@
 // Targeted test:  cd desktop-tauri && npx vitest run src/__tests__/tagBrowsingUx.test.ts
 
 import React,{ useEffect, useMemo, useRef, useState } from "react";
+import { AutoLoadMoreSentinel } from "../components/AutoLoadMoreSentinel";
 import {
 LinDoCategoryBadge,
 LinDoIcons
@@ -1324,9 +1325,17 @@ export const GlobalSearchModal: React.FC<{
                 );
               })}
 
-              {hasMore && (
-                <div className="py-3 text-center">
-                  {loadMoreError && (
+              <AutoLoadMoreSentinel
+                hasMore={hasMore}
+                loading={loadingMore}
+                hasError={Boolean(loadMoreError)}
+                itemCount={hits.length}
+                onLoadMore={handleLoadMore}
+                idleLabel="加载更多搜索结果"
+                loadingLabel="加载中..."
+                retryLabel="重试加载更多"
+                errorNode={
+                  loadMoreError ? (
                     <div
                       className="mb-1.5 flex items-center justify-center gap-2 text-[11.5px]"
                       style={{ color: "var(--error-fg)" }}
@@ -1346,22 +1355,9 @@ export const GlobalSearchModal: React.FC<{
                         </button>
                       )}
                     </div>
-                  )}
-                  <button
-                    type="button"
-                    disabled={loadingMore}
-                    onClick={handleLoadMore}
-                    className="lindo-interactive rounded-full px-4 py-1 text-[12px] font-medium"
-                    style={{ color: "var(--active-chip-text)" }}
-                  >
-                    {loadingMore
-                      ? "加载中..."
-                      : loadMoreError
-                        ? "重试加载更多"
-                        : "加载更多搜索结果"}
-                  </button>
-                </div>
-              )}
+                  ) : null
+                }
+              />
             </>
           )}
         </div>

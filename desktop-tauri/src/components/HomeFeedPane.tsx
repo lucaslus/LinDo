@@ -1,4 +1,5 @@
 import { BrandMarkIcon, MascotIllustration } from "./MascotIllustration";
+import { TopicTitleText } from "./TopicTitleText";
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type {
@@ -276,7 +277,9 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
                       style={{ color: "var(--ink-tertiary)" }}
                     />
                   )}
-                  <span className="truncate">{topic.title}</span>
+                  <span className="truncate">
+                    <TopicTitleText title={topic.title} fancyTitle={topic.fancyTitle} />
+                  </span>
                   {solvedBadge}
                   {isUnread && (
                     <span
@@ -340,7 +343,9 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
                     style={{ color: "var(--ink-tertiary)" }}
                   />
                 )}
-                <span>{topic.title}</span>
+                <span>
+                  <TopicTitleText title={topic.title} fancyTitle={topic.fancyTitle} />
+                </span>
                 {solvedBadge}
                 {isUnread && (
                   <span
@@ -2272,7 +2277,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                   </>
                 ) : isLoadingMore ? (
                   <span className="flex items-center gap-2 text-[12px]" style={{ color: "var(--ink-secondary)" }}>
-                    <MascotIllustration pose="waiting" sizePx={22} className="lindo-mascot-sway" />
+                    <MascotIllustration pose="waiting" sizePx={22} />
                     <span>加载更多...</span>
                   </span>
                 ) : topics.length === 0 ? (

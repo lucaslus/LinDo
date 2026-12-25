@@ -9,8 +9,10 @@ import {
   LindoBrandThemeSpec,
   LindoMetrics
 } from '../tokens/LindoTokens';
-import { LindoIconRegistry } from './LindoExtensibility';
+import { LindoBrandVariant, LindoIconRegistry } from './LindoExtensibility';
 import { lindoChromeFp, LindoThemeState } from './LindoTheme';
+
+export { LindoBrandVariant };
 
 /**
  * LD-ICON: 24x24 linear round-cap vector icon renderer (157 built-in + custom registered icons).
@@ -125,8 +127,6 @@ export struct LindoIcon {
       })
   }
 }
-
-export type LindoBrandVariant = 'auto' | 'amber_dawn' | 'ivory_glass' | 'obsidian_gold' | 'midnight_cobalt';
 
 interface BrandMarkColors {
   readonly bgTop: string;

@@ -1,5 +1,6 @@
 // Lindo UI HarmonyOS NEXT — L2 Forms: LindoSelect & LindoDatePicker (1:1 parity with Android Compose)
 import { LindoMetrics } from '../tokens/LindoTokens';
+import { shiftLindoIsoDate } from '../foundations/LindoExtensibility';
 import { LindoDivider, LindoIcon } from '../foundations/LindoFoundations';
 import {
   lindoMetaFp,
@@ -7,7 +8,7 @@ import {
   lindoReadingFp,
   LindoThemeState
 } from '../foundations/LindoTheme';
-import { LindoButton } from '../primitives/LindoButton';
+import { LindoButton, LindoIconButton } from '../primitives/LindoButton';
 import { LindoChip } from '../primitives/LindoBadge';
 
 export interface LindoSelectOption {
@@ -28,6 +29,7 @@ export struct LindoSelect {
   @Prop label: string = '';
   @Prop placeholder: string = '请选择';
   @Prop isEnabled: boolean = true;
+  @Prop testId: string = '';
   onSelect?: (value: string) => void = undefined;
 
   @State private sheetOpen: boolean = false;
@@ -165,12 +167,17 @@ export struct LindoSelect {
         detents: [SheetSize.FIT_CONTENT, SheetSize.MEDIUM],
         dragBar: false,
         showClose: false,
-        backgroundColor: this.theme.palette.surface.elevatedSurface
+        backgroundColor: this.theme.palette.surface.elevatedSurface,
+        blurStyle: BlurStyle.NONE,
+        maskColor: this.theme.palette.semantic.scrimSheet
       })
     }
     .alignItems(HorizontalAlign.Start)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }
+
+export type LindoDatePickerMode = 'single' | 'range';
 
 export interface LindoDatePreset {
   readonly label: string;
@@ -190,6 +197,20 @@ function parseIsoDateOrToday(iso: string): Date {
   return new Date();
 }
 
+function parseTimeHmOrNow(hhmm: string): Date {
+  const base: Date = new Date();
+  const parts: string[] = hhmm.trim().split(':');
+  if (parts.length >= 2) {
+    const h: number = Number(parts[0]);
+    const m: number = Number(parts[1]);
+    if (Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      base.setHours(h, m, 0, 0);
+      return base;
+    }
+  }
+  return base;
+}
+
 function formatDateIso(date: Date): string {
   const y: string = `${date.getFullYear()}`;
   const m: string = `${date.getMonth() + 1}`.padStart(2, '0');
@@ -197,22 +218,39 @@ function formatDateIso(date: Date): string {
   return `${y}-${m}-${d}`;
 }
 
+function formatTimeHm(hour: number, minute: number): string {
+  const hh: string = `${Math.max(0, Math.min(23, Math.floor(hour)))}`.padStart(2, '0');
+  const mm: string = `${Math.max(0, Math.min(59, Math.floor(minute)))}`.padStart(2, '0');
+  return `${hh}:${mm}`;
+}
+
 /**
- * LD-DATE: Fluid themed DatePicker with ISO trigger button + `<= 6` quick preset chips + themed native HarmonyOS DatePicker sheet.
+ * LD-DATE: Fluid themed DatePicker with single/range mode, optional HH:mm time picker,
+ * `±1 day` stepper (>= 44vp buttons), `<= 6` quick preset chips, and `BlurStyle.NONE` bindSheet.
  */
 @Component
 export struct LindoDatePicker {
   @Consume('lindoTheme') theme: LindoThemeState;
   @Prop valueIso: string = '';
+  @Prop endValueIso: string = '';
+  @Prop mode: LindoDatePickerMode = 'single';
+  @Prop includeTime: boolean = false;
+  @Prop timeValue: string = '';
+  @Prop showDayStepper: boolean = false;
   @Prop label: string = '';
   @Prop presets: LindoDatePreset[] = [];
   @Prop errorText: string = '';
   @Prop isEnabled: boolean = true;
+  @Prop testId: string = '';
   onChangeIso?: (nextIso: string) => void = undefined;
+  onRangeChange?: (startIso: string, endIso: string) => void = undefined;
+  onTimeChange?: (nextTime: string) => void = undefined;
   onOpenPicker?: () => void = undefined;
 
   @State private sheetOpen: boolean = false;
+  @State private editingEndDate: boolean = false;
   @State private draftDate: Date = new Date();
+  @State private draftTime: Date = new Date();
 
   private hasError(): boolean {
     return this.errorText.length > 0;
@@ -220,6 +258,50 @@ export struct LindoDatePicker {
 
   private visiblePresets(): LindoDatePreset[] {
     return this.presets.slice(0, 6);
+  }
+
+  private openSheetFor(isEnd: boolean): void {
+    if (!this.isEnabled) {
+      return;
+    }
+    if (this.onOpenPicker !== undefined && !isEnd) {
+      this.onOpenPicker();
+      return;
+    }
+    this.editingEndDate = isEnd;
+    this.draftDate = parseIsoDateOrToday(isEnd ? this.endValueIso : this.valueIso);
+    this.draftTime = parseTimeHmOrNow(this.timeValue);
+    this.sheetOpen = true;
+  }
+
+  private stepStartDate(deltaDays: number): void {
+    if (!this.isEnabled) {
+      return;
+    }
+    const nextIso: string = shiftLindoIsoDate(this.valueIso, deltaDays);
+    if (this.mode === 'range' && this.onRangeChange !== undefined) {
+      this.onRangeChange(nextIso, this.endValueIso);
+    } else if (this.onChangeIso !== undefined) {
+      this.onChangeIso(nextIso);
+    }
+  }
+
+  private stepEndDate(deltaDays: number): void {
+    if (!this.isEnabled) {
+      return;
+    }
+    const nextEnd: string = shiftLindoIsoDate(this.endValueIso, deltaDays);
+    if (this.onRangeChange !== undefined) {
+      this.onRangeChange(this.valueIso, nextEnd);
+    }
+  }
+
+  private startTriggerLabel(): string {
+    const base: string = this.valueIso.trim().length > 0 ? this.valueIso : (this.mode === 'range' ? '开始日期' : '选择日期');
+    if (this.includeTime && this.timeValue.trim().length > 0 && this.mode === 'single') {
+      return `${base} ${this.timeValue.trim()}`;
+    }
+    return base;
   }
 
   @Builder
@@ -237,7 +319,11 @@ export struct LindoDatePicker {
       .justifyContent(FlexAlign.Center)
 
       Row() {
-        Text(this.label.length > 0 ? this.label : '选择日期')
+        Text(
+          this.mode === 'range'
+            ? (this.editingEndDate ? '选择结束日期' : '选择开始日期')
+            : (this.label.length > 0 ? this.label : (this.includeTime ? '选择日期与时间' : '选择日期'))
+        )
           .fontColor(this.theme.palette.surface.inkPrimary)
           .fontSize(lindoReadingFp(16, this.theme))
           .fontWeight(FontWeight.Medium)
@@ -258,6 +344,22 @@ export struct LindoDatePicker {
           this.draftDate = next;
         })
 
+      if (this.includeTime) {
+        LindoDivider({ soft: true })
+        TimePicker({ selected: this.draftTime })
+          .width('100%')
+          .height(140)
+          .useMilitaryTime(true)
+          .disappearTextStyle({ color: this.theme.palette.surface.inkTertiary, font: { size: 13 } })
+          .textStyle({ color: this.theme.palette.surface.inkSecondary, font: { size: 15 } })
+          .selectedTextStyle({ color: this.theme.palette.accent, font: { size: 17, weight: FontWeight.Medium } })
+          .onChange((res: TimePickerResult) => {
+            const nextTime: Date = new Date(this.draftTime.getTime());
+            nextTime.setHours(res.hour, res.minute, 0, 0);
+            this.draftTime = nextTime;
+          })
+      }
+
       LindoDivider({ soft: true })
 
       Row({ space: 8 }) {
@@ -269,12 +371,22 @@ export struct LindoDatePicker {
           }
         })
         LindoButton({
-          text: '确认日期',
+          text: this.includeTime ? '确认' : '确认日期',
           variant: 'primary',
           onAction: () => {
             this.sheetOpen = false;
-            if (this.onChangeIso !== undefined) {
-              this.onChangeIso(formatDateIso(this.draftDate));
+            const formattedDate: string = formatDateIso(this.draftDate);
+            if (this.mode === 'range' && this.onRangeChange !== undefined) {
+              if (this.editingEndDate) {
+                this.onRangeChange(this.valueIso, formattedDate);
+              } else {
+                this.onRangeChange(formattedDate, this.endValueIso);
+              }
+            } else if (this.onChangeIso !== undefined) {
+              this.onChangeIso(formattedDate);
+            }
+            if (this.includeTime && this.onTimeChange !== undefined) {
+              this.onTimeChange(formatTimeHm(this.draftTime.getHours(), this.draftTime.getMinutes()));
             }
           }
         })
@@ -297,47 +409,130 @@ export struct LindoDatePicker {
       }
 
       Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
-        Row({ space: 8 }) {
-          LindoIcon({
-            name: 'Calendar',
-            sizeVp: 15,
-            color: this.theme.palette.surface.inkSecondary
+        Row({ space: 4 }) {
+          if (this.showDayStepper) {
+            LindoIconButton({
+              iconName: 'ChevronLeft',
+              label: this.mode === 'range' ? '开始日期前一天' : '前一天',
+              buttonSize: 'sm',
+              isEnabled: this.isEnabled,
+              onAction: () => {
+                this.stepStartDate(-1);
+              }
+            })
+          }
+
+          Row({ space: 8 }) {
+            LindoIcon({
+              name: 'Calendar',
+              sizeVp: 15,
+              color: this.theme.palette.surface.inkSecondary
+            })
+            Text(this.startTriggerLabel())
+              .fontColor(this.valueIso.trim().length > 0 ? this.theme.palette.surface.inkPrimary : this.theme.palette.surface.inkTertiary)
+              .fontSize(lindoReadingFp(14, this.theme))
+          }
+          .constraintSize({ minWidth: 136, minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+          .alignItems(VerticalAlign.Center)
+          .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+          .borderRadius(lindoRadiusVp('sm', this.theme))
+          .backgroundColor(this.theme.palette.surface.subtleSurface)
+          .border({
+            width: LindoMetrics.HAIRLINE,
+            color: this.hasError() ? this.theme.palette.semantic.dangerBorder : this.theme.palette.surface.hairline
           })
-          Text(this.valueIso.trim().length > 0 ? this.valueIso : '选择日期')
-            .fontColor(this.valueIso.trim().length > 0 ? this.theme.palette.surface.inkPrimary : this.theme.palette.surface.inkTertiary)
-            .fontSize(lindoReadingFp(14, this.theme))
+          .opacity(this.isEnabled ? 1.0 : 0.45)
+          .enabled(this.isEnabled)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.mode === 'range' ? '选择开始日期' : (this.label.length > 0 ? this.label : '选择日期'))
+          .onClick(() => {
+            this.openSheetFor(false);
+          })
+          .bindSheet($$this.sheetOpen, this.pickerSheetBuilder(), {
+            detents: [SheetSize.FIT_CONTENT],
+            dragBar: false,
+            showClose: false,
+            backgroundColor: this.theme.palette.surface.elevatedSurface,
+            blurStyle: BlurStyle.NONE,
+            maskColor: this.theme.palette.semantic.scrimSheet
+          })
+
+          if (this.showDayStepper) {
+            LindoIconButton({
+              iconName: 'ChevronRight',
+              label: this.mode === 'range' ? '开始日期后一天' : '后一天',
+              buttonSize: 'sm',
+              isEnabled: this.isEnabled,
+              onAction: () => {
+                this.stepStartDate(1);
+              }
+            })
+          }
         }
-        .constraintSize({ minWidth: 148, minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
         .alignItems(VerticalAlign.Center)
-        .padding({ left: 12, right: 12, top: 8, bottom: 8 })
         .margin({ right: 8, bottom: 8 })
-        .borderRadius(lindoRadiusVp('sm', this.theme))
-        .backgroundColor(this.theme.palette.surface.subtleSurface)
-        .border({
-          width: LindoMetrics.HAIRLINE,
-          color: this.hasError() ? this.theme.palette.semantic.dangerBorder : this.theme.palette.surface.hairline
-        })
-        .opacity(this.isEnabled ? 1.0 : 0.45)
-        .enabled(this.isEnabled)
-        .accessibilityRole(AccessibilityRoleType.BUTTON)
-        .accessibilityText(this.label.length > 0 ? this.label : '选择日期')
-        .onClick(() => {
-          if (!this.isEnabled) {
-            return;
+
+        if (this.mode === 'range') {
+          Row({ space: 4 }) {
+            Text('–')
+              .fontColor(this.theme.palette.surface.inkTertiary)
+              .fontSize(lindoReadingFp(14, this.theme))
+              .padding({ left: 2, right: 2 })
+
+            if (this.showDayStepper) {
+              LindoIconButton({
+                iconName: 'ChevronLeft',
+                label: '结束日期前一天',
+                buttonSize: 'sm',
+                isEnabled: this.isEnabled,
+                onAction: () => {
+                  this.stepEndDate(-1);
+                }
+              })
+            }
+
+            Row({ space: 8 }) {
+              LindoIcon({
+                name: 'Calendar',
+                sizeVp: 15,
+                color: this.theme.palette.surface.inkSecondary
+              })
+              Text(this.endValueIso.trim().length > 0 ? this.endValueIso : '结束日期')
+                .fontColor(this.endValueIso.trim().length > 0 ? this.theme.palette.surface.inkPrimary : this.theme.palette.surface.inkTertiary)
+                .fontSize(lindoReadingFp(14, this.theme))
+            }
+            .constraintSize({ minWidth: 136, minHeight: LindoMetrics.MOBILE_MIN_HIT_TARGET })
+            .alignItems(VerticalAlign.Center)
+            .padding({ left: 12, right: 12, top: 8, bottom: 8 })
+            .borderRadius(lindoRadiusVp('sm', this.theme))
+            .backgroundColor(this.theme.palette.surface.subtleSurface)
+            .border({
+              width: LindoMetrics.HAIRLINE,
+              color: this.hasError() ? this.theme.palette.semantic.dangerBorder : this.theme.palette.surface.hairline
+            })
+            .opacity(this.isEnabled ? 1.0 : 0.45)
+            .enabled(this.isEnabled)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText('选择结束日期')
+            .onClick(() => {
+              this.openSheetFor(true);
+            })
+
+            if (this.showDayStepper) {
+              LindoIconButton({
+                iconName: 'ChevronRight',
+                label: '结束日期后一天',
+                buttonSize: 'sm',
+                isEnabled: this.isEnabled,
+                onAction: () => {
+                  this.stepEndDate(1);
+                }
+              })
+            }
           }
-          if (this.onOpenPicker !== undefined) {
-            this.onOpenPicker();
-          } else {
-            this.draftDate = parseIsoDateOrToday(this.valueIso);
-            this.sheetOpen = true;
-          }
-        })
-        .bindSheet($$this.sheetOpen, this.pickerSheetBuilder(), {
-          detents: [SheetSize.FIT_CONTENT],
-          dragBar: false,
-          showClose: false,
-          backgroundColor: this.theme.palette.surface.elevatedSurface
-        })
+          .alignItems(VerticalAlign.Center)
+          .margin({ right: 8, bottom: 8 })
+        }
 
         ForEach(this.visiblePresets(), (p: LindoDatePreset) => {
           Row() {
@@ -346,7 +541,9 @@ export struct LindoDatePicker {
               selected: p.isoDate === this.valueIso,
               isEnabled: this.isEnabled,
               onAction: () => {
-                if (this.onChangeIso !== undefined) {
+                if (this.mode === 'range' && this.onRangeChange !== undefined) {
+                  this.onRangeChange(p.isoDate, this.endValueIso);
+                } else if (this.onChangeIso !== undefined) {
                   this.onChangeIso(p.isoDate);
                 }
               }
@@ -365,5 +562,6 @@ export struct LindoDatePicker {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .id(this.testId.length > 0 ? this.testId : undefined)
   }
 }

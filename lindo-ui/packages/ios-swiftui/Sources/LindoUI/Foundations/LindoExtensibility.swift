@@ -99,6 +99,29 @@ public struct LindoBoostStats: Sendable, Equatable {
     public var canSubmit: Bool { visibleLength > 0 && !exceedsLength && !exceedsEmojiLimit }
 }
 
+public enum LindoPageLoaderVariant: String, Sendable, Equatable, Hashable, CaseIterable {
+    case auto
+    case brand
+    case spinner
+}
+
+public enum LindoPageLoaderStyle: String, Sendable, Equatable, Hashable, CaseIterable {
+    case auto = "auto"
+    case amberComet = "amber-comet"
+    case inkPulse = "ink-pulse"
+    case hairlineOrbit = "hairline-orbit"
+    case emberSnow = "ember-snow"
+    case lanternGlow = "lantern-glow"
+
+    public static func parse(_ raw: String?) -> LindoPageLoaderStyle? {
+        guard let clean = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              clean != "auto" else {
+            return nil
+        }
+        return LindoPageLoaderStyle(rawValue: clean)
+    }
+}
+
 public struct LindoComponentDefaults: Sendable, Equatable {
     public let avatarAutoSiteRules: Bool
     public let topicRowCompact: Bool
@@ -106,6 +129,10 @@ public struct LindoComponentDefaults: Sendable, Equatable {
     public let modalCloseOnScrim: Bool
     public let modalCloseOnEscape: Bool
     public let enableThemeTransitions: Bool
+    public let loadingAnimated: Bool
+    public let pageLoaderVariant: LindoPageLoaderVariant
+    public let pageLoaderStyle: LindoPageLoaderStyle
+    public let brandVariant: LindoBrandVariant
 
     public init(
         avatarAutoSiteRules: Bool = true,
@@ -113,7 +140,11 @@ public struct LindoComponentDefaults: Sendable, Equatable {
         topicRowShowAvatar: Bool = true,
         modalCloseOnScrim: Bool = true,
         modalCloseOnEscape: Bool = true,
-        enableThemeTransitions: Bool = true
+        enableThemeTransitions: Bool = true,
+        loadingAnimated: Bool = true,
+        pageLoaderVariant: LindoPageLoaderVariant = .brand,
+        pageLoaderStyle: LindoPageLoaderStyle = .amberComet,
+        brandVariant: LindoBrandVariant = .auto
     ) {
         self.avatarAutoSiteRules = avatarAutoSiteRules
         self.topicRowCompact = topicRowCompact
@@ -121,6 +152,10 @@ public struct LindoComponentDefaults: Sendable, Equatable {
         self.modalCloseOnScrim = modalCloseOnScrim
         self.modalCloseOnEscape = modalCloseOnEscape
         self.enableThemeTransitions = enableThemeTransitions
+        self.loadingAnimated = loadingAnimated
+        self.pageLoaderVariant = pageLoaderVariant
+        self.pageLoaderStyle = pageLoaderStyle
+        self.brandVariant = brandVariant
     }
 }
 

@@ -259,7 +259,7 @@ export struct ComposerOverlay {
   }
 
   private animEnabled(): boolean {
-    return this.enableAnimations && this.storedAnimationsEnabled;
+    return this.enableAnimations;
   }
 
   private barRevealTransition(fromTop: boolean): TransitionEffect {

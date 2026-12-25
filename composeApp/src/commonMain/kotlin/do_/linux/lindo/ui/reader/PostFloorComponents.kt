@@ -798,11 +798,12 @@ internal fun CommunityPostFloor(
                             palette.brandGold,
                             0.76f
                         )
+                        val floorUiMotion = LocalLinDoAnimations.current && !palette.isLightweight
                         val unreadDotAlpha by animateFloatAsState(
                             targetValue = if (isUnread) 0.58f else 0f,
                             animationSpec = tween(
-                                durationMillis = if (enableAnimations) 2600 else 0,
-                                delayMillis = if (enableAnimations && !isUnread) 250 else 0,
+                                durationMillis = if (floorUiMotion) 2600 else 0,
+                                delayMillis = if (floorUiMotion && !isUnread) 250 else 0,
                                 easing = androidx.compose.animation.core.CubicBezierEasing(0.42f, 0f, 0.2f, 1f)
                             ),
                             label = "unreadFloorDotAlpha"

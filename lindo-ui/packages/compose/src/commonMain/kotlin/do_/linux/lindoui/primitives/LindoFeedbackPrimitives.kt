@@ -43,17 +43,18 @@ fun LindoSpinner(
     strokeWidth: Dp = 1.8.dp,
     color: Color = LocalContentColor.current,
     label: String = "加载中",
+    animated: Boolean? = null,
     modifier: Modifier = Modifier,
 ) {
-    val reduceMotion = LindoTheme.reduceMotion
-    val angle = if (reduceMotion) {
+    val shouldAnimate = (animated ?: LindoTheme.defaults.loadingAnimated) && !LindoTheme.reduceMotion
+    val angle = if (!shouldAnimate) {
         0f
     } else {
         val transition = rememberInfiniteTransition(label = "lindoSpinner")
         val value by transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(720, easing = LinearEasing)),
+            animationSpec = infiniteRepeatable(tween(LindoTokens.MotionSpinnerMs, easing = LinearEasing)),
             label = "lindoSpinnerAngle",
         )
         value
@@ -76,23 +77,24 @@ fun LindoSpinner(
     }
 }
 
-/** Calm skeleton placeholder (`LD-SKELETON`) respecting `reduceMotion`. */
+/** Calm skeleton placeholder (`LD-SKELETON`) respecting `animated` & `reduceMotion`. */
 @Composable
 fun LindoSkeleton(
     height: Dp = 12.dp,
     width: Dp? = null,
+    animated: Boolean? = null,
     modifier: Modifier = Modifier,
 ) {
     val palette = LindoTheme.palette
-    val reduceMotion = LindoTheme.reduceMotion
-    val alpha = if (reduceMotion) {
-        0.7f
+    val shouldAnimate = (animated ?: LindoTheme.defaults.loadingAnimated) && !LindoTheme.reduceMotion
+    val alpha = if (!shouldAnimate) {
+        0.72f
     } else {
         val transition = rememberInfiniteTransition(label = "lindoSkeleton")
         val value by transition.animateFloat(
             initialValue = 0.45f,
             targetValue = 0.92f,
-            animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
+            animationSpec = infiniteRepeatable(tween(LindoTokens.MotionSkeletonPulseMs, easing = LinearEasing), RepeatMode.Reverse),
             label = "lindoSkeletonAlpha",
         )
         value

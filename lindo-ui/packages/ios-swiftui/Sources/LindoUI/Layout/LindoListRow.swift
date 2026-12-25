@@ -162,11 +162,17 @@ public struct LindoListRow<Leading: View, Trailing: View, Content: View>: View {
     }
 }
 
-public enum LindoSectionHeaderSize: String, Sendable, Hashable {
+public enum LindoSectionHeaderSize: String, Sendable, Equatable, Hashable, CaseIterable {
     case compact, title
 }
 
-/// LD-SECTION: Restrained list/settings section header with optional icon, count, subtitle & trailing action.
+/// Vertical density mode for `LindoSectionHeader`.
+public enum LindoSectionHeaderDensity: String, Sendable, Equatable, Hashable, CaseIterable {
+    case `default`
+    case compact
+}
+
+/// LD-SECTION: Restrained list/settings section header with optional icon, count, subtitle, compact density & trailing action.
 public struct LindoSectionHeader<Action: View>: View {
     @Environment(\.lindoTheme) private var theme
 
@@ -175,7 +181,9 @@ public struct LindoSectionHeader<Action: View>: View {
     public let iconName: String?
     public let count: String?
     public let size: LindoSectionHeaderSize
+    public let density: LindoSectionHeaderDensity
     public let showDivider: Bool
+    public let accessibilityId: String?
     private let hasAction: Bool
     private let action: Action
 
@@ -185,7 +193,9 @@ public struct LindoSectionHeader<Action: View>: View {
         iconName: String? = nil,
         count: String? = nil,
         size: LindoSectionHeaderSize = .compact,
+        density: LindoSectionHeaderDensity = .default,
         showDivider: Bool = false,
+        accessibilityId: String? = nil,
         @ViewBuilder action: () -> Action
     ) {
         self.title = title
@@ -193,7 +203,9 @@ public struct LindoSectionHeader<Action: View>: View {
         self.iconName = iconName
         self.count = count
         self.size = size
+        self.density = density
         self.showDivider = showDivider
+        self.accessibilityId = accessibilityId
         self.hasAction = Action.self != EmptyView.self
         self.action = action()
     }
@@ -204,7 +216,9 @@ public struct LindoSectionHeader<Action: View>: View {
         iconName: String? = nil,
         count: String? = nil,
         size: LindoSectionHeaderSize = .compact,
-        showDivider: Bool = false
+        density: LindoSectionHeaderDensity = .default,
+        showDivider: Bool = false,
+        accessibilityId: String? = nil
     ) where Action == EmptyView {
         self.init(
             title,
@@ -212,7 +226,9 @@ public struct LindoSectionHeader<Action: View>: View {
             iconName: iconName,
             count: count,
             size: size,
+            density: density,
             showDivider: showDivider,
+            accessibilityId: accessibilityId,
             action: { EmptyView() }
         )
     }
@@ -220,6 +236,7 @@ public struct LindoSectionHeader<Action: View>: View {
     public var body: some View {
         let p = theme.palette
         let hasSub = !(subtitle?.isEmpty ?? true)
+        let isCompactDensity = density == .compact
 
         VStack(spacing: 0) {
             HStack(alignment: hasSub ? .top : .center, spacing: 8) {
@@ -229,12 +246,20 @@ public struct LindoSectionHeader<Action: View>: View {
                             LindoIcon(iconName, size: size == .title ? 16 : 14, color: p.accent)
                         }
                         Text(title)
-                            .font(size == .title ? theme.readingFont(17, weight: .semibold) : theme.metaFont(12.5, weight: .semibold))
-                            .foregroundStyle(size == .title ? p.surface.inkPrimary : p.surface.inkSecondary)
+                            .font(
+                                isCompactDensity
+                                    ? theme.metaFont(12, weight: .semibold)
+                                    : (size == .title ? theme.readingFont(17, weight: .semibold) : theme.metaFont(12.5, weight: .semibold))
+                            )
+                            .foregroundStyle(
+                                isCompactDensity
+                                    ? p.surface.inkTertiary
+                                    : (size == .title ? p.surface.inkPrimary : p.surface.inkSecondary)
+                            )
                             .lineLimit(1)
                         if let count, !count.isEmpty {
                             Text(count)
-                                .font(theme.metaFont(12))
+                                .font(theme.metaFont(12).monospacedDigit())
                                 .foregroundStyle(p.surface.inkTertiary)
                         }
                     }
@@ -249,11 +274,13 @@ public struct LindoSectionHeader<Action: View>: View {
                 if hasAction { action }
             }
             .padding(.horizontal, LindoTokens.pageHorizontalPadding)
-            .padding(.vertical, 10)
+            .padding(.top, isCompactDensity ? 10 : 10)
+            .padding(.bottom, isCompactDensity ? 4 : 10)
 
             if showDivider {
                 LindoDivider(soft: true)
             }
         }
+        .lindoAccessibilityId(accessibilityId)
     }
 }

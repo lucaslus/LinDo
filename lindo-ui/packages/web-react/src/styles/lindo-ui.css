@@ -33,6 +33,43 @@
   outline-offset: 1px;
 }
 
+/* Scrollbar hiding & subtle editorial scrollbar (aligned with desktop-tauri/src/styles/app.css) */
+.lindo-no-scrollbar,
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.lindo-no-scrollbar::-webkit-scrollbar,
+.no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0;
+  height: 0;
+}
+
+.lindo-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--lindo-ink-tertiary) 22%, transparent) transparent;
+}
+
+.lindo-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.lindo-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.lindo-scroll::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--lindo-ink-tertiary) 22%, transparent);
+  border-radius: 999px;
+}
+
+.lindo-scroll::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--lindo-ink-tertiary) 38%, transparent);
+}
+
 /* =========================================================================
  * Silky Theme Transitions (Zero permanent overhead while scrolling/idle!)
  * 1. Native View Transitions API: atomic crossfade or circular ripple reveal
@@ -111,7 +148,13 @@ html[data-lindo-theme-transitioning="true"] [role="dialog"] {
   box-shadow: var(--lindo-shadow-popover);
 }
 
-[data-lindo-density="lightweight"] .lindo-glass-bar,
+[data-lindo-density="lightweight"] .lindo-glass-bar {
+  background-color: var(--lindo-elevated-surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-radius: 0px;
+}
+
 [data-lindo-reduce-motion="true"] .lindo-glass-bar {
   background-color: var(--lindo-elevated-surface);
   -webkit-backdrop-filter: none;
@@ -124,22 +167,205 @@ html[data-lindo-theme-transitioning="true"] [role="dialog"] {
   }
 }
 
+@keyframes lindo-spin-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes lindo-comet-dash {
+  0% {
+    stroke-dasharray: 24 140;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 74 140;
+    stroke-dashoffset: -28;
+  }
+  100% {
+    stroke-dasharray: 24 140;
+    stroke-dashoffset: -157;
+  }
+}
+
+@keyframes lindo-ink-ring {
+  0%,
+  100% {
+    transform: scale(0.94);
+    opacity: 0.34;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 0.85;
+  }
+}
+
+@keyframes lindo-wave-dot {
+  0%,
+  100% {
+    transform: translateY(1.2px);
+    opacity: 0.34;
+  }
+  50% {
+    transform: translateY(-2.2px);
+    opacity: 1;
+  }
+}
+
+@keyframes lindo-skeleton-pulse {
+  from {
+    opacity: 0.56;
+  }
+  to {
+    opacity: 0.94;
+  }
+}
+
+@keyframes lindo-skeleton-sheen {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(100%, 0, 0);
+  }
+}
+
+@keyframes lindo-brand-pulse {
+  from {
+    opacity: 0.86;
+    transform: scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes lindo-progress-indeterminate {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+
 .lindo-spin {
-  animation: lindo-spin 720ms linear infinite;
+  animation: lindo-spin var(--lindo-motion-spinner, 720ms) linear infinite;
+}
+
+.lindo-comet-rot {
+  transform-origin: 50% 50%;
+  animation: lindo-spin var(--lindo-motion-comet, 1350ms) linear infinite;
+}
+
+.lindo-comet-arc {
+  animation: lindo-comet-dash var(--lindo-motion-comet, 1350ms) cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.lindo-orbit-slow {
+  transform-origin: 50% 50%;
+  animation: lindo-spin 2600ms linear infinite;
+}
+
+.lindo-orbit-reverse {
+  transform-origin: 50% 50%;
+  animation: lindo-spin-reverse 3600ms linear infinite;
+}
+
+.lindo-ink-ring {
+  transform-origin: 50% 50%;
+  animation: lindo-ink-ring 1800ms ease-in-out infinite;
+}
+
+.lindo-wave-dot {
+  animation: lindo-wave-dot var(--lindo-motion-wave-dot, 960ms) ease-in-out infinite;
+}
+
+.lindo-refresh-spin {
+  animation: lindo-spin var(--lindo-motion-refresh, 760ms) linear infinite;
+}
+
+.lindo-skeleton-pulse {
+  position: relative;
+  overflow: hidden;
+  animation: lindo-skeleton-pulse var(--lindo-motion-skeleton, 900ms) ease-in-out infinite alternate;
+}
+
+.lindo-skeleton-pulse::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    105deg,
+    transparent 15%,
+    color-mix(in srgb, var(--lindo-ink-primary) 11%, transparent) 50%,
+    transparent 85%
+  );
+  animation: lindo-skeleton-sheen var(--lindo-motion-comet, 1350ms) cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+.lindo-brand-pulse {
+  animation: lindo-brand-pulse var(--lindo-motion-brand-pulse, 1400ms) ease-in-out infinite alternate;
+}
+
+.lindo-progress-indeterminate {
+  animation: lindo-progress-indeterminate 1300ms cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 [data-lindo-reduce-motion="true"] .lindo-spin,
+[data-lindo-reduce-motion="true"] .lindo-comet-rot,
+[data-lindo-reduce-motion="true"] .lindo-comet-arc,
+[data-lindo-reduce-motion="true"] .lindo-orbit-slow,
+[data-lindo-reduce-motion="true"] .lindo-orbit-reverse,
+[data-lindo-reduce-motion="true"] .lindo-ink-ring,
+[data-lindo-reduce-motion="true"] .lindo-wave-dot,
+[data-lindo-reduce-motion="true"] .lindo-refresh-spin,
+[data-lindo-reduce-motion="true"] .lindo-skeleton-pulse,
+[data-lindo-reduce-motion="true"] .lindo-skeleton-pulse::after,
+[data-lindo-reduce-motion="true"] .lindo-brand-pulse,
+[data-lindo-reduce-motion="true"] .lindo-progress-indeterminate,
 [data-lindo-reduce-motion="true"] .lindo-interactive {
   animation: none !important;
   transition: none !important;
 }
 
+[data-lindo-reduce-motion="true"] .lindo-skeleton-pulse::after {
+  display: none !important;
+}
+
+/* LD-211: Functional refresh spin stays active under reduceMotion unless explicitly disabled */
+[data-lindo-reduce-motion="true"] [data-lindo-functional-spin="true"][data-lindo-animated="true"] .lindo-refresh-spin {
+  animation: lindo-spin var(--lindo-motion-refresh, 760ms) linear infinite !important;
+}
+
 /* OS-level reduced-motion fallback even when consumer omits `reduceMotion` prop */
 @media (prefers-reduced-motion: reduce) {
   .lindo-spin,
+  .lindo-comet-rot,
+  .lindo-comet-arc,
+  .lindo-orbit-slow,
+  .lindo-orbit-reverse,
+  .lindo-ink-ring,
+  .lindo-wave-dot,
+  .lindo-refresh-spin,
+  .lindo-skeleton-pulse,
+  .lindo-skeleton-pulse::after,
+  .lindo-brand-pulse,
+  .lindo-progress-indeterminate,
   .lindo-interactive {
     animation: none !important;
     transition: none !important;
+  }
+  .lindo-skeleton-pulse::after {
+    display: none !important;
+  }
+  [data-lindo-functional-spin="true"][data-lindo-animated="true"] .lindo-refresh-spin {
+    animation: lindo-spin var(--lindo-motion-refresh, 760ms) linear infinite !important;
   }
   .lindo-glass-bar {
     background-color: var(--lindo-elevated-surface);

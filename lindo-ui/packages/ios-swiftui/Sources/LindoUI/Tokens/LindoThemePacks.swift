@@ -217,7 +217,7 @@ public enum LindoThemePacks {
             lightSemantic: nil,
             darkSemantic: nil,
             radius: nil,
-            extensions: ["atmosphereTint": "transparent", "surfaceTag": "OLED"]
+            extensions: ["atmosphereTint": "transparent", "loadingStyle": "hairline-orbit", "surfaceTag": "OLED"]
         ),
         LindoThemePack(
             id: "warm_paper",
@@ -233,7 +233,7 @@ public enum LindoThemePacks {
             lightSemantic: nil,
             darkSemantic: nil,
             radius: nil,
-            extensions: ["atmosphereTint": "rgba(217, 148, 48, 0.04)", "surfaceTag": "PAPER"]
+            extensions: ["atmosphereTint": "rgba(217, 148, 48, 0.04)", "loadingStyle": "ink-pulse", "surfaceTag": "PAPER"]
         ),
         LindoThemePack(
             id: "winter_hearth",
@@ -249,7 +249,7 @@ public enum LindoThemePacks {
             lightSemantic: nil,
             darkSemantic: nil,
             radius: nil,
-            extensions: ["atmosphereTint": "rgba(243, 182, 122, 0.05)", "snowAccent": "rgba(255, 255, 255, 0.52)", "surfaceTag": "SEASONAL"]
+            extensions: ["atmosphereTint": "rgba(243, 182, 122, 0.05)", "snowAccent": "rgba(255, 255, 255, 0.52)", "loadingStyle": "ember-snow", "surfaceTag": "SEASONAL"]
         ),
     ]
 

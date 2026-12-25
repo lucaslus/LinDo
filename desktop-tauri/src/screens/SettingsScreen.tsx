@@ -37,7 +37,7 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
   mode: UserPreferences["echRoutingMode"];
   onSelect: (mode: EchRoutingModePref) => void;
 }) {
-  const { enableAnimations } = useUiVisualMode();
+  const { lightweight } = useUiVisualMode();
   const [expanded, setExpanded] = useState(initiallyOpen);
   const [status, setStatus] = useState<EchDesktopSnapshot>();
   const [action, setAction] = useState<"idle" | "testing" | "ok" | "verify" | "limited" | "failed" | "confirm" | "clearing" | "cleared" | "clearFailed">("idle");
@@ -138,8 +138,8 @@ export function NetworkRoutingSetting({ mode, onSelect, initiallyOpen = false }:
             className="lindo-interactive lindo-route-test flex-1 min-w-0 overflow-hidden"
             style={{background: success ? "var(--solved-bg)" : "var(--subtle-surface)",
               color: success ? "var(--solved-fg)" : failure ? "var(--error-fg)" : confirm ? "var(--ink-secondary)" : "var(--accent)"}}>
-            <span key={action} aria-hidden="true" className={`shrink-0 ${!enableAnimations ? "inline-flex" : working ? "lindo-route-spin" : "lindo-route-icon"}`}>
-              {(!working || !enableAnimations) && <Icon size={16}/>}
+            <span key={action} aria-hidden="true" className={`shrink-0 ${lightweight ? "inline-flex" : working ? "lindo-route-spin" : "lindo-route-icon"}`}>
+              {(!working || lightweight) && <Icon size={16}/>}
             </span>
             <span aria-live="polite" className="truncate">{labels[action]}</span>
           </button>
@@ -511,19 +511,19 @@ export const SettingRow: React.FC<{
       type="button"
       disabled={disabled}
       onClick={onClick}
-      className="lindo-interactive flex min-h-[46px] w-full items-center justify-between py-2.5 px-5 text-left"
+      className="lindo-interactive flex min-h-[46px] w-full items-center justify-between gap-3 py-2.5 px-5 text-left"
     >
       <span
-        className="flex items-center gap-3.5 text-[14.5px]"
+        className="flex min-w-0 flex-1 items-center gap-3.5 text-[14.5px]"
         style={{ color: "var(--ink-primary)" }}
       >
         <span className="inline-flex shrink-0" style={{ color: "var(--ink-secondary)" }}>
           {icon}
         </span>
-        <span>{title}</span>
+        <span className="truncate">{title}</span>
       </span>
       <span
-        className="flex items-center gap-1.5 text-[13px]"
+        className="flex shrink-0 items-center gap-1.5 text-[13px]"
         style={{ color: "var(--ink-tertiary)" }}
       >
         {dot && (
@@ -545,7 +545,7 @@ export const SettingRow: React.FC<{
         )}
         {value && (
           <span
-            className={highlightValue ? "font-medium" : undefined}
+            className={`max-w-[160px] truncate ${highlightValue ? "font-medium" : ""}`}
             style={
               valueColor
                 ? { color: valueColor }
@@ -578,7 +578,11 @@ export const ToggleSettingRow: React.FC<{
   onChange: (next: boolean) => void;
 }> = ({ icon, title, info, statusNote, hint, checked, disabled = false, hideDivider, onChange }) => {
   const [infoOpen, setInfoOpen] = useState(false);
-  const explanation = info || hint;
+  const baseExplanation = info || hint;
+  const explanation =
+    statusNote && baseExplanation
+      ? `${statusNote}。${baseExplanation}`
+      : statusNote || baseExplanation;
   const indentDivider = Boolean(icon);
 
   return (
@@ -614,11 +618,6 @@ export const ToggleSettingRow: React.FC<{
               </span>
             )}
             <span className="truncate">{title}</span>
-            {statusNote && (
-              <span className="shrink-0 text-[11.5px] font-normal" style={{ color: "var(--ink-tertiary)" }}>
-                {statusNote}
-              </span>
-            )}
           </button>
 
           {explanation && (

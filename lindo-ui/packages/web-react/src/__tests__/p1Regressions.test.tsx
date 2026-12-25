@@ -14,18 +14,26 @@ import {
   LindoIconSvg,
   LindoImageLightbox,
   LindoModalShell,
+  LindoPageLoader,
   LindoPopoverMenu,
+  LindoRefreshButton,
   LindoReorderableList,
   LindoSelect,
+  LindoSkeleton,
+  LindoSpinner,
   LindoStatusBanner,
   LindoSwitchSettingRow,
   LindoThemeProvider,
   registerLindoCategoryRules,
+  registerLindoIcons,
   registerLindoTagRules,
+  registerLindoThemePack,
   resetLindoCustomRules,
   resolveLindoCategoryVisual,
   resolveLindoPalette,
   resolveLindoTagVisual,
+  unregisterLindoIcon,
+  unregisterLindoThemePack,
 } from "../index";
 import { HomeIcon } from "../tokens/iconSpecs";
 
@@ -591,5 +599,118 @@ describe("Web React P1 Regressions — Overlays, A11y, Tree-shake Icons & ErrorB
       menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", bubbles: true }));
     });
     expect(document.activeElement).toBe(items[2]);
+  });
+
+  it("Motion controls: animated prop, global loading defaults, reduceMotion override, Web skeleton pulse & theme-linked LindoPageLoader", () => {
+    // 1. Default animated = true -> Spinner, Skeleton, RefreshButton animate with canonical classes
+    const host = mount(
+      <LindoThemeProvider>
+        <LindoSpinner label="默认加载" />
+        <LindoSkeleton width={120} height={12} />
+        <LindoRefreshButton refreshing onRefresh={() => {}} />
+        <LindoSpinner label="静态加载" animated={false} />
+        <LindoSkeleton width={120} height={12} animated={false} />
+        <LindoRefreshButton refreshing animated={false} onRefresh={() => {}} label="静态刷新" />
+        <LindoPageLoader testId="loader-default" label="加载话题中" />
+      </LindoThemeProvider>
+    );
+
+    const spinners = host.querySelectorAll('svg[role="status"]');
+    expect(spinners[0].getAttribute("data-lindo-animated")).toBe("true");
+    expect(spinners[0].getAttribute("class")).toContain("lindo-spin");
+    expect(spinners[1].getAttribute("data-lindo-animated")).toBe("false");
+    expect(spinners[1].getAttribute("class")).not.toContain("lindo-spin");
+
+    const skeletons = host.querySelectorAll('span[aria-hidden="true"][data-lindo-animated]');
+    expect(skeletons[0].getAttribute("data-lindo-animated")).toBe("true");
+    expect(skeletons[0].className).toContain("lindo-skeleton-pulse");
+    expect(skeletons[1].getAttribute("data-lindo-animated")).toBe("false");
+    expect(skeletons[1].className).not.toContain("lindo-skeleton-pulse");
+
+    const refreshBtns = host.querySelectorAll('button[data-lindo-refresh-state="spinning"]');
+    expect(refreshBtns[0].getAttribute("data-lindo-animated")).toBe("true");
+    expect(refreshBtns[0].querySelector("svg")!.getAttribute("class")).toContain("lindo-refresh-spin");
+    expect(refreshBtns[1].getAttribute("data-lindo-animated")).toBe("false");
+    expect(refreshBtns[1].querySelector("svg")!.getAttribute("class")).not.toContain("lindo-refresh-spin");
+
+    const defaultLoader = host.querySelector('[data-testid="loader-default"]')!;
+    expect(defaultLoader.getAttribute("data-lindo-loader-variant")).toBe("brand");
+    expect(defaultLoader.getAttribute("data-lindo-animated")).toBe("true");
+
+    // 2. Global reduceMotion ALWAYS overrides explicit animated={true}; global components.loading.renderPageIndicator works
+    const host2 = mount(
+      <LindoThemeProvider
+        reduceMotion
+        components={{
+          loading: {
+            animated: true,
+            renderPageIndicator: ({ animated }) => (
+              <span data-testid="custom-theme-loader" data-anim={String(animated)}>
+                节日主题加载中
+              </span>
+            ),
+          },
+        }}
+      >
+        <LindoSpinner animated label="降动效加载" />
+        <LindoPageLoader testId="loader-theme-custom" animated label="正在进入主题" />
+        <LindoPageLoader testId="loader-local-custom" indicator={<span data-testid="local-ind">自定义</span>} />
+      </LindoThemeProvider>
+    );
+
+    expect(host2.querySelector('svg[aria-label="降动效加载"]')!.getAttribute("data-lindo-animated")).toBe("false");
+    expect(host2.querySelector('[data-testid="loader-theme-custom"]')!.getAttribute("data-lindo-loader-variant")).toBe("theme-custom");
+    expect(host2.querySelector('[data-testid="custom-theme-loader"]')!.getAttribute("data-anim")).toBe("false");
+    expect(host2.querySelector('[data-testid="loader-local-custom"]')!.getAttribute("data-lindo-loader-variant")).toBe("custom");
+    expect(host2.querySelector('[data-testid="local-ind"]')).not.toBeNull();
+
+    // 3. ThemePack extensions.loadingVariant & extensions.loadingIcon linkage
+    registerLindoIcons({
+      FestiveStar: { category: "seasonal", viewBox: "0 0 24 24", paths: [{ d: "M12 2L15 9L22 12L15 15L12 22L9 15L2 12L9 9Z" }] },
+    });
+    registerLindoThemePack({
+      id: "festive_loader_test",
+      label: "节日加载测试包",
+      extensions: { loadingVariant: "brand", loadingIcon: "FestiveStar" },
+    });
+    try {
+      const host3 = mount(
+        <LindoThemeProvider themePack="festive_loader_test">
+          <LindoPageLoader testId="loader-pack-icon" label="节日加载" />
+          <LindoPageLoader testId="loader-explicit-spinner" variant="spinner" label="强制线性" />
+        </LindoThemeProvider>
+      );
+      const packLoader = host3.querySelector('[data-testid="loader-pack-icon"]')!;
+      expect(packLoader.getAttribute("data-lindo-loader-variant")).toBe("brand");
+      expect(packLoader.innerHTML).toContain("M12 2L15 9L22 12");
+      expect(host3.querySelector('[data-testid="loader-explicit-spinner"]')!.getAttribute("data-lindo-loader-variant")).toBe("spinner");
+    } finally {
+      unregisterLindoThemePack("festive_loader_test");
+      unregisterLindoIcon("FestiveStar");
+    }
+
+    // 4. Built-in ThemePack loadingStyle linkage (warm_paper -> ink-pulse, oled_midnight -> hairline-orbit, winter_hearth -> ember-snow)
+    const paperHost = mount(
+      <LindoThemeProvider themePack="warm_paper">
+        <LindoPageLoader testId="loader-paper" label="书页加载" />
+        <LindoPageLoader testId="loader-override" loadingStyle="lantern-glow" label="春节覆盖" />
+      </LindoThemeProvider>
+    );
+    expect(paperHost.querySelector('[data-testid="loader-paper"]')!.getAttribute("data-lindo-loader-style")).toBe("ink-pulse");
+    expect(paperHost.querySelector('[data-testid="loader-override"]')!.getAttribute("data-lindo-loader-style")).toBe("lantern-glow");
+
+    const oledHost = mount(
+      <LindoThemeProvider themePack="oled_midnight">
+        <LindoPageLoader testId="loader-oled" label="极夜加载" />
+      </LindoThemeProvider>
+    );
+    expect(oledHost.querySelector('[data-testid="loader-oled"]')!.getAttribute("data-lindo-loader-style")).toBe("hairline-orbit");
+
+    const winterHost = mount(
+      <LindoThemeProvider themePack="winter_hearth">
+        <LindoPageLoader testId="loader-winter" label="冬夜加载" />
+      </LindoThemeProvider>
+    );
+    expect(winterHost.querySelector('[data-testid="loader-winter"]')!.getAttribute("data-lindo-loader-style")).toBe("ember-snow");
   });
 });

@@ -11,6 +11,7 @@ import {
   withHexAlpha
 } from '../core/theme/LinDoPalette';
 import { LinDoIcon } from './LinDoIcon';
+import { TopicTitleText } from './TopicTitleText';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
 import { TieredFontScale, TypographyScalePolicy } from '../ui/TypographyScalePolicy';
 import { APP_STORAGE_FEED_SCROLLING, APP_STORAGE_READER_SCROLLING } from '../ui/layout/LayoutMetrics';
@@ -364,15 +365,17 @@ export struct TopicRow {
                   color: this.palette.inkTertiary
                 })
               }
-              Text(this.topic.title)
-                .fontSize(15.5 * this.scales().reading)
-                .fontWeight(FontWeight.Medium)
-                .lineHeight(21 * this.scales().reading)
-                .letterSpacing(this.titleLetterSpacing())
-                .fontColor(this.palette.inkPrimary)
-                .opacity(this.titleOpacity())
-                .maxLines(1)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              TopicTitleText({
+                title: this.topic.title,
+                fancyTitle: this.topic.fancyTitle,
+                fontSizeVp: 15.5 * this.scales().reading,
+                fontWeightVal: FontWeight.Medium,
+                lineHeightVp: 21 * this.scales().reading,
+                letterSpacingVp: this.titleLetterSpacing(),
+                fontColorVal: this.palette.inkPrimary,
+                textOpacity: this.titleOpacity(),
+                maxLinesVal: 1
+              })
                 .flexShrink(1)
 
               this.renderStatusBadges()
@@ -474,15 +477,17 @@ export struct TopicRow {
                 .margin({ top: 4 })
                 .flexShrink(0)
               }
-              Text(this.topic.title)
-                .fontSize(17 * this.scales().reading)
-                .fontWeight(600)
-                .lineHeight(24 * this.scales().reading)
-                .letterSpacing(this.titleLetterSpacing())
-                .fontColor(this.palette.inkPrimary)
-                .opacity(this.titleOpacity())
-                .maxLines(2)
-                .textOverflow({ overflow: TextOverflow.Ellipsis })
+              TopicTitleText({
+                title: this.topic.title,
+                fancyTitle: this.topic.fancyTitle,
+                fontSizeVp: 17 * this.scales().reading,
+                fontWeightVal: 600,
+                lineHeightVp: 24 * this.scales().reading,
+                letterSpacingVp: this.titleLetterSpacing(),
+                fontColorVal: this.palette.inkPrimary,
+                textOpacity: this.titleOpacity(),
+                maxLinesVal: 2
+              })
                 .flexShrink(1)
 
               if (this.topic.hasAcceptedAnswer || this.computeIsUnread()) {

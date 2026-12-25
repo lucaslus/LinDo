@@ -97,7 +97,7 @@ export const LINDO_BUILTIN_THEME_PACKS: LindoThemePack[] = [
     lightSemantic: undefined,
     darkSemantic: undefined,
     radius: undefined,
-    extensions: [{ key: "atmosphereTint", value: "transparent" }, { key: "surfaceTag", value: "OLED" }]
+    extensions: [{ key: "atmosphereTint", value: "transparent" }, { key: "loadingStyle", value: "hairline-orbit" }, { key: "surfaceTag", value: "OLED" }]
   },
   {
     id: "warm_paper",
@@ -113,7 +113,7 @@ export const LINDO_BUILTIN_THEME_PACKS: LindoThemePack[] = [
     lightSemantic: undefined,
     darkSemantic: undefined,
     radius: undefined,
-    extensions: [{ key: "atmosphereTint", value: "rgba(217, 148, 48, 0.04)" }, { key: "surfaceTag", value: "PAPER" }]
+    extensions: [{ key: "atmosphereTint", value: "rgba(217, 148, 48, 0.04)" }, { key: "loadingStyle", value: "ink-pulse" }, { key: "surfaceTag", value: "PAPER" }]
   },
   {
     id: "winter_hearth",
@@ -129,7 +129,7 @@ export const LINDO_BUILTIN_THEME_PACKS: LindoThemePack[] = [
     lightSemantic: undefined,
     darkSemantic: undefined,
     radius: undefined,
-    extensions: [{ key: "atmosphereTint", value: "rgba(243, 182, 122, 0.05)" }, { key: "snowAccent", value: "rgba(255, 255, 255, 0.52)" }, { key: "surfaceTag", value: "SEASONAL" }]
+    extensions: [{ key: "atmosphereTint", value: "rgba(243, 182, 122, 0.05)" }, { key: "snowAccent", value: "rgba(255, 255, 255, 0.52)" }, { key: "loadingStyle", value: "ember-snow" }, { key: "surfaceTag", value: "SEASONAL" }]
   },
 ];
 

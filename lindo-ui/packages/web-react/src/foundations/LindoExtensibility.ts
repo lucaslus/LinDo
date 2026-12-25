@@ -1,4 +1,6 @@
+import type { ReactNode } from "react";
 import { flushSync } from "react-dom";
+import type { LindoBrandVariant } from "./LindoBrandMark";
 import type { LindoIconName, LindoIconSpec } from "../tokens/icons";
 import {
   LINDO_BUILTIN_THEME_PACKS,
@@ -15,6 +17,51 @@ import {
 
 export type LindoAnyIconName = LindoIconName | (string & {});
 export type LindoThemeTransitionMode = "crossfade" | "ripple" | "instant";
+export type LindoPageLoaderVariant = "auto" | "brand" | "spinner";
+export type LindoPageLoaderStyle =
+  | "auto"
+  | "amber-comet"
+  | "ink-pulse"
+  | "hairline-orbit"
+  | "ember-snow"
+  | "lantern-glow";
+
+export type LindoResolvedPageLoaderStyle = Exclude<LindoPageLoaderStyle, "auto">;
+
+const VALID_LOADER_STYLES: ReadonlySet<string> = new Set<LindoResolvedPageLoaderStyle>([
+  "amber-comet",
+  "ink-pulse",
+  "hairline-orbit",
+  "ember-snow",
+  "lantern-glow",
+]);
+
+export function parseLindoPageLoaderStyle(raw?: string | null): LindoResolvedPageLoaderStyle | undefined {
+  const clean = raw?.trim().toLowerCase();
+  if (!clean || !VALID_LOADER_STYLES.has(clean)) return undefined;
+  return clean as LindoResolvedPageLoaderStyle;
+}
+
+export interface LindoPageLoaderRenderContext {
+  readonly animated: boolean;
+  readonly compact: boolean;
+  readonly themePackId: string | null;
+  readonly loadingStyle: LindoResolvedPageLoaderStyle;
+  readonly extensions: Readonly<Record<string, string>>;
+}
+
+export interface LindoLoadingDefaults {
+  /** Global default for loading animations (`LindoSpinner`, `LindoSkeleton`, `LindoRefreshButton`, `LindoPageLoader`). Still strictly overridden by `reduceMotion`. */
+  readonly animated?: boolean;
+  /** Default visual variant for `LindoPageLoader` when `variant="auto"` and active ThemePack does not declare `extensions.loadingVariant`. */
+  readonly pageLoaderVariant?: "brand" | "spinner";
+  /** Default orbital atmosphere style for `LindoPageLoader` when `loadingStyle="auto"` and active ThemePack does not declare `extensions.loadingStyle`. */
+  readonly pageLoaderStyle?: LindoResolvedPageLoaderStyle;
+  /** Default Brand v4 emblem variant synced with App Icon / Theme selection. */
+  readonly brandVariant?: LindoBrandVariant;
+  /** Optional host-wide custom indicator renderer for `LindoPageLoader` (e.g. seasonal/festival brand loader). */
+  readonly renderPageIndicator?: (context: LindoPageLoaderRenderContext) => ReactNode;
+}
 
 export interface LindoComponentDefaults {
   readonly avatar?: {
@@ -31,6 +78,7 @@ export interface LindoComponentDefaults {
   readonly button?: {
     readonly size?: "sm" | "md";
   };
+  readonly loading?: LindoLoadingDefaults;
 }
 
 /* =========================================================================
@@ -97,14 +145,19 @@ export function applyLindoThemeOverrides(
 ): LindoThemeOverrideResult {
   const cssVars: Record<string, string> = {};
   const extensions: Record<string, string> = {};
+  const PROTECTED_VERIFY_SEMANTIC_KEYS = new Set(["verify-tint", "verify-bg"]);
 
-  const mergedSurface = {
+  const rawMergedSurface = {
     ...(pack?.surface?.[mode] ?? {}),
     ...(overrides?.surface ?? {}),
   };
-  for (const [k, v] of Object.entries(mergedSurface)) {
-    if (v !== undefined) {
-      cssVars[`--lindo-${camelToKebab(k)}`] = v;
+  const mergedSurface: Record<string, string> = {};
+  for (const [k, v] of Object.entries(rawMergedSurface)) {
+    const kebabKey = camelToKebab(k).toLowerCase();
+    // Redline #4 (Verify-Never-Red): block cast-injection into surface overrides as well
+    if (v !== undefined && !PROTECTED_VERIFY_SEMANTIC_KEYS.has(kebabKey)) {
+      mergedSurface[k] = v;
+      cssVars[`--lindo-${kebabKey}`] = v;
     }
   }
 
@@ -168,17 +221,17 @@ export function applyLindoThemeOverrides(
   if (swatch) cssVars["--lindo-swatch"] = swatch;
   if (logoDo) cssVars["--lindo-logo-do"] = logoDo;
 
-  const PROTECTED_VERIFY_SEMANTIC_KEYS = new Set(["verifyTint", "verifyBg"]);
   const rawMergedSemantic = {
     ...(pack?.semantic?.[mode] ?? {}),
     ...(overrides?.semantic ?? {}),
   };
   const mergedSemantic: Record<string, string> = {};
   for (const [k, v] of Object.entries(rawMergedSemantic)) {
-    // Redline #4 (Verify-Never-Red): block runtime ThemePack / cast injection of verifyTint or verifyBg
-    if (v !== undefined && !PROTECTED_VERIFY_SEMANTIC_KEYS.has(k)) {
+    const kebabKey = camelToKebab(k).toLowerCase();
+    // Redline #4 (Verify-Never-Red): block runtime ThemePack / cast injection of verifyTint or verifyBg (camel or kebab)
+    if (v !== undefined && !PROTECTED_VERIFY_SEMANTIC_KEYS.has(kebabKey)) {
       mergedSemantic[k] = v;
-      cssVars[`--lindo-${camelToKebab(k)}`] = v;
+      cssVars[`--lindo-${kebabKey}`] = v;
     }
   }
 
@@ -270,11 +323,39 @@ type StartViewTransitionFn = (cb: () => void) => {
   finished: Promise<void>;
 };
 
+function isLinuxWebKitGtk(): boolean {
+  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+  const isWebKit = /AppleWebKit/i.test(ua);
+  const isNonChromiumGecko = !/Chrome|Chromium|Edg|Firefox/i.test(ua);
+  if (typeof document !== "undefined" && document.documentElement.dataset.platform?.toLowerCase() === "linux") {
+    if (!ua || (isWebKit && !/Chrome|Chromium/i.test(ua))) {
+      return true;
+    }
+  }
+  if (ua && /\bLinux\b/i.test(ua) && !/\bAndroid\b/i.test(ua) && isWebKit && isNonChromiumGecko && !/jsdom/i.test(ua)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Returns whether the current browser/WebView safely supports `document.startViewTransition`.
+ * Guards against Linux WebKitGTK root-snapshot crashes when DMA-BUF is unavailable (WebKit #324730).
+ */
+export function supportsLindoViewTransition(): boolean {
+  if (typeof document === "undefined") return false;
+  const startVt = (document as unknown as { startViewTransition?: StartViewTransitionFn }).startViewTransition;
+  if (typeof startVt !== "function") return false;
+  if (isLinuxWebKitGtk()) return false;
+  return true;
+}
+
 /**
  * Executes a theme state update with an atomic silky transition:
  * - `"crossfade"` (default): GPU View Transition crossfade (260ms) with scoped CSS fallback
  * - `"ripple"`: Circular reveal from the clicked button/swatch (400ms)
  * - `"instant"` or `reduceMotion`: Immediate 0ms switch
+ * - Automatically bypasses `document.startViewTransition` on Linux WebKitGTK (WebKit #324730) with instant update
  */
 export function runLindoThemeTransition(
   update: () => void,
@@ -291,8 +372,13 @@ export function runLindoThemeTransition(
     return;
   }
 
-  const startVt = (document as unknown as { startViewTransition?: StartViewTransitionFn }).startViewTransition;
-  if (typeof startVt === "function") {
+  if (isLinuxWebKitGtk()) {
+    update();
+    return;
+  }
+
+  if (supportsLindoViewTransition()) {
+    const startVt = (document as unknown as { startViewTransition: StartViewTransitionFn }).startViewTransition;
     const root = document.documentElement;
     const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
     const vh = typeof window !== "undefined" ? window.innerHeight : 800;
@@ -313,12 +399,15 @@ export function runLindoThemeTransition(
           update();
         });
       });
-      void vt.finished.finally(() => {
-        activeViewTransitionCount = Math.max(0, activeViewTransitionCount - 1);
-        if (activeViewTransitionCount === 0) {
-          delete root.dataset.lindoVtMode;
-        }
-      });
+      vt.ready?.catch?.(() => {});
+      void vt.finished
+        .catch(() => {})
+        .finally(() => {
+          activeViewTransitionCount = Math.max(0, activeViewTransitionCount - 1);
+          if (activeViewTransitionCount === 0) {
+            delete root.dataset.lindoVtMode;
+          }
+        });
     } catch {
       activeViewTransitionCount = Math.max(0, activeViewTransitionCount - 1);
       delete root.dataset.lindoVtMode;

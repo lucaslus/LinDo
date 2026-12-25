@@ -22,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,8 @@ import do_.linux.lindoui.foundations.LindoIcon
 import do_.linux.lindoui.foundations.LindoTheme
 import do_.linux.lindoui.foundations.isLindoHolographicTitle
 import do_.linux.lindoui.foundations.lindoMetaSp
+import do_.linux.lindoui.overlays.LindoMenuItem
+import do_.linux.lindoui.overlays.LindoPopoverMenu
 import do_.linux.lindoui.tokens.LindoCommunityTokens
 import do_.linux.lindoui.tokens.LindoIcons
 import do_.linux.lindoui.tokens.LindoRadiusToken
@@ -393,7 +396,7 @@ fun LindoGrantedBadge(
     if (onClick != null) {
         Box(
             modifier = modifier
-                .heightIn(min = LindoTokens.MobileMinHitTarget)
+                .sizeIn(minWidth = LindoTokens.MobileMinHitTarget, minHeight = LindoTokens.MobileMinHitTarget)
                 .clip(shape)
                 .clickable(role = Role.Button, onClick = onClick),
             contentAlignment = Alignment.Center,
@@ -407,7 +410,12 @@ fun LindoGrantedBadge(
     }
 }
 
-/** Smooth spinning refresh button (`LD-REFRESH-BTN`) with transient success `Check` feedback. */
+/**
+ * Smooth spinning refresh button (`LD-REFRESH-BTN`, `LD-211` compliant):
+ * - Functional refresh spin stays active under `reduceMotion = true` by default (`keepSpinOnReduceMotion = true`),
+ *   while explicit `animated = false` or `keepSpinOnReduceMotion = false` renders static.
+ * - Changing `resetKey` immediately clears any transient `showDone` (`Check`) state.
+ */
 @Composable
 fun LindoRefreshButton(
     refreshing: Boolean,
@@ -416,15 +424,22 @@ fun LindoRefreshButton(
     failed: Boolean = false,
     showSuccessCheck: Boolean = true,
     doneDurationMs: Long = 1150L,
+    animated: Boolean? = null,
+    keepSpinOnReduceMotion: Boolean = true,
+    resetKey: Any? = null,
+    size: LindoButtonSize = LindoButtonSize.MD,
+    icon: ImageVector = LindoIcons.Refresh,
     label: String = "刷新",
     enabled: Boolean = true,
+    testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
-    val reduceMotion = LindoTheme.reduceMotion
-    var wasSpinning by remember { mutableStateOf(false) }
-    var showDone by remember { mutableStateOf(false) }
+    val baseAnimated = animated ?: LindoTheme.defaults.loadingAnimated
+    val shouldAnimate = baseAnimated && (keepSpinOnReduceMotion || !LindoTheme.reduceMotion)
+    var wasSpinning by remember(resetKey) { mutableStateOf(refreshing) }
+    var showDone by remember(resetKey) { mutableStateOf(false) }
 
-    LaunchedEffect(refreshing, failed) {
+    LaunchedEffect(refreshing, failed, resetKey) {
         if (refreshing) {
             wasSpinning = true
             showDone = false
@@ -438,12 +453,12 @@ fun LindoRefreshButton(
         }
     }
 
-    val rotation = if (refreshing && !reduceMotion) {
+    val rotation = if (refreshing && shouldAnimate) {
         val transition = rememberInfiniteTransition(label = "lindoRefreshSpin")
         val value by transition.animateFloat(
             initialValue = 0f,
             targetValue = 360f,
-            animationSpec = infiniteRepeatable(tween(760, easing = LinearEasing)),
+            animationSpec = infiniteRepeatable(tween(LindoTokens.MotionRefreshSpinMs, easing = LinearEasing)),
             label = "lindoRefreshDeg",
         )
         value
@@ -451,9 +466,11 @@ fun LindoRefreshButton(
         0f
     }
 
+    val iconSize = if (size == LindoButtonSize.SM) 15.dp else 16.dp
     val shape = palette.shape(LindoRadiusToken.XS)
     Box(
         modifier = modifier
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
             .sizeIn(minWidth = LindoTokens.MobileMinHitTarget, minHeight = LindoTokens.MobileMinHitTarget)
             .clip(shape)
             .clickable(enabled = enabled && !refreshing, role = Role.Button, onClick = onRefresh)
@@ -462,11 +479,11 @@ fun LindoRefreshButton(
         contentAlignment = Alignment.Center,
     ) {
         if (showDone) {
-            LindoIcon(imageVector = LindoIcons.Check, size = 16.dp, tint = palette.semantic.success)
+            LindoIcon(imageVector = LindoIcons.Check, size = iconSize, tint = palette.semantic.success)
         } else {
             LindoIcon(
-                imageVector = LindoIcons.Refresh,
-                size = 16.dp,
+                imageVector = icon,
+                size = iconSize,
                 tint = palette.surface.inkSecondary,
                 modifier = Modifier.rotate(rotation),
             )
@@ -476,7 +493,10 @@ fun LindoRefreshButton(
 
 enum class LindoCopyActionVariant { ICON, BUTTON }
 
-/** Behavioral copy trigger (`LD-COPY-ACTION`) morphing to `Check` for `1.6s`. */
+/**
+ * Behavioral copy trigger (`LD-COPY-ACTION`) morphing to `Check` for `1.6s`.
+ * Supports optional dual-format `secondaryText` via a compact anchored `LindoPopoverMenu`.
+ */
 @Composable
 fun LindoCopyAction(
     text: String,
@@ -486,11 +506,16 @@ fun LindoCopyAction(
     variant: LindoCopyActionVariant = LindoCopyActionVariant.ICON,
     icon: ImageVector = LindoIcons.Copy,
     doneDurationMs: Long = 1600L,
+    secondaryText: String? = null,
+    secondaryLabel: String = "复制备用格式",
+    testTag: String? = null,
     onCopied: ((String) -> Unit)? = null,
 ) {
     @Suppress("DEPRECATION")
     val clipboard = LocalClipboardManager.current
+    val currentOnCopied by rememberUpdatedState(onCopied)
     var copied by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
 
     LaunchedEffect(copied) {
         if (copied) {
@@ -499,20 +524,88 @@ fun LindoCopyAction(
         }
     }
 
-    val trigger = {
-        clipboard.setText(AnnotatedString(text))
+    val copyPayload: (String) -> Unit = { payload ->
+        clipboard.setText(AnnotatedString(payload))
         copied = true
-        onCopied?.invoke(text)
-        Unit
+        currentOnCopied?.invoke(payload)
     }
 
+    val primaryTrigger: () -> Unit = { copyPayload(text) }
+
+    if (secondaryText.isNullOrEmpty()) {
+        CopyActionPrimaryTrigger(
+            variant = variant,
+            copied = copied,
+            label = label,
+            copiedLabel = copiedLabel,
+            icon = icon,
+            testTag = testTag,
+            onClick = primaryTrigger,
+            modifier = modifier,
+        )
+        return
+    }
+
+    Box(modifier = modifier) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CopyActionPrimaryTrigger(
+                variant = variant,
+                copied = copied,
+                label = label,
+                copiedLabel = copiedLabel,
+                icon = icon,
+                testTag = testTag,
+                onClick = primaryTrigger,
+                modifier = Modifier,
+            )
+            LindoIconButton(
+                icon = LindoIcons.ChevronDown,
+                contentDescription = "更多复制格式",
+                size = LindoButtonSize.SM,
+                testTag = testTag?.let { "$it.more" },
+                onClick = { menuOpen = true },
+            )
+        }
+        LindoPopoverMenu(
+            expanded = menuOpen,
+            onDismiss = { menuOpen = false },
+            items = listOf(
+                LindoMenuItem(
+                    id = "primary",
+                    label = label,
+                    icon = icon,
+                    onSelect = { copyPayload(text) },
+                ),
+                LindoMenuItem(
+                    id = "secondary",
+                    label = secondaryLabel,
+                    icon = LindoIcons.Copy,
+                    onSelect = { copyPayload(secondaryText) },
+                ),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun CopyActionPrimaryTrigger(
+    variant: LindoCopyActionVariant,
+    copied: Boolean,
+    label: String,
+    copiedLabel: String,
+    icon: ImageVector,
+    testTag: String?,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
     if (variant == LindoCopyActionVariant.BUTTON) {
         LindoButton(
             text = if (copied) copiedLabel else label,
-            onClick = trigger,
+            onClick = onClick,
             variant = LindoButtonVariant.GHOST,
             size = LindoButtonSize.SM,
             leadingIcon = if (copied) LindoIcons.Check else icon,
+            testTag = testTag,
             modifier = modifier,
         )
     } else {
@@ -521,7 +614,8 @@ fun LindoCopyAction(
             contentDescription = if (copied) copiedLabel else label,
             tone = if (copied) LindoIconButtonTone.ACCENT else LindoIconButtonTone.DEFAULT,
             size = LindoButtonSize.SM,
-            onClick = trigger,
+            onClick = onClick,
+            testTag = testTag,
             modifier = modifier,
         )
     }

@@ -962,6 +962,7 @@ internal fun LinDoApp(
         overlays.showBadgesCenterSheet = false
         overlays.badgesCenterUsername = null
         overlays.showAppIconPage = false
+        overlays.activeProfileSettingsGroup = null
         overlays.showPrivateMessagesSheet = false
         overlays.pmStart = null
         overlays.qrLoginSheetMode = null
@@ -1820,7 +1821,8 @@ internal fun LinDoApp(
                 overlays.showAboutSheet ||
                 overlays.showDebugDiagnosticsSheet ||
                 overlays.showBadgesCenterSheet ||
-                overlays.showAppIconPage
+                overlays.showAppIconPage ||
+                overlays.activeProfileSettingsGroup != null
         if (fromNavigation && hadCoveringProfileSubPage) {
             dismissCoveringSheets()
         }
@@ -3206,6 +3208,10 @@ internal fun LinDoApp(
                     overlays.showAboutSheet = false
                     true
                 }
+                overlays.activeProfileSettingsGroup != null -> {
+                    overlays.activeProfileSettingsGroup = null
+                    true
+                }
                 topicBackStack.isNotEmpty && ((feed.mobileShowingDetail && !isWideLayout) || (isWideLayout && feed.currentTab == MainTab.HOME && feed.activeTopicSummary != null)) -> {
                     popTopicBackStack()
                     true
@@ -3308,7 +3314,8 @@ internal fun LinDoApp(
         PlatformSessionRecovery.cancelVerification = null
     } }
     val appTypography = MaterialTheme.typography
-    val effectiveAnimations = enableAnimations && systemAnimationsEnabled && !palette.isLightweight
+    val effectiveUiMotion = systemAnimationsEnabled && !palette.isLightweight
+    val effectiveHeavyEffects = enableAnimations && systemAnimationsEnabled && !palette.isLightweight
     val lightweightSharpShapes = remember {
         val sharp = RoundedCornerShape(0.dp)
         androidx.compose.material3.Shapes(
@@ -3322,8 +3329,9 @@ internal fun LinDoApp(
     LinDoRootThemeShell(
         palette = palette,
         homeReady = homeReady,
-        effectiveAnimations = effectiveAnimations,
-        enableAnimations = enableAnimations,
+        effectiveUiMotion = effectiveUiMotion,
+        effectiveHeavyEffects = effectiveHeavyEffects,
+        allowProgressSpin = systemAnimationsEnabled,
         isDarkTheme = isDarkTheme,
         effectiveHideMascot = effectiveHideMascot,
         appIcon = appIcon,
@@ -3553,7 +3561,9 @@ internal fun LinDoApp(
                                 onRequestGuestLogin = ::requestGuestLogin,
                                 onLogout = {
                                     overlays.showLogoutConfirm = true
-                                }
+                                },
+                                activeSettingsGroup = overlays.activeProfileSettingsGroup,
+                                onSelectSettingsGroup = { overlays.activeProfileSettingsGroup = it }
                             )
                         }
                         MainTab.HOME -> Unit

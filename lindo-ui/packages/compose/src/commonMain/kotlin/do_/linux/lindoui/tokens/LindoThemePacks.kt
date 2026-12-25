@@ -97,7 +97,7 @@ object LindoThemePacks {
             lightSemantic = null,
             darkSemantic = null,
             radius = null,
-            extensions = mapOf("atmosphereTint" to "transparent", "surfaceTag" to "OLED"),
+            extensions = mapOf("atmosphereTint" to "transparent", "loadingStyle" to "hairline-orbit", "surfaceTag" to "OLED"),
         ),
         LindoThemePack(
             id = "warm_paper",
@@ -113,7 +113,7 @@ object LindoThemePacks {
             lightSemantic = null,
             darkSemantic = null,
             radius = null,
-            extensions = mapOf("atmosphereTint" to "rgba(217, 148, 48, 0.04)", "surfaceTag" to "PAPER"),
+            extensions = mapOf("atmosphereTint" to "rgba(217, 148, 48, 0.04)", "loadingStyle" to "ink-pulse", "surfaceTag" to "PAPER"),
         ),
         LindoThemePack(
             id = "winter_hearth",
@@ -129,7 +129,7 @@ object LindoThemePacks {
             lightSemantic = null,
             darkSemantic = null,
             radius = null,
-            extensions = mapOf("atmosphereTint" to "rgba(243, 182, 122, 0.05)", "snowAccent" to "rgba(255, 255, 255, 0.52)", "surfaceTag" to "SEASONAL"),
+            extensions = mapOf("atmosphereTint" to "rgba(243, 182, 122, 0.05)", "snowAccent" to "rgba(255, 255, 255, 0.52)", "loadingStyle" to "ember-snow", "surfaceTag" to "SEASONAL"),
         ),
     )
 

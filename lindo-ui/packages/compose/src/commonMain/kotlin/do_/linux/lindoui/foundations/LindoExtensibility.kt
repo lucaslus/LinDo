@@ -60,6 +60,27 @@ data class LindoBoostStats(
     val canSubmit: Boolean get() = visibleLength > 0 && !exceedsLength && !exceedsEmojiLimit
 }
 
+enum class LindoPageLoaderVariant { AUTO, BRAND, SPINNER }
+
+enum class LindoPageLoaderStyle {
+    AUTO,
+    AMBER_COMET,
+    INK_PULSE,
+    HAIRLINE_ORBIT,
+    EMBER_SNOW,
+    LANTERN_GLOW,
+}
+
+fun parseLindoPageLoaderStyle(raw: String?): LindoPageLoaderStyle? =
+    when (raw?.trim()?.lowercase()) {
+        "amber-comet" -> LindoPageLoaderStyle.AMBER_COMET
+        "ink-pulse" -> LindoPageLoaderStyle.INK_PULSE
+        "hairline-orbit" -> LindoPageLoaderStyle.HAIRLINE_ORBIT
+        "ember-snow" -> LindoPageLoaderStyle.EMBER_SNOW
+        "lantern-glow" -> LindoPageLoaderStyle.LANTERN_GLOW
+        else -> null
+    }
+
 @Immutable
 data class LindoComponentDefaults(
     val avatarAutoSiteRules: Boolean = true,
@@ -67,6 +88,10 @@ data class LindoComponentDefaults(
     val topicRowShowAvatar: Boolean = true,
     val modalCloseOnScrim: Boolean = true,
     val modalCloseOnEscape: Boolean = true,
+    val loadingAnimated: Boolean = true,
+    val pageLoaderVariant: LindoPageLoaderVariant = LindoPageLoaderVariant.BRAND,
+    val pageLoaderStyle: LindoPageLoaderStyle = LindoPageLoaderStyle.AMBER_COMET,
+    val brandVariant: LindoBrandVariant = LindoBrandVariant.AUTO,
 )
 
 /** Runtime-extensible ThemePack registry (merges compiled SSOT packs + host app custom/seasonal packs). */

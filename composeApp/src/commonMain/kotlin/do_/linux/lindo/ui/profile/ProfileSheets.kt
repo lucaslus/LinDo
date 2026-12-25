@@ -834,19 +834,22 @@ internal fun UserBookmarksSheet(
                         val isDeleting = item.id in deletingIds
                         ProfileActivityRow(
                             activity = item,
-                            trailingAction = if (item.id > 0) {
+                            headerAction = if (item.id > 0) {
                                 {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
                                         IconButton(
                                             enabled = !isDeleting,
                                             onClick = { editingBookmarkItem = item },
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(28.dp)
                                         ) {
                                             Icon(
                                                 imageVector = LinDoIcons.Edit,
                                                 contentDescription = "编辑书签",
-                                                modifier = Modifier.size(15.dp),
-                                                tint = palette.inkSecondary
+                                                modifier = Modifier.size(14.dp),
+                                                tint = palette.inkTertiary
                                             )
                                         }
                                         IconButton(
@@ -873,13 +876,13 @@ internal fun UserBookmarksSheet(
                                                     }
                                                 }
                                             },
-                                            modifier = Modifier.size(34.dp)
+                                            modifier = Modifier.size(28.dp)
                                         ) {
                                             Icon(
                                                 imageVector = LinDoIcons.Trash,
                                                 contentDescription = LinDoMessagesCopy.UNBOOKMARK_DESC.text,
-                                                modifier = Modifier.size(16.dp),
-                                                tint = if (isDeleting) palette.inkTertiary else palette.inkSecondary
+                                                modifier = Modifier.size(14.5.dp),
+                                                tint = if (isDeleting) palette.inkTertiary.copy(alpha = 0.5f) else palette.inkTertiary
                                             )
                                         }
                                     }

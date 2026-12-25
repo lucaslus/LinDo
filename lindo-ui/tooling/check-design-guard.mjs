@@ -45,6 +45,704 @@ function lineNumberAt(text, index) {
   return line;
 }
 
+/**
+ * String-aware balanced delimiter scanner (`(...)`, `{...}`, `[...]`).
+ * Returns `{ start, end, inner }` for the block beginning at `openIndex`, or `null`.
+ */
+export function extractBalancedBlock(text, openIndex, openChar = "(", closeChar = ")") {
+  if (openIndex < 0 || text[openIndex] !== openChar) return null;
+  let depth = 0;
+  let quote = null;
+  for (let i = openIndex; i < text.length; i++) {
+    const ch = text[i];
+    if (quote) {
+      if (ch === "\\") {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+    } else if (ch === openChar) {
+      depth++;
+    } else if (ch === closeChar) {
+      depth--;
+      if (depth === 0) {
+        return { start: openIndex, end: i, inner: text.slice(openIndex + 1, i) };
+      }
+    }
+  }
+  return null;
+}
+
+function splitTopLevelParams(paramList) {
+  const parts = [];
+  let cur = "";
+  let paren = 0;
+  let brace = 0;
+  let bracket = 0;
+  let angle = 0;
+  let quote = null;
+  for (let i = 0; i < paramList.length; i++) {
+    const ch = paramList[i];
+    if (quote) {
+      cur += ch;
+      if (ch === "\\" && i + 1 < paramList.length) {
+        cur += paramList[i + 1];
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      quote = ch;
+      cur += ch;
+    } else if (ch === "(") {
+      paren++;
+      cur += ch;
+    } else if (ch === ")" && paren > 0) {
+      paren--;
+      cur += ch;
+    } else if (ch === "{") {
+      brace++;
+      cur += ch;
+    } else if (ch === "}" && brace > 0) {
+      brace--;
+      cur += ch;
+    } else if (ch === "[") {
+      bracket++;
+      cur += ch;
+    } else if (ch === "]" && bracket > 0) {
+      bracket--;
+      cur += ch;
+    } else if (ch === "<") {
+      angle++;
+      cur += ch;
+    } else if (ch === ">" && angle > 0) {
+      angle--;
+      cur += ch;
+    } else if (ch === "," && paren === 0 && brace === 0 && bracket === 0 && angle === 0) {
+      if (cur.trim()) parts.push(cur.trim());
+      cur = "";
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.trim()) parts.push(cur.trim());
+  return parts;
+}
+
+/**
+ * Extracts the union of top-level parameter names across all Kotlin `fun <Symbol>(...)`
+ * declarations in a source file (supporting overloaded composables like `String` + `TextFieldValue`).
+ */
+export function extractKotlinParamsFromSource(rawSource, symbol) {
+  const text = stripCommentsPreservingLines(rawSource);
+  const params = new Set();
+  const re = new RegExp(`\\bfun\\s+(?:<[^>]+>\\s+)?${symbol}\\s*\\(`, "g");
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const openIdx = text.indexOf("(", m.index + m[0].length - 1);
+    const block = extractBalancedBlock(text, openIdx, "(", ")");
+    if (!block) continue;
+    for (const part of splitTopLevelParams(block.inner)) {
+      const cleaned = part.replace(/@[A-Za-z0-9_]+(?:\([^)]*\))?\s*/g, "").trim();
+      const pm = /^(?:vararg\s+|noinline\s+|crossinline\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*:/.exec(cleaned);
+      if (pm) params.add(pm[1]);
+    }
+  }
+  return params;
+}
+
+/**
+ * Extracts public `@Prop`, `@Link`, `@BuilderParam`, `@ObjectLink`, and callback member names
+ * from an ArkTS `export struct <Symbol> { ... }` declaration.
+ */
+export function extractArkStructPropsFromSource(rawSource, symbol) {
+  const text = stripCommentsPreservingLines(rawSource);
+  const props = new Set();
+  const re = new RegExp(`\\bexport\\s+struct\\s+${symbol}\\b`, "g");
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const openIdx = text.indexOf("{", m.index + m[0].length);
+    const block = extractBalancedBlock(text, openIdx, "{", "}");
+    if (!block) continue;
+    let depth = 0;
+    let paren = 0;
+    let quote = null;
+    for (const rawLine of block.inner.split("\n")) {
+      if (depth === 0 && paren === 0 && !quote) {
+        const line = rawLine.trim();
+        if (
+          line.length > 0 &&
+          !line.startsWith("private ") &&
+          !line.startsWith("@State") &&
+          !line.startsWith("@Consume") &&
+          !line.startsWith("@Provide") &&
+          !line.startsWith("@Builder ") &&
+          line !== "@Builder" &&
+          !line.startsWith("build(") &&
+          !line.startsWith("aboutTo")
+        ) {
+          const stripped = line.replace(/(?:@[A-Za-z0-9_]+(?:\([^)]*\))?\s*)+/g, "").trim();
+          const pm = /^(?:readonly\s+)?([a-zA-Z_][a-zA-Z0-9_]*)\s*\??\s*:/.exec(stripped);
+          if (pm) props.add(pm[1]);
+        }
+      }
+      for (let i = 0; i < rawLine.length; i++) {
+        const ch = rawLine[i];
+        if (quote) {
+          if (ch === "\\") {
+            i++;
+            continue;
+          }
+          if (ch === quote) quote = null;
+          continue;
+        }
+        if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+        else if (ch === "{") depth++;
+        else if (ch === "}" && depth > 0) depth--;
+        else if (ch === "(") paren++;
+        else if (ch === ")" && paren > 0) paren--;
+      }
+    }
+  }
+  return props;
+}
+
+/**
+ * Extracts public stored property names and the union of `public init(...)` parameter labels
+ * from a Swift `public struct|class|extension <Symbol>` declaration.
+ */
+export function extractSwiftInitParamsFromSource(rawSource, symbol) {
+  const text = stripCommentsPreservingLines(rawSource);
+  const params = new Set();
+  const declRe = new RegExp(`\\bpublic\\s+(?:struct|class|extension)\\s+${symbol}\\b`, "g");
+  let m;
+  while ((m = declRe.exec(text)) !== null) {
+    const openIdx = text.indexOf("{", m.index + m[0].length);
+    const block = extractBalancedBlock(text, openIdx, "{", "}");
+    if (!block) continue;
+    const body = block.inner;
+
+    // 1. Public stored properties (`public let/var name:`)
+    const propRe = /\bpublic\s+(?:let|var)\s+([a-zA-Z_][a-zA-Z0-9_]*)\s*:/g;
+    let pm;
+    while ((pm = propRe.exec(body)) !== null) {
+      params.add(pm[1]);
+    }
+
+    // 2. All `public init(...)` parameter labels + internal names
+    const initRe = /\bpublic\s+init\s*\(/g;
+    let im;
+    while ((im = initRe.exec(body)) !== null) {
+      const pOpen = body.indexOf("(", im.index + im[0].length - 1);
+      const pBlock = extractBalancedBlock(body, pOpen, "(", ")");
+      if (!pBlock) continue;
+      for (const part of splitTopLevelParams(pBlock.inner)) {
+        const cleaned = part.replace(/@[A-Za-z0-9_]+(?:\([^)]*\))?\s*/g, "").trim();
+        const sig = /^([a-zA-Z_][a-zA-Z0-9_]*)(?:\s+([a-zA-Z_][a-zA-Z0-9_]*))?\s*:/.exec(cleaned);
+        if (sig) {
+          if (sig[1] && sig[1] !== "_") params.add(sig[1]);
+          if (sig[2] && sig[2] !== "_") params.add(sig[2]);
+        }
+      }
+    }
+  }
+  return params;
+}
+
+/**
+ * Canonical cross-platform prop parity contracts protecting previously drifted & Wave 1 P0 props.
+ * Each entry maps a semantic prop capability to the accepted idiomatic name(s) on each platform.
+ */
+export const CROSS_PLATFORM_PROP_CONTRACTS = [
+  {
+    id: "LD-EXTERNAL-LINK",
+    props: [{ name: "tier", webReact: ["tier"], compose: ["tier"], harmonyArkui: ["tier"], iosSwiftui: ["tier"] }],
+  },
+  {
+    id: "LD-REFRESH-BTN",
+    props: [
+      { name: "keepSpinOnReduceMotion", webReact: ["keepSpinOnReduceMotion"], compose: ["keepSpinOnReduceMotion"], harmonyArkui: ["keepSpinOnReduceMotion"], iosSwiftui: ["keepSpinOnReduceMotion"] },
+      { name: "resetKey", webReact: ["resetKey"], compose: ["resetKey"], harmonyArkui: ["resetKey"], iosSwiftui: ["resetKey"] },
+      { name: "size", webReact: ["size"], compose: ["size"], harmonyArkui: ["buttonSize", "size"], iosSwiftui: ["size"] },
+    ],
+  },
+  {
+    id: "LD-COMMAND-SEARCH",
+    props: [
+      { name: "hideCloseButton", webReact: ["hideCloseButton"], compose: ["hideCloseButton"], harmonyArkui: ["hideCloseButton"], iosSwiftui: ["hideCloseButton"] },
+      { name: "ariaLabel", webReact: ["ariaLabel"], compose: ["ariaLabel"], harmonyArkui: ["ariaLabel"], iosSwiftui: ["ariaLabel"] },
+    ],
+  },
+  {
+    id: "LD-CONTENT-BLOCK",
+    props: [
+      { name: "trailing", webReact: ["trailing"], compose: ["trailing"], harmonyArkui: ["trailing", "hasTrailing", "trailingSlot"], iosSwiftui: ["trailing"] },
+      { name: "expanded", webReact: ["expanded"], compose: ["expanded"], harmonyArkui: ["expanded"], iosSwiftui: ["expanded"] },
+    ],
+  },
+  {
+    id: "LD-MODAL",
+    props: [
+      { name: "padding", webReact: ["padding"], compose: ["padding"], harmonyArkui: ["padding", "contentPadding"], iosSwiftui: ["padding"] },
+      { name: "busy", webReact: ["busy"], compose: ["busy"], harmonyArkui: ["busy"], iosSwiftui: ["busy"] },
+    ],
+  },
+  {
+    id: "LD-SEGMENT",
+    props: [
+      { name: "wrap", webReact: ["wrap"], compose: ["wrap"], harmonyArkui: ["wrap"], iosSwiftui: ["wrap"] },
+      { name: "layout", webReact: ["layout"], compose: ["layout"], harmonyArkui: ["layout"], iosSwiftui: ["layout"] },
+    ],
+  },
+  {
+    id: "LD-SETTING-EXPAND",
+    props: [
+      { name: "expanded", webReact: ["expanded"], compose: ["expanded"], harmonyArkui: ["expanded"], iosSwiftui: ["expanded"] },
+      { name: "onExpandedChange", webReact: ["onExpandedChange"], compose: ["onExpandedChange"], harmonyArkui: ["onExpandedChange"], iosSwiftui: ["onExpandedChange"] },
+    ],
+  },
+  {
+    id: "LD-TABS",
+    props: [
+      { name: "leading", webReact: ["leading"], compose: ["leading"], harmonyArkui: ["leading", "hasLeading", "leadingSlot"], iosSwiftui: ["leading"] },
+      { name: "ariaLabel", webReact: ["ariaLabel"], compose: ["ariaLabel"], harmonyArkui: ["ariaLabel"], iosSwiftui: ["ariaLabel"] },
+    ],
+  },
+  {
+    id: "LD-FLOOR-BAR",
+    props: [
+      { name: "extraActions", webReact: ["extraActions"], compose: ["extraActions"], harmonyArkui: ["extraActions", "hasExtraActions", "extraActionsSlot"], iosSwiftui: ["extraActions"] },
+    ],
+  },
+  {
+    id: "LD-TOPIC-ROW",
+    props: [
+      { name: "onSelectCategory", webReact: ["onSelectCategory"], compose: ["onSelectCategory"], harmonyArkui: ["onSelectCategory"], iosSwiftui: ["onSelectCategory"] },
+      { name: "onSelectTag", webReact: ["onSelectTag"], compose: ["onSelectTag"], harmonyArkui: ["onSelectTag"], iosSwiftui: ["onSelectTag"] },
+      { name: "readDimmed", webReact: ["readDimmed"], compose: ["readDimmed"], harmonyArkui: ["readDimmed"], iosSwiftui: ["readDimmed"] },
+    ],
+  },
+  {
+    id: "LD-TEXTAREA",
+    props: [
+      { name: "onQuickSubmit", webReact: ["onQuickSubmit"], compose: ["onQuickSubmit"], harmonyArkui: ["onQuickSubmit"], iosSwiftui: ["onQuickSubmit"] },
+    ],
+  },
+  {
+    id: "LD-STATUS-BANNER",
+    props: [
+      { name: "action", webReact: ["action"], compose: ["action"], harmonyArkui: ["action", "hasActionSlot", "actionSlot"], iosSwiftui: ["action"] },
+    ],
+  },
+  {
+    id: "LD-EMPTY",
+    props: [
+      { name: "illustration", webReact: ["illustration"], compose: ["illustration"], harmonyArkui: ["illustration", "hasIllustration", "illustrationSlot"], iosSwiftui: ["illustration"] },
+    ],
+  },
+  {
+    id: "LD-BOOST-PILL",
+    props: [
+      { name: "avatarSlot", webReact: ["avatarSlot", "avatarContent"], compose: ["avatarContent", "avatarSlot"], harmonyArkui: ["avatarSlot", "hasAvatarSlot", "avatarContent"], iosSwiftui: ["avatarContent", "avatarSlot"] },
+    ],
+  },
+  {
+    id: "LD-PROGRESS",
+    props: [
+      { name: "progress", webReact: ["progress"], compose: ["progress"], harmonyArkui: ["progress"], iosSwiftui: ["progress"] },
+      { name: "tone", webReact: ["tone"], compose: ["tone"], harmonyArkui: ["tone"], iosSwiftui: ["tone"] },
+      { name: "showPercent", webReact: ["showPercent"], compose: ["showPercent"], harmonyArkui: ["showPercent"], iosSwiftui: ["showPercent"] },
+    ],
+  },
+  {
+    id: "LD-FORMAT-TOOLBAR",
+    props: [
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "layout", webReact: ["layout"], compose: ["layout"], harmonyArkui: ["layout"], iosSwiftui: ["layout"] },
+      { name: "activeIds", webReact: ["activeIds"], compose: ["activeIds"], harmonyArkui: ["activeIds"], iosSwiftui: ["activeIds"] },
+      { name: "onAction", webReact: ["onAction"], compose: ["onAction"], harmonyArkui: ["onAction"], iosSwiftui: ["onAction"] },
+    ],
+  },
+  {
+    id: "LD-UPLOAD-STATUS",
+    props: [
+      { name: "status", webReact: ["status"], compose: ["status"], harmonyArkui: ["status"], iosSwiftui: ["status"] },
+      { name: "fileName", webReact: ["fileName"], compose: ["fileName"], harmonyArkui: ["fileName"], iosSwiftui: ["fileName"] },
+      { name: "progress", webReact: ["progress"], compose: ["progress"], harmonyArkui: ["progress"], iosSwiftui: ["progress"] },
+      { name: "onRetry", webReact: ["onRetry"], compose: ["onRetry"], harmonyArkui: ["onRetry"], iosSwiftui: ["onRetry"] },
+    ],
+  },
+  {
+    id: "LD-FULLSCREEN-PAGE",
+    props: [
+      { name: "onBack", webReact: ["onBack"], compose: ["onBack"], harmonyArkui: ["onBack"], iosSwiftui: ["onBack"] },
+      { name: "imePadding", webReact: ["imePadding"], compose: ["imePadding"], harmonyArkui: ["imePadding"], iosSwiftui: ["imePadding"] },
+    ],
+  },
+  {
+    id: "LD-BOTTOM-NAV",
+    props: [
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "activeKey", webReact: ["activeKey"], compose: ["activeKey"], harmonyArkui: ["activeKey"], iosSwiftui: ["activeKey"] },
+      { name: "lightweightFlat", webReact: ["lightweightFlat"], compose: ["lightweightFlat"], harmonyArkui: ["lightweightFlat"], iosSwiftui: ["lightweightFlat"] },
+    ],
+  },
+  {
+    id: "LD-USER-LOCKUP",
+    props: [
+      { name: "displayName", webReact: ["displayName"], compose: ["displayName"], harmonyArkui: ["displayName"], iosSwiftui: ["displayName"] },
+      { name: "username", webReact: ["username"], compose: ["username"], harmonyArkui: ["username"], iosSwiftui: ["username"] },
+      { name: "variant", webReact: ["variant"], compose: ["variant"], harmonyArkui: ["variant"], iosSwiftui: ["variant"] },
+      { name: "copyableHandle", webReact: ["copyableHandle"], compose: ["copyableHandle"], harmonyArkui: ["copyableHandle"], iosSwiftui: ["copyableHandle"] },
+    ],
+  },
+  // Wave 2 (v0.3) 16 P1 Cross-Platform Parity Contracts
+  {
+    id: "LD-FLOOR-SCRUBBER",
+    props: [
+      { name: "currentFloor", webReact: ["currentFloor"], compose: ["currentFloor"], harmonyArkui: ["currentFloor"], iosSwiftui: ["currentFloor"] },
+      { name: "totalFloors", webReact: ["totalFloors"], compose: ["totalFloors"], harmonyArkui: ["totalFloors"], iosSwiftui: ["totalFloors"] },
+      { name: "onJumpToFloor", webReact: ["onJumpToFloor"], compose: ["onJumpToFloor"], harmonyArkui: ["onJumpToFloor"], iosSwiftui: ["onJumpToFloor"] },
+      { name: "variant", webReact: ["variant"], compose: ["variant"], harmonyArkui: ["variant"], iosSwiftui: ["variant"] },
+    ],
+  },
+  {
+    id: "LD-OPEN-TABS",
+    props: [
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "activeId", webReact: ["activeId"], compose: ["activeId"], harmonyArkui: ["activeId"], iosSwiftui: ["activeId"] },
+      { name: "onSelect", webReact: ["onSelect"], compose: ["onSelect"], harmonyArkui: ["onSelect"], iosSwiftui: ["onSelect"] },
+      { name: "onClose", webReact: ["onClose"], compose: ["onClose"], harmonyArkui: ["onClose"], iosSwiftui: ["onClose"] },
+    ],
+  },
+  {
+    id: "LD-POLL-CARD",
+    props: [
+      { name: "options", webReact: ["options"], compose: ["options"], harmonyArkui: ["options"], iosSwiftui: ["options"] },
+      { name: "selectedIds", webReact: ["selectedIds"], compose: ["selectedIds"], harmonyArkui: ["selectedIds"], iosSwiftui: ["selectedIds"] },
+      { name: "onToggleOption", webReact: ["onToggleOption"], compose: ["onToggleOption"], harmonyArkui: ["onToggleOption"], iosSwiftui: ["onToggleOption"] },
+      { name: "multiple", webReact: ["multiple"], compose: ["multiple"], harmonyArkui: ["multiple"], iosSwiftui: ["multiple"] },
+    ],
+  },
+  {
+    id: "LD-EMOJI-PICKER",
+    props: [
+      { name: "groups", webReact: ["groups"], compose: ["groups"], harmonyArkui: ["groups"], iosSwiftui: ["groups"] },
+      { name: "onSelect", webReact: ["onSelect"], compose: ["onSelect"], harmonyArkui: ["onSelect"], iosSwiftui: ["onSelect"] },
+      { name: "showSearch", webReact: ["showSearch"], compose: ["showSearch"], harmonyArkui: ["showSearch"], iosSwiftui: ["showSearch"] },
+    ],
+  },
+  {
+    id: "LD-INLINE-QUOTE",
+    props: [
+      { name: "authorName", webReact: ["authorName"], compose: ["authorName"], harmonyArkui: ["authorName"], iosSwiftui: ["authorName"] },
+      { name: "excerpt", webReact: ["excerpt"], compose: ["excerpt"], harmonyArkui: ["excerpt"], iosSwiftui: ["excerpt"] },
+      { name: "expanded", webReact: ["expanded"], compose: ["expanded"], harmonyArkui: ["expanded"], iosSwiftui: ["expanded"] },
+      { name: "onJumpToSource", webReact: ["onJumpToSource"], compose: ["onJumpToSource"], harmonyArkui: ["onJumpToSource"], iosSwiftui: ["onJumpToSource"] },
+    ],
+  },
+  {
+    id: "LD-CHAT-BUBBLE",
+    props: [
+      { name: "isOwn", webReact: ["isOwn"], compose: ["isOwn"], harmonyArkui: ["isOwn"], iosSwiftui: ["isOwn"] },
+      { name: "groupedWithPrevious", webReact: ["groupedWithPrevious"], compose: ["groupedWithPrevious"], harmonyArkui: ["groupedWithPrevious"], iosSwiftui: ["groupedWithPrevious"] },
+      { name: "dateSeparator", webReact: ["dateSeparator"], compose: ["dateSeparator"], harmonyArkui: ["dateSeparator"], iosSwiftui: ["dateSeparator"] },
+      { name: "onReply", webReact: ["onReply"], compose: ["onReply"], harmonyArkui: ["onReply"], iosSwiftui: ["onReply"] },
+    ],
+  },
+  {
+    id: "LD-CHAT-COMPOSER",
+    props: [
+      { name: "value", webReact: ["value"], compose: ["value"], harmonyArkui: ["value"], iosSwiftui: ["value"] },
+      { name: "onChange", webReact: ["onChange"], compose: ["onChange", "onValueChange"], harmonyArkui: ["onChange"], iosSwiftui: ["onChange", "value"] },
+      { name: "onSend", webReact: ["onSend"], compose: ["onSend"], harmonyArkui: ["onSend"], iosSwiftui: ["onSend"] },
+      { name: "sending", webReact: ["sending"], compose: ["sending"], harmonyArkui: ["sending"], iosSwiftui: ["sending"] },
+    ],
+  },
+  {
+    id: "LD-NEW-ITEMS-PILL",
+    props: [
+      { name: "label", webReact: ["label"], compose: ["label"], harmonyArkui: ["label"], iosSwiftui: ["label"] },
+      { name: "direction", webReact: ["direction"], compose: ["direction"], harmonyArkui: ["arrowDirection", "direction"], iosSwiftui: ["direction"] },
+      { name: "bottomClearance", webReact: ["bottomClearance"], compose: ["bottomClearance"], harmonyArkui: ["bottomClearance"], iosSwiftui: ["bottomClearance"] },
+      { name: "onClick", webReact: ["onClick"], compose: ["onClick"], harmonyArkui: ["onAction", "onClick"], iosSwiftui: ["onClick", "action"] },
+    ],
+  },
+  {
+    id: "LD-TAG-MULTI-INPUT",
+    props: [
+      { name: "tags", webReact: ["tags"], compose: ["tags"], harmonyArkui: ["tags"], iosSwiftui: ["tags"] },
+      { name: "onChange", webReact: ["onChange"], compose: ["onChange", "onTagsChange"], harmonyArkui: ["onChange"], iosSwiftui: ["onChange", "tags"] },
+      { name: "suggestions", webReact: ["suggestions"], compose: ["suggestions"], harmonyArkui: ["suggestions"], iosSwiftui: ["suggestions"] },
+      { name: "maxTags", webReact: ["maxTags"], compose: ["maxTags"], harmonyArkui: ["maxTags"], iosSwiftui: ["maxTags"] },
+    ],
+  },
+  {
+    id: "LD-TYPOGRAPHY-PANEL",
+    props: [
+      { name: "fontFamily", webReact: ["fontFamily"], compose: ["fontFamily"], harmonyArkui: ["fontFamily"], iosSwiftui: ["fontFamily"] },
+      { name: "fontStep", webReact: ["fontStep"], compose: ["fontStep"], harmonyArkui: ["fontStep"], iosSwiftui: ["fontStep"] },
+      { name: "readingWidth", webReact: ["readingWidth"], compose: ["readingWidth"], harmonyArkui: ["readingWidth"], iosSwiftui: ["readingWidth"] },
+      { name: "paperTheme", webReact: ["paperTheme"], compose: ["paperTheme"], harmonyArkui: ["paperTheme"], iosSwiftui: ["paperTheme"] },
+    ],
+  },
+  {
+    id: "LD-TOC-PANEL",
+    props: [
+      { name: "headings", webReact: ["headings"], compose: ["headings"], harmonyArkui: ["headings"], iosSwiftui: ["headings"] },
+      { name: "activeId", webReact: ["activeId"], compose: ["activeId"], harmonyArkui: ["activeId"], iosSwiftui: ["activeId"] },
+      { name: "onSelect", webReact: ["onSelect"], compose: ["onSelect"], harmonyArkui: ["onSelect"], iosSwiftui: ["onSelect"] },
+    ],
+  },
+  {
+    id: "LD-REVISION-DIFF",
+    props: [
+      { name: "currentVersion", webReact: ["currentVersion"], compose: ["currentVersion"], harmonyArkui: ["currentVersion"], iosSwiftui: ["currentVersion"] },
+      { name: "totalVersions", webReact: ["totalVersions"], compose: ["totalVersions"], harmonyArkui: ["totalVersions"], iosSwiftui: ["totalVersions"] },
+      { name: "onVersionChange", webReact: ["onVersionChange"], compose: ["onVersionChange"], harmonyArkui: ["onVersionChange"], iosSwiftui: ["onVersionChange"] },
+      { name: "bodyDiff", webReact: ["bodyDiff"], compose: ["bodyDiff"], harmonyArkui: ["bodyDiff"], iosSwiftui: ["bodyDiff"] },
+    ],
+  },
+  {
+    id: "LD-SUGGESTION-STRIP",
+    props: [
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "activeIndex", webReact: ["activeIndex"], compose: ["activeIndex"], harmonyArkui: ["activeIndex"], iosSwiftui: ["activeIndex"] },
+      { name: "onSelect", webReact: ["onSelect"], compose: ["onSelect"], harmonyArkui: ["onSelect"], iosSwiftui: ["onSelect"] },
+      { name: "presentation", webReact: ["presentation"], compose: ["presentation"], harmonyArkui: ["presentation"], iosSwiftui: ["presentation"] },
+    ],
+  },
+  {
+    id: "LD-DATA-TABLE",
+    props: [
+      { name: "columns", webReact: ["columns"], compose: ["columns"], harmonyArkui: ["columns"], iosSwiftui: ["columns"] },
+      { name: "rows", webReact: ["rows"], compose: ["rows"], harmonyArkui: ["rows"], iosSwiftui: ["rows"] },
+      { name: "dense", webReact: ["dense"], compose: ["dense"], harmonyArkui: ["dense"], iosSwiftui: ["dense"] },
+    ],
+  },
+  {
+    id: "LD-ACCORDION",
+    props: [
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "expandedKeys", webReact: ["expandedKeys"], compose: ["expandedKeys"], harmonyArkui: ["expandedKeys"], iosSwiftui: ["expandedKeys"] },
+      { name: "allowMultiple", webReact: ["allowMultiple"], compose: ["allowMultiple"], harmonyArkui: ["allowMultiple"], iosSwiftui: ["allowMultiple"] },
+    ],
+  },
+  {
+    id: "LD-POST-HEADER",
+    props: [
+      { name: "authorName", webReact: ["authorName"], compose: ["authorName"], harmonyArkui: ["authorName"], iosSwiftui: ["authorName"] },
+      { name: "floorNumber", webReact: ["floorNumber"], compose: ["floorNumber"], harmonyArkui: ["floorNumber"], iosSwiftui: ["floorNumber"] },
+      { name: "timestamp", webReact: ["timestamp"], compose: ["timestamp"], harmonyArkui: ["timestamp"], iosSwiftui: ["timestamp"] },
+      { name: "isOp", webReact: ["isOp"], compose: ["isOp"], harmonyArkui: ["isOp"], iosSwiftui: ["isOp"] },
+    ],
+  },
+  // Wave 3 (v0.4) 15 P2 Cross-Platform Parity Contracts (total 51 contracts)
+  {
+    id: "LD-FIND-BAR",
+    props: [
+      { name: "query", webReact: ["query"], compose: ["query"], harmonyArkui: ["query"], iosSwiftui: ["query"] },
+      { name: "onQueryChange", webReact: ["onQueryChange"], compose: ["onQueryChange"], harmonyArkui: ["onQueryChange"], iosSwiftui: ["onQueryChange", "query"] },
+      { name: "onPrev", webReact: ["onPrev"], compose: ["onPrev"], harmonyArkui: ["onPrev"], iosSwiftui: ["onPrev"] },
+      { name: "onNext", webReact: ["onNext"], compose: ["onNext"], harmonyArkui: ["onNext"], iosSwiftui: ["onNext"] },
+      { name: "onClose", webReact: ["onClose"], compose: ["onClose"], harmonyArkui: ["onClose"], iosSwiftui: ["onClose"] },
+    ],
+  },
+  {
+    id: "LD-GLASS-BAR",
+    props: [
+      { name: "compactPadding", webReact: ["compactPadding"], compose: ["compactPadding"], harmonyArkui: ["compactPadding"], iosSwiftui: ["compactPadding"] },
+    ],
+  },
+  {
+    id: "LD-SIDE-RAIL",
+    props: [
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "activeKey", webReact: ["activeKey"], compose: ["activeKey"], harmonyArkui: ["activeKey"], iosSwiftui: ["activeKey"] },
+      { name: "onSelect", webReact: ["onSelect"], compose: ["onSelect"], harmonyArkui: ["onSelect"], iosSwiftui: ["onSelect"] },
+      { name: "collapsed", webReact: ["collapsed"], compose: ["collapsed"], harmonyArkui: ["collapsed"], iosSwiftui: ["collapsed"] },
+      { name: "layout", webReact: ["layout"], compose: ["layout"], harmonyArkui: ["layout"], iosSwiftui: ["layout"] },
+      { name: "primaryAction", webReact: ["primaryAction"], compose: ["primaryAction"], harmonyArkui: ["hasPrimaryAction"], iosSwiftui: ["primaryAction"] },
+    ],
+  },
+  {
+    id: "LD-EDGE-FAB",
+    props: [
+      { name: "edge", webReact: ["edge"], compose: ["edge"], harmonyArkui: ["edge"], iosSwiftui: ["edge"] },
+      { name: "yRatio", webReact: ["yRatio"], compose: ["yRatio"], harmonyArkui: ["yRatio"], iosSwiftui: ["yRatio"] },
+      { name: "onClick", webReact: ["onClick"], compose: ["onClick"], harmonyArkui: ["onAction", "onClick"], iosSwiftui: ["onClick", "action"] },
+      { name: "lightweightFlat", webReact: ["lightweightFlat"], compose: ["lightweightFlat"], harmonyArkui: ["lightweightFlat"], iosSwiftui: ["lightweightFlat"] },
+    ],
+  },
+  {
+    id: "LD-PINNED-BAR",
+    props: [
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "onSelect", webReact: ["onSelect"], compose: ["onSelect"], harmonyArkui: ["onSelect"], iosSwiftui: ["onSelect"] },
+      { name: "expanded", webReact: ["expanded"], compose: ["expanded"], harmonyArkui: ["expanded"], iosSwiftui: ["expanded"] },
+    ],
+  },
+  {
+    id: "LD-EARLIER-DIVIDER",
+    props: [
+      { name: "state", webReact: ["state"], compose: ["state"], harmonyArkui: ["state", "loadState"], iosSwiftui: ["state"] },
+      { name: "delayMs", webReact: ["delayMs"], compose: ["delayMs"], harmonyArkui: ["delayMs"], iosSwiftui: ["delayMs"] },
+      { name: "onLoadEarlier", webReact: ["onLoadEarlier"], compose: ["onLoadEarlier"], harmonyArkui: ["onLoadEarlier"], iosSwiftui: ["onLoadEarlier"] },
+      { name: "onRetry", webReact: ["onRetry"], compose: ["onRetry"], harmonyArkui: ["onRetry"], iosSwiftui: ["onRetry"] },
+    ],
+  },
+  {
+    id: "LD-PULL-REFRESH",
+    props: [
+      { name: "refreshing", webReact: ["refreshing"], compose: ["refreshing"], harmonyArkui: ["refreshing"], iosSwiftui: ["refreshing"] },
+      { name: "onRefresh", webReact: ["onRefresh"], compose: ["onRefresh"], harmonyArkui: ["onRefresh"], iosSwiftui: ["onRefresh"] },
+      { name: "deadZonePx", webReact: ["deadZonePx"], compose: ["deadZonePx", "deadZoneDp"], harmonyArkui: ["deadZonePx", "deadZoneVp"], iosSwiftui: ["deadZonePx", "deadZonePt"] },
+      { name: "thresholdPx", webReact: ["thresholdPx"], compose: ["thresholdPx", "thresholdDp"], harmonyArkui: ["thresholdPx", "thresholdVp"], iosSwiftui: ["thresholdPx", "thresholdPt"] },
+    ],
+  },
+  {
+    id: "LD-DATE-RANGE-BAR",
+    props: [
+      { name: "afterIso", webReact: ["afterIso"], compose: ["afterIso"], harmonyArkui: ["afterIso"], iosSwiftui: ["afterIso"] },
+      { name: "beforeIso", webReact: ["beforeIso"], compose: ["beforeIso"], harmonyArkui: ["beforeIso"], iosSwiftui: ["beforeIso"] },
+      { name: "onApply", webReact: ["onApply"], compose: ["onApply"], harmonyArkui: ["onApply"], iosSwiftui: ["onApply"] },
+      { name: "presets", webReact: ["presets"], compose: ["presets"], harmonyArkui: ["presets"], iosSwiftui: ["presets"] },
+    ],
+  },
+  {
+    id: "LD-TOPIC-MAP",
+    props: [
+      { name: "metrics", webReact: ["metrics"], compose: ["metrics"], harmonyArkui: ["metrics"], iosSwiftui: ["metrics"] },
+      { name: "participants", webReact: ["participants"], compose: ["participants"], harmonyArkui: ["participants"], iosSwiftui: ["participants"] },
+      { name: "links", webReact: ["links"], compose: ["links"], harmonyArkui: ["links"], iosSwiftui: ["links"] },
+    ],
+  },
+  {
+    id: "LD-ACTION-SHEET",
+    props: [
+      { name: "open", webReact: ["open"], compose: ["open"], harmonyArkui: ["open"], iosSwiftui: ["open"] },
+      { name: "onClose", webReact: ["onClose"], compose: ["onDismiss", "onClose"], harmonyArkui: ["onDismiss", "onClose"], iosSwiftui: ["onDismiss", "onClose"] },
+      { name: "items", webReact: ["items"], compose: ["items"], harmonyArkui: ["items"], iosSwiftui: ["items"] },
+      { name: "closeOnAction", webReact: ["closeOnAction"], compose: ["closeOnAction"], harmonyArkui: ["closeOnAction"], iosSwiftui: ["closeOnAction"] },
+    ],
+  },
+  {
+    id: "LD-REACTION-PICKER",
+    props: [
+      { name: "options", webReact: ["options"], compose: ["options"], harmonyArkui: ["options"], iosSwiftui: ["options"] },
+      { name: "selectedId", webReact: ["selectedId"], compose: ["selectedId"], harmonyArkui: ["selectedId"], iosSwiftui: ["selectedId"] },
+      { name: "onSelect", webReact: ["onSelect"], compose: ["onSelect"], harmonyArkui: ["onSelect"], iosSwiftui: ["onSelect"] },
+    ],
+  },
+  {
+    id: "LD-ATTACHMENT-CARD",
+    props: [
+      { name: "kind", webReact: ["kind"], compose: ["kind"], harmonyArkui: ["kind"], iosSwiftui: ["kind"] },
+      { name: "fileName", webReact: ["fileName"], compose: ["fileName"], harmonyArkui: ["fileName"], iosSwiftui: ["fileName"] },
+      { name: "state", webReact: ["state"], compose: ["state"], harmonyArkui: ["state", "attachmentState"], iosSwiftui: ["state"] },
+      { name: "onRetry", webReact: ["onRetry"], compose: ["onRetry"], harmonyArkui: ["onRetry"], iosSwiftui: ["onRetry"] },
+    ],
+  },
+  {
+    id: "LD-INLINE-CONFIRM",
+    props: [
+      { name: "message", webReact: ["message"], compose: ["message"], harmonyArkui: ["message"], iosSwiftui: ["message"] },
+      { name: "destructive", webReact: ["destructive"], compose: ["destructive"], harmonyArkui: ["destructive"], iosSwiftui: ["destructive"] },
+      { name: "onConfirm", webReact: ["onConfirm"], compose: ["onConfirm"], harmonyArkui: ["onConfirm"], iosSwiftui: ["onConfirm"] },
+      { name: "onCancel", webReact: ["onCancel"], compose: ["onCancel"], harmonyArkui: ["onCancel"], iosSwiftui: ["onCancel"] },
+    ],
+  },
+  {
+    id: "LD-ACTIVITY-ROW",
+    props: [
+      { name: "title", webReact: ["title"], compose: ["title"], harmonyArkui: ["title"], iosSwiftui: ["title"] },
+      { name: "metaText", webReact: ["metaText"], compose: ["metaText"], harmonyArkui: ["metaText"], iosSwiftui: ["metaText"] },
+      { name: "excerpt", webReact: ["excerpt"], compose: ["excerpt"], harmonyArkui: ["excerpt"], iosSwiftui: ["excerpt"] },
+      { name: "unread", webReact: ["unread"], compose: ["unread"], harmonyArkui: ["unread"], iosSwiftui: ["unread"] },
+    ],
+  },
+  {
+    id: "LD-QUICK-TILE",
+    props: [
+      { name: "title", webReact: ["title"], compose: ["title"], harmonyArkui: ["title"], iosSwiftui: ["title"] },
+      { name: "icon", webReact: ["icon"], compose: ["icon", "iconName"], harmonyArkui: ["icon", "iconName"], iosSwiftui: ["icon", "iconName"] },
+      { name: "locked", webReact: ["locked"], compose: ["locked"], harmonyArkui: ["locked"], iosSwiftui: ["locked"] },
+      { name: "accented", webReact: ["accented"], compose: ["accented"], harmonyArkui: ["accented"], iosSwiftui: ["accented"] },
+    ],
+  },
+  {
+    id: "LD-SHORTCUT-GUIDE",
+    props: [
+      { name: "groups", webReact: ["groups"], compose: ["groups"], harmonyArkui: ["groups"], iosSwiftui: ["groups"] },
+      { name: "columns", webReact: ["columns"], compose: ["columns"], harmonyArkui: ["columns"], iosSwiftui: ["columns"] },
+    ],
+  },
+];
+
+/**
+ * Verifies cross-platform prop parity for registered components against `contracts`.
+ * Only evaluates components present in `registry.components` with existing source files.
+ */
+export function checkCrossPlatformPropParity(rootDir, registry, contracts = CROSS_PLATFORM_PROP_CONTRACTS) {
+  const violations = [];
+  const byId = new Map((registry.components || []).map((c) => [c.id, c]));
+  const fileCache = new Map();
+  const readCached = (abs) => {
+    if (!fileCache.has(abs)) fileCache.set(abs, fs.readFileSync(abs, "utf8"));
+    return fileCache.get(abs);
+  };
+
+  for (const spec of contracts) {
+    const comp = byId.get(spec.id);
+    if (!comp) continue;
+
+    const extracted = {};
+    for (const platform of ["webReact", "compose", "harmonyArkui", "iosSwiftui"]) {
+      const pInfo = comp.platforms?.[platform];
+      if (!pInfo?.sourcePath || !pInfo?.symbol) continue;
+      const abs = path.join(rootDir, pInfo.sourcePath);
+      if (!fs.existsSync(abs)) continue;
+      const src = readCached(abs);
+      if (platform === "webReact") {
+        extracted.webReact = new Set(
+          (comp.props || []).map((p) => p.replace(/\?$/, ""))
+        );
+      } else if (platform === "compose") {
+        extracted.compose = extractKotlinParamsFromSource(src, pInfo.symbol);
+      } else if (platform === "harmonyArkui") {
+        extracted.harmonyArkui = extractArkStructPropsFromSource(src, pInfo.symbol);
+      } else if (platform === "iosSwiftui") {
+        extracted.iosSwiftui = extractSwiftInitParamsFromSource(src, pInfo.symbol);
+      }
+    }
+
+    for (const propContract of spec.props) {
+      for (const platform of ["webReact", "compose", "harmonyArkui", "iosSwiftui"]) {
+        const accepted = propContract[platform];
+        const actualSet = extracted[platform];
+        if (!accepted || !actualSet) continue;
+        if (!accepted.some((name) => actualSet.has(name))) {
+          violations.push({
+            rule: "Cross-Platform Parity",
+            code: "CROSS_PLATFORM_PROP_DRIFT",
+            severity: "error",
+            file: comp.platforms[platform].sourcePath,
+            line: 1,
+            message: `${spec.id} (${platform} ${comp.platforms[platform].symbol}) missing contracted prop "${propContract.name}" (expected one of: ${accepted.join(" | ")})`,
+          });
+        }
+      }
+    }
+  }
+  return violations;
+}
+
 function walkFiles(dir, exts) {
   const out = [];
   if (!fs.existsSync(dir)) return out;
@@ -250,7 +948,7 @@ export function scanWebSource(rel, rawSource) {
     }
   }
 
-  // Redline #4: Verify banner must never reference danger tokens OR route verify CTA button to brand-accent `primary`
+  // Redline #4: Verify banner & UploadStatusBar needsVerify must never reference danger tokens OR route CTA to primary
   if (base === "LindoStatusFeedback.tsx") {
     const verifyBlock = /verify\s*:\s*\{[\s\S]*?\}/m.exec(text);
     if (verifyBlock && /--lindo-danger/.test(verifyBlock[0])) {
@@ -261,9 +959,33 @@ export function scanWebSource(rel, rawSource) {
       add("Redline #4", "WEB_VERIFY_CTA_PRIMARY_FORBIDDEN", verifyPrimary.index, "Verify banner CTA button must use neutral 'tonal' variant, never brand-accent 'primary' (turns red under IDEAL_RED)");
     }
   }
+  if (base === "LindoUploadStatusBar.tsx") {
+    const nvBlock = /["']needsVerify["'][\s\S]{0,260}/m.exec(text);
+    if (nvBlock && /--lindo-danger/.test(nvBlock[0])) {
+      add("Redline #4", "WEB_UPLOAD_VERIFY_RED_FORBIDDEN", nvBlock.index, "UploadStatusBar needsVerify must use --lindo-verify-tint / --lindo-verify-bg, never --lindo-danger");
+    }
+    const nvPrimary = /status\s*===\s*["']needsVerify["']\s*\?\s*["']primary["']/.exec(text);
+    if (nvPrimary) {
+      add("Redline #4", "WEB_UPLOAD_VERIFY_CTA_PRIMARY_FORBIDDEN", nvPrimary.index, "UploadStatusBar needsVerify CTA must use 'tonal', never brand-accent 'primary'");
+    }
+  }
 
-  // Redline #5: Banned fixed height black holes on inputs/modals
-  const fixedHeightRe = /\b(?:h-\[34px\]|h-\[620px\])(?=$|[\s"'`}])/g;
+  // Tree-shaking guardrail (anti-R2): LINDO_ICONS lookup map may ONLY be referenced in LindoIcon.tsx
+  if (base !== "LindoIcon.tsx" && !rel.endsWith(".css")) {
+    const iconsMapRe = /\bLINDO_ICONS\b/g;
+    let im;
+    while ((im = iconsMapRe.exec(text)) !== null) {
+      add(
+        "Tree-Shake",
+        "WEB_LINDO_ICONS_OUTSIDE_ALLOWLIST",
+        im.index,
+        "Direct LINDO_ICONS import/reference outside LindoIcon.tsx defeats tree-shaking (68 KB); use LindoIconSvg + per-icon spec from tokens/iconSpecs.ts"
+      );
+    }
+  }
+
+  // Redline #5: Banned fixed height black holes on inputs/modals (do NOT false-positive on `min-h-[34px]` / `max-h-[620px]`)
+  const fixedHeightRe = /(?<![a-zA-Z0-9_-])(?:h-\[34px\]|h-\[620px\])(?=$|[\s"'`}])/g;
   let fhm;
   while ((fhm = fixedHeightRe.exec(text)) !== null) {
     add("Redline #5", "FIXED_HEIGHT_BLACK_HOLE", fhm.index, `Banned fixed height ${fhm[0]} detected; use min-h-* / max-h-* for 5-tier font scale compatibility`);
@@ -318,11 +1040,27 @@ export function scanComposeSource(rel, rawSource) {
     });
   };
 
-  // Redline #1: Raw Material AlertDialog / ModalBottomSheet
+  // Redline #1: Raw Material AlertDialog / ModalBottomSheet & unstyled DropdownMenu
   for (const re of [/\bAlertDialog\s*\(/g, /\bModalBottomSheet\s*\(/g]) {
     let m;
     while ((m = re.exec(text)) !== null) {
       add("Redline #1", "COMPOSE_RAW_MATERIAL_OVERLAY", m.index, "Raw Material AlertDialog/ModalBottomSheet detected; wrap with LindoModalShell/LindoBottomSheet");
+    }
+  }
+  {
+    const ddRe = /\bDropdownMenu\s*\(/g;
+    let dm;
+    while ((dm = ddRe.exec(text)) !== null) {
+      const openIdx = text.indexOf("(", dm.index + dm[0].length - 1);
+      const block = extractBalancedBlock(text, openIdx, "(", ")");
+      if (block && (!/\bshape\s*=/.test(block.inner) || !/\bcontainerColor\s*=/.test(block.inner))) {
+        add(
+          "Redline #1",
+          "COMPOSE_DROPDOWN_MISSING_STYLE",
+          dm.index,
+          "Compose DropdownMenu must explicitly pass `shape =` and `containerColor =` tokens (never Material default surface/radius)"
+        );
+      }
     }
   }
 
@@ -346,7 +1084,7 @@ export function scanComposeSource(rel, rawSource) {
     }
   }
 
-  // Redline #4: Verify status banner must never reference danger tokens OR route verify CTA to PRIMARY
+  // Redline #4: Verify status banner & UploadStatusBar NEEDS_VERIFY must never use danger tokens or PRIMARY CTA
   if (base === "LindoStatusFeedback.kt") {
     const verifyLine = /LindoStatusKind\.VERIFY\s*->[^\n]+/.exec(text);
     if (verifyLine && /\.danger\b|\.dangerBg\b/.test(verifyLine[0])) {
@@ -355,6 +1093,16 @@ export function scanComposeSource(rel, rawSource) {
     const verifyPrimary = /kind\s*==\s*LindoStatusKind\.VERIFY[\s\S]{0,60}LindoButtonVariant\.PRIMARY/.exec(text);
     if (verifyPrimary) {
       add("Redline #4", "COMPOSE_VERIFY_CTA_PRIMARY_FORBIDDEN", verifyPrimary.index, "Compose VERIFY banner CTA button must use TONAL, never brand-accent PRIMARY (turns red under IDEAL_RED)");
+    }
+  }
+  if (base === "LindoUploadStatusBar.kt") {
+    const nvLine = /LindoUploadStatus\.NEEDS_VERIFY\s*->[^\n]+/.exec(text);
+    if (nvLine && /\.danger\b|\.dangerBg\b/.test(nvLine[0])) {
+      add("Redline #4", "COMPOSE_UPLOAD_VERIFY_RED_FORBIDDEN", nvLine.index, "Compose UploadStatusBar NEEDS_VERIFY must never use danger tokens");
+    }
+    const nvPrimary = /status\s*==\s*LindoUploadStatus\.NEEDS_VERIFY[\s\S]{0,80}LindoButtonVariant\.PRIMARY/.exec(text);
+    if (nvPrimary) {
+      add("Redline #4", "COMPOSE_UPLOAD_VERIFY_CTA_PRIMARY_FORBIDDEN", nvPrimary.index, "Compose UploadStatusBar NEEDS_VERIFY CTA must use TONAL, never PRIMARY");
     }
   }
 
@@ -415,7 +1163,7 @@ export function scanArkSource(rel, rawSource) {
     });
   };
 
-  // ArkTS Strict Typing
+  // ArkTS Strict Typing & anti-R4 rules
   for (const [re, code, kw] of [
     [/:\s*any\b/g, "ARKTS_FORBIDDEN_ANY", "any"],
     [/:\s*unknown\b/g, "ARKTS_FORBIDDEN_UNKNOWN", "unknown"],
@@ -423,6 +1171,52 @@ export function scanArkSource(rel, rawSource) {
     let m;
     while ((m = re.exec(text)) !== null) {
       add("ArkTS Strict", code, m.index, `Forbidden '${kw}' type annotation detected in strict ArkTS`);
+    }
+  }
+  {
+    const optPropRe = /@Prop\b[^\n;]*?\b[a-zA-Z_][a-zA-Z0-9_]*\s*\?:/g;
+    let opm;
+    while ((opm = optPropRe.exec(text)) !== null) {
+      add("ArkTS Strict", "ARKUI_OPTIONAL_PROP_SYNTAX", opm.index, "Strict ArkTS forbids optional `@Prop x?: T` syntax; provide explicit non-optional default value");
+    }
+  }
+  if (base !== "LindoExtensibility.ets") {
+    const siRe = /\bsetInterval\s*\(/g;
+    let sim;
+    while ((sim = siRe.exec(text)) !== null) {
+      add("ArkTS Strict", "ARKUI_SET_INTERVAL_FORBIDDEN", sim.index, "Per-instance setInterval() is forbidden in ArkUI components; subscribe to LindoSharedMotionTicker");
+    }
+  }
+  {
+    const bsRe = /\.bindSheet\s*\(/g;
+    let bsm;
+    while ((bsm = bsRe.exec(text)) !== null) {
+      const openIdx = text.indexOf("(", bsm.index + bsm[0].length - 1);
+      const block = extractBalancedBlock(text, openIdx, "(", ")");
+      if (block && !/\bblurStyle\s*:\s*BlurStyle\.NONE\b/.test(block.inner)) {
+        add(
+          "Redline #6",
+          "ARKUI_BINDSHEET_MISSING_BLUR_NONE",
+          bsm.index,
+          "Every HarmonyOS .bindSheet(...) must explicitly specify `blurStyle: BlurStyle.NONE` (Redline #6)"
+        );
+      }
+    }
+  }
+  {
+    const rrRe = /\.responseRegion\s*\(/g;
+    let rrm;
+    while ((rrm = rrRe.exec(text)) !== null) {
+      const openIdx = text.indexOf("(", rrm.index + rrm[0].length - 1);
+      const block = extractBalancedBlock(text, openIdx, "(", ")");
+      if (block && /\bx\s*:\s*-\d/.test(block.inner)) {
+        add(
+          "ArkUI HitTarget",
+          "ARKUI_NEGATIVE_X_RESPONSE_REGION",
+          rrm.index,
+          "Negative horizontal `.responseRegion({ x: -N })` bleeds into adjacent sibling hit targets; use minWidth >= 44vp container instead"
+        );
+      }
     }
   }
 
@@ -454,7 +1248,7 @@ export function scanArkSource(rel, rawSource) {
     }
   }
 
-  // Redline #4: Verify status banner must never reference danger tokens
+  // Redline #4: Verify status banner & UploadStatusBar needsVerify must never reference danger tokens
   if (base === "LindoStatusFeedback.ets") {
     const verifyCase = /case\s+['"]verify['"]\s*:[\s\S]{0,220}return[\s\S]{0,160};/.exec(text);
     if (verifyCase && /\.danger\b|\.dangerBg\b/.test(verifyCase[0])) {
@@ -463,6 +1257,16 @@ export function scanArkSource(rel, rawSource) {
     const verifyPrimary = /kind\s*===\s*['"]verify['"]\s*\?\s*['"]primary['"]/.exec(text);
     if (verifyPrimary) {
       add("Redline #4", "ARKUI_VERIFY_CTA_PRIMARY_FORBIDDEN", verifyPrimary.index, "ArkUI verify banner CTA button must use 'tonal', never brand-accent 'primary' (turns red under IDEAL_RED)");
+    }
+  }
+  if (base === "LindoUploadStatusBar.ets") {
+    const nvCase = /['"]needsVerify['"][\s\S]{0,240}/.exec(text);
+    if (nvCase && /\.danger\b|\.dangerBg\b/.test(nvCase[0])) {
+      add("Redline #4", "ARKUI_UPLOAD_VERIFY_RED_FORBIDDEN", nvCase.index, "ArkUI UploadStatusBar needsVerify must never use danger tokens");
+    }
+    const nvPrimary = /status\s*===\s*['"]needsVerify['"]\s*\?\s*['"]primary['"]/.exec(text);
+    if (nvPrimary) {
+      add("Redline #4", "ARKUI_UPLOAD_VERIFY_CTA_PRIMARY_FORBIDDEN", nvPrimary.index, "ArkUI UploadStatusBar needsVerify CTA must use 'tonal', never 'primary'");
     }
   }
 
@@ -511,6 +1315,25 @@ export function scanSwiftSource(rel, rawSource) {
     });
   };
 
+  // Anti-R5 SwiftUI strict guards: 0 AnyView, 0 empty accessibilityIdentifier, 0 Color(lindoHex:) outside Tokens/
+  {
+    const anyViewRe = /\bAnyView\b/g;
+    let avm;
+    while ((avm = anyViewRe.exec(text)) !== null) {
+      add("SwiftUI Strict", "SWIFTUI_FORBIDDEN_ANYVIEW", avm.index, "AnyView type erasure is forbidden in LindoUI; use @ViewBuilder generics instead");
+    }
+    const emptyA11yRe = /\.accessibilityIdentifier\s*\(\s*(?:""|[^)]*\?\?\s*"")\s*\)/g;
+    let eam;
+    while ((eam = emptyA11yRe.exec(text)) !== null) {
+      add("SwiftUI Strict", "SWIFTUI_EMPTY_ACCESSIBILITY_ID", eam.index, "Empty `.accessibilityIdentifier(\"\")` or `?? \"\"` fallback breaks XCTest; attach identifier only when non-empty");
+    }
+    const hexOutsideTokensRe = /\bColor\s*\(\s*lindoHex\s*:/g;
+    let htm;
+    while ((htm = hexOutsideTokensRe.exec(text)) !== null) {
+      add("Redline #3", "SWIFTUI_HARDCODED_HEX_OUTSIDE_TOKENS", htm.index, "Hardcoded `Color(lindoHex:)` is forbidden outside Tokens/; use semantic theme.palette tokens");
+    }
+  }
+
   // Redline #1: Raw SwiftUI system alert / confirmationDialog (must use LindoModalShell / LindoBottomSheet)
   for (const re of [/\.alert\s*\(/g, /\.confirmationDialog\s*\(/g]) {
     let m;
@@ -539,7 +1362,7 @@ export function scanSwiftSource(rel, rawSource) {
     }
   }
 
-  // Redline #4: Verify banner must never reference danger tokens OR route verify CTA to .primary
+  // Redline #4: Verify banner & UploadStatusBar .needsVerify must never reference danger tokens OR route CTA to .primary
   if (base === "LindoStatusFeedback.swift") {
     const verifyCase = /case\s+\.verify\s*:[^\n]+/.exec(text);
     if (verifyCase && /\.danger\b|\.dangerBg\b/.test(verifyCase[0])) {
@@ -548,6 +1371,16 @@ export function scanSwiftSource(rel, rawSource) {
     const verifyPrimary = /kind\s*==\s*\.verify\s*\?\s*\.primary\b/.exec(text);
     if (verifyPrimary) {
       add("Redline #4", "SWIFTUI_VERIFY_CTA_PRIMARY_FORBIDDEN", verifyPrimary.index, "SwiftUI .verify banner CTA button must use .tonal, never brand-accent .primary (turns red under IDEAL_RED)");
+    }
+  }
+  if (base === "LindoUploadStatusBar.swift") {
+    const nvCase = /case\s+\.needsVerify\s*:[^\n]+/.exec(text);
+    if (nvCase && /\.danger\b|\.dangerBg\b/.test(nvCase[0])) {
+      add("Redline #4", "SWIFTUI_UPLOAD_VERIFY_RED_FORBIDDEN", nvCase.index, "SwiftUI UploadStatusBar .needsVerify must never use danger tokens");
+    }
+    const nvPrimary = /status\s*==\s*\.needsVerify\s*\?\s*\.primary\b/.exec(text);
+    if (nvPrimary) {
+      add("Redline #4", "SWIFTUI_UPLOAD_VERIFY_CTA_PRIMARY_FORBIDDEN", nvPrimary.index, "SwiftUI UploadStatusBar .needsVerify CTA must use .tonal, never .primary");
     }
   }
 
@@ -578,6 +1411,39 @@ export function scanSwiftSource(rel, rawSource) {
   }
 
   return violations;
+}
+
+const WEB_INTERNAL_COMPANION_EXPORTS = new Set([
+  "LindoErrorBoundary",
+  "LindoIconSvg",
+  "LindoButtonBase",
+  "LindoIconSvgButton",
+  "LindoBottomOverlayStack",
+  "LindoBoostStrip",
+]);
+
+/** Reverse-discovery guard: flags any exported `Lindo*` component in web-react/src/index.ts missing from component-registry.json. */
+export function findUnregisteredWebExports(webBarrelSrc, registry) {
+  const registeredWebSymbols = new Set(
+    (registry?.components || []).map((c) => c.platforms?.webReact?.symbol).filter(Boolean)
+  );
+  const unregistered = [];
+  const seen = new Set();
+  const cleanSrc = stripTsCommentsPreservingStringsAndLines(webBarrelSrc);
+  for (const m of cleanSrc.matchAll(/export\s*\{([^}]+)\}\s*from\s*["'][^"']+["']/g)) {
+    const startLine = cleanSrc.slice(0, m.index).split("\n").length;
+    for (const part of m[1].split(",")) {
+      const trimmed = part.trim();
+      if (!trimmed || /^type\s+/.test(trimmed) || /\s+as\s+/.test(trimmed)) continue;
+      if (!/^Lindo[A-Z][A-Za-z0-9]*$/.test(trimmed)) continue;
+      if (seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      if (!registeredWebSymbols.has(trimmed) && !WEB_INTERNAL_COMPANION_EXPORTS.has(trimmed)) {
+        unregistered.push({ symbol: trimmed, line: startLine });
+      }
+    }
+  }
+  return unregistered;
 }
 
 export function runGuard(rootDir = ROOT) {
@@ -733,6 +1599,20 @@ export function runGuard(rootDir = ROOT) {
     check("tokens.captionMinSize", foundation.typography.roles.caption.size >= 11.5, "caption size must be >= 11.5", "tokens/foundation.tokens.json");
     check("tokens.mobileMinHitTarget", foundation.hitTarget.mobileMin >= 44, "mobile minimum hit target must be >= 44", "tokens/foundation.tokens.json");
     check("tokens.fontScalePresets.count", foundation.typography.fontScalePresets.length === 5, "expected 5 font scale presets", "tokens/foundation.tokens.json");
+    const z = foundation.zIndex;
+    check(
+      "tokens.zIndex.layering",
+      z.base < z.sticky &&
+        z.sticky < z.floatingBar &&
+        z.floatingBar < z.popover &&
+        z.popover < z.sheet &&
+        z.sheet < z.modal &&
+        z.modal < z.windowControls &&
+        z.windowControls < z.lightbox &&
+        z.lightbox < z.toast,
+      `expected monotonic zIndex ladder modal(${z.modal}) < windowControls(${z.windowControls}) < lightbox(${z.lightbox}) < toast(${z.toast})`,
+      "tokens/foundation.tokens.json"
+    );
   }
 
   if (iconsSource) {
@@ -791,10 +1671,15 @@ export function runGuard(rootDir = ROOT) {
     const ids = new Set();
     check(
       "registry.nonEmpty",
-      Array.isArray(registry.components) && registry.components.length >= 60,
-      `expected >= 60 registered components, got ${registry.components?.length ?? 0}`,
+      Array.isArray(registry.components) && registry.components.length >= 99,
+      `expected >= 99 registered components, got ${registry.components?.length ?? 0}`,
       "specs/component-registry.json"
     );
+    const webBarrelPath = path.join(rootDir, "packages/web-react/src/index.ts");
+    const arkBarrelPath = path.join(rootDir, "packages/harmony-arkui/Index.ets");
+    const webBarrelSrc = fs.existsSync(webBarrelPath) ? fs.readFileSync(webBarrelPath, "utf8") : "";
+    const arkBarrelSrc = fs.existsSync(arkBarrelPath) ? fs.readFileSync(arkBarrelPath, "utf8") : "";
+
     for (const c of registry.components || []) {
       if (ids.has(c.id)) {
         registryErrors++;
@@ -843,6 +1728,30 @@ export function runGuard(rootDir = ROOT) {
           });
         }
       }
+      const webSym = c.platforms?.webReact?.symbol;
+      if (webSym && webBarrelSrc && !new RegExp(`\\b${webSym}\\b`).test(webBarrelSrc)) {
+        registryErrors++;
+        violations.push({
+          rule: "Registry",
+          code: "REGISTRY_BARREL_MISSING_EXPORT",
+          severity: "error",
+          file: "packages/web-react/src/index.ts",
+          line: 1,
+          message: `component ${c.id} symbol ${webSym} missing from packages/web-react/src/index.ts`,
+        });
+      }
+      const arkSym = c.platforms?.harmonyArkui?.symbol;
+      if (arkSym && arkBarrelSrc && !new RegExp(`\\b${arkSym}\\b`).test(arkBarrelSrc)) {
+        registryErrors++;
+        violations.push({
+          rule: "Registry",
+          code: "REGISTRY_BARREL_MISSING_EXPORT",
+          severity: "error",
+          file: "packages/harmony-arkui/Index.ets",
+          line: 1,
+          message: `component ${c.id} symbol ${arkSym} missing from packages/harmony-arkui/Index.ets`,
+        });
+      }
       if (!ZERO_PROP_COMPONENT_ALLOWLIST.has(c.id) && (!Array.isArray(c.props) || c.props.length === 0)) {
         registryErrors++;
         violations.push({
@@ -866,6 +1775,27 @@ export function runGuard(rootDir = ROOT) {
         });
       }
     }
+    const unregisteredWeb = webBarrelSrc ? findUnregisteredWebExports(webBarrelSrc, registry) : [];
+    for (const item of unregisteredWeb) {
+      registryErrors++;
+      violations.push({
+        rule: "Registry",
+        code: "REGISTRY_UNREGISTERED_WEB_EXPORT",
+        severity: "error",
+        file: "packages/web-react/src/index.ts",
+        line: item.line,
+        message: `exported Web component "${item.symbol}" is not registered in specs/component-registry.json`,
+      });
+    }
+    check(
+      "registry.reverseDiscoveryWebExports",
+      unregisteredWeb.length === 0,
+      unregisteredWeb.length === 0
+        ? "ok"
+        : `${unregisteredWeb.length} unregistered Web export(s): ${unregisteredWeb.map((u) => u.symbol).join(", ")}`,
+      "packages/web-react/src/index.ts"
+    );
+
     check(`registry.components(${ids.size})`, registryErrors === 0, `${registryErrors} registry error(s)`, "specs/component-registry.json");
     try {
       const liveRegistry = computeEnrichedRegistry(rootDir);
@@ -877,6 +1807,17 @@ export function runGuard(rootDir = ROOT) {
       );
     } catch (err) {
       check("registry.inSyncWithSources", false, err.message, "specs/component-registry.json");
+    }
+
+    if ((registry.components || []).length >= 68) {
+      const parityViolations = checkCrossPlatformPropParity(rootDir, registry);
+      violations.push(...parityViolations);
+      check(
+        "registry.crossPlatformPropParity",
+        parityViolations.length === 0,
+        `${parityViolations.length} cross-platform prop drift error(s)`,
+        "specs/component-registry.json"
+      );
     }
   }
 
@@ -915,10 +1856,17 @@ export function runGuard(rootDir = ROOT) {
     arkui: arkFiles.length,
     swiftui: swiftFiles.length,
   };
+  const staticScanRules = new Set([
+    "ArkTS Strict",
+    "ArkUI HitTarget",
+    "KMP Purity",
+    "SwiftUI Strict",
+    "Tree-Shake",
+  ]);
   checks.push({
     name: `redlineScan(web:${scannedCounts.web}, compose:${scannedCounts.compose}, arkui:${scannedCounts.arkui}, swiftui:${scannedCounts.swiftui})`,
     ok:
-      violations.filter((v) => v.rule.startsWith("Redline") || v.rule === "ArkTS Strict" || v.rule === "KMP Purity")
+      violations.filter((v) => v.rule.startsWith("Redline") || staticScanRules.has(v.rule))
         .length === 0,
     detail: "ok",
   });

@@ -102,6 +102,12 @@
     "fastMs": 120,
     "normalMs": 200,
     "sheetMs": 260,
+    "spinnerMs": 720,
+    "refreshSpinMs": 760,
+    "skeletonPulseMs": 900,
+    "brandPulseMs": 1400,
+    "cometSpinMs": 1350,
+    "waveDotMs": 960,
     "easing": "cubic-bezier(0.2, 0, 0, 1)",
     "easingPoints": [0.2, 0.0, 0.0, 1.0]
   },
@@ -112,7 +118,8 @@
     "popover": 1000,
     "sheet": 1100,
     "modal": 1200,
-    "toast": 1300,
-    "lightbox": 1400
+    "windowControls": 1300,
+    "lightbox": 1400,
+    "toast": 1500
   }
 }

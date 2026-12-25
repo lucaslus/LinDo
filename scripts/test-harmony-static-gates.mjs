@@ -305,12 +305,6 @@ function verifySourceAndElfBinaries() {
     'foreground.png',
     'layered_image.json',
     'lindo_mark.png',
-    'lindo_mascot_greeting.png',
-    'lindo_mascot_reading.png',
-    'lindo_mascot_rest.png',
-    'lindo_mascot_retry.png',
-    'lindo_mascot_success.png',
-    'lindo_mascot_waiting.png',
     'linuxdo_mark.svg',
     'mascot_expr_happy.svg',
     'mascot_expr_sleepy.svg',
@@ -318,12 +312,28 @@ function verifySourceAndElfBinaries() {
     'mascot_expr_wink.svg',
     'startIcon.png',
   ];
+  const retiredMediaAssets = [
+    'lindo_mascot_greeting.png',
+    'lindo_mascot_reading.png',
+    'lindo_mascot_rest.png',
+    'lindo_mascot_retry.png',
+    'lindo_mascot_success.png',
+    'lindo_mascot_waiting.png',
+  ];
   const mediaDir = path.join(HARMONY_APP_DIR, 'entry/src/main/resources/base/media');
   for (const asset of requiredMediaAssets) {
     const assetPath = path.join(mediaDir, asset);
     if (!fs.existsSync(assetPath) || fs.statSync(assetPath).size <= 0) {
       throw new Error(
         `Missing generated Harmony media resource: entry/src/main/resources/base/media/${asset} (run python3 scripts/sync-harmony-assets.py)`
+      );
+    }
+  }
+  for (const retired of retiredMediaAssets) {
+    const retiredPath = path.join(mediaDir, retired);
+    if (fs.existsSync(retiredPath)) {
+      throw new Error(
+        `Retired full-body mascot PNG must not exist in Harmony media resources: entry/src/main/resources/base/media/${retired}`
       );
     }
   }

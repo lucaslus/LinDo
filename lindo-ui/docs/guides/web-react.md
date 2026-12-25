@@ -1,7 +1,7 @@
 # Web / Desktop 使用指南（`@lindo/ui-react`）
 
 - **目标端**：macOS / Windows / Linux（Tauri 2 + React 19 + TypeScript + Tailwind CSS v4）
-- **包路径**：[`packages/web-react`](../../packages/web-react)
+- **包路径**：[`packages/web-react`](../../packages/web-react)（全量 **99 件规范组件** + **157 枚树摇矢量图标** + `lindo-rich-content.css` 富文本样式契约）
 - **依赖策略**：零重第三方 UI 库依赖，仅依赖 `react` / `react-dom` + Tailwind CSS v4 + 自动生成的 `tokens.css` / `tokens.ts`。
 
 ---
@@ -14,6 +14,8 @@
 /* 宿主应用主样式文件（例如 src/index.css） */
 @import "tailwindcss";
 @import "@lindo/ui-react/styles.css";
+/* 若需渲染帖子富文本（Callout / 表格 / Diff / 任务列表 / 投票预览），可选引入： */
+/* @import "@lindo/ui-react/rich-content.css"; */
 
 /* 按实际接入方式二选一： */
 /* 1) Monorepo / Workspace 源码直连 */
@@ -78,9 +80,9 @@ export function AppRoot({ children }: { children: React.ReactNode }) {
 
 ## 4. 桌面端工程守则与无障碍契约
 
-1. **Portal 规则**：所有 `position: fixed` 浮层（`LindoModalShell`、`LindoBottomSheet`、`LindoPopoverMenu`、`LindoToastHost`、`LindoSelectionQuoteBar`、`LindoImageLightbox`）均通过 `createPortal(..., document.body)` 挂载；静止状态的分栏容器绝不保留 `transform` 或 `contain: layout | paint`。
-2. **焦点陷阱与嵌套 Escape 隔离**：`LindoModalShell`、`LindoBottomSheet`、`LindoImageLightbox` 内置顶层浮层栈，按 `Escape` 只关闭最顶层弹层，自动锁定页面滚动并在关闭后恢复触发焦点。
-3. **IME 组字拦截**：所有输入框（`LindoInput` / `LindoSearchInput` / `LindoTextArea` / `LindoCommandSearch` / `LindoBoostComposer`）均通过 `isImeComposing(e)` 拦截中文输入法选词回车。
+1. **Portal 与 Z-Index 豁免规则**：所有 `position: fixed` 浮层（`LindoModalShell`、`LindoBottomSheet`、`LindoPopoverMenu`、`LindoToastHost`、`LindoSelectionQuoteBar`、`LindoImageLightbox`、`LindoActionSheet`、`LindoSuggestionStrip`）均通过 `createPortal(..., document.body)` 挂载；桌面端无边框窗口按钮与 `LindoToastHost` 标记 `data-lindo-inert-exempt="true"` 且严格分层（`modal: 1200 < windowControls: 1300 < lightbox: 1400 < toast: 1500`）；静止状态分栏容器绝不保留 `transform` 或 `contain: layout | paint`。
+2. **焦点陷阱、WebKitGTK 守卫与嵌套 Escape 隔离**：`LindoModalShell`、`LindoBottomSheet`、`LindoImageLightbox` 内置顶层浮层栈，按 `Escape` 只关闭最顶层弹层，自动锁定页面滚动并在关闭后恢复触发焦点；`supportsLindoViewTransition()` 在 Linux WebKitGTK 下自动回退瞬时切换（规避 WebKit #324730）。
+3. **IME 组字拦截与树摇纯度**：所有输入框（`LindoInput` / `LindoSearchInput` / `LindoTextArea` / `LindoCommandSearch` / `LindoBoostComposer` / `LindoChatComposerBar` / `LindoTagMultiInput` / `LindoInTopicFindBar`）均通过 `isImeComposing(e)` 拦截中文输入法选词回车；固定图标组件严格使用 `LindoIconSvg` + 单图标 Spec（零 `LINDO_ICONS` 全表导入）。
 4. **错误边界与测试定位**：使用 `LindoErrorBoundary` 包裹复杂业务区域；核心交互组件支持 `data-testid` / `testId` 透传以便 Playwright 与 Agent 自动化自证。
 
 ---

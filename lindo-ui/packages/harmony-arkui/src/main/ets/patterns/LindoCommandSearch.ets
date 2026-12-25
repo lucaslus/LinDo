@@ -62,6 +62,9 @@ export struct LindoCommandSearch {
   @Prop showScopeBar: boolean = true;
   @Prop showSortBar: boolean = true;
   @Prop maxCollapsedRecent: number = 6;
+  @Prop hideCloseButton: boolean = true;
+  @Prop ariaLabel: string = '全站搜索';
+  @Prop testId: string = '';
   onDismiss?: () => void = undefined;
   onQueryChange?: (next: string) => void = undefined;
   onSubmitSearch?: (query: string, scope: LindoSearchScope, sort: LindoSearchSort) => void = undefined;
@@ -343,8 +346,10 @@ export struct LindoCommandSearch {
     LindoModalShell({
       open: this.open,
       modalSize: 'search',
-      hideCloseButton: true,
+      hideCloseButton: this.hideCloseButton,
       showHeaderDivider: false,
+      ariaLabel: this.ariaLabel,
+      testId: this.testId,
       content: () => {
         this.searchBody();
       },

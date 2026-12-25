@@ -1065,6 +1065,10 @@ internal fun CommunityTopicReaderPane(
         detail?.tags?.ifEmpty { summary.tags } ?: summary.tags
     }
     val resolvedTitle = detail?.title ?: summary.title
+    val resolvedFancyTitle = detail?.fancyTitle?.takeIf { it.isNotBlank() } ?: summary.fancyTitle
+    val resolvedPlainTitle = remember(resolvedTitle, resolvedFancyTitle) {
+        resolvePlainTopicTitle(resolvedTitle, resolvedFancyTitle)
+    }
     val resolvedCategoryName = detail?.categoryName ?: summary.categoryName
     val pinMetadata = remember(summary, detail, resolvedTitle, resolvedCategoryName, allTopicTags) {
         val opPost = detail?.posts?.firstOrNull { it.postNumber == 1 }
@@ -1832,9 +1836,10 @@ internal fun CommunityTopicReaderPane(
                         .background(palette.cardSurface)
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    // 完整多行话题大标题（不截断，字号与行高贴合官方 Discourse 移动端阅读比例）
-                    Text(
-                        text = resolvedTitle,
+                    // 完整多行话题大标题（不截断，字号与行高贴合官方 Discourse 移动端阅读比例，支持标准与社区自定义表情）
+                    TopicTitleText(
+                        title = resolvedTitle,
+                        fancyTitle = resolvedFancyTitle,
                         fontSize = 19.6f.sp,
                         fontWeight = FontWeight.Bold,
                         lineHeight = 27.0f.sp,
@@ -2257,8 +2262,7 @@ internal fun CommunityTopicReaderPane(
                             state = LinDoMascotState.Empty,
                             compact = true,
                             size = 20.dp,
-                            animate = false,
-                            useIconArtwork = true
+                            animate = false
                         )
                         Spacer(modifier = Modifier.width(7.dp))
                         when {
@@ -2476,8 +2480,7 @@ internal fun CommunityTopicReaderPane(
                         state = mascotState,
                         compact = true,
                         size = 20.dp,
-                        animate = isInPlaceRefreshing || showReaderPullOverlay,
-                        useIconArtwork = true
+                        animate = isInPlaceRefreshing || showReaderPullOverlay
                     )
                     Text(
                         text = pillText,
@@ -2530,7 +2533,7 @@ internal fun CommunityTopicReaderPane(
             isFeedPaneCollapsed = isFeedPaneCollapsed,
             showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
             expandTopBarTitle = expandTopBarTitle,
-            resolvedTitle = resolvedTitle,
+            resolvedTitle = resolvedPlainTitle,
             pinMetadata = pinMetadata,
             filterMode = filterMode,
             hasLoadedDetail = detail != null,

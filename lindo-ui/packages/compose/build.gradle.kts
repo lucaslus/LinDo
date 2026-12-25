@@ -9,7 +9,7 @@ plugins {
 }
 
 group = "do.linux.lindo"
-version = "0.1.0"
+version = "0.4.0"
 
 kotlin {
     androidTarget {

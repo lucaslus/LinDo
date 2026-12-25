@@ -236,7 +236,7 @@ describe("Desktop app icon switching & office remix icons", () => {
         React.createElement(
           DesktopAppIconProvider,
           { value: "bolt_blue" },
-          React.createElement(MascotIllustration, { pose: "waiting", sizePx: 32, className: "lindo-mascot-sway" }),
+          React.createElement(MascotIllustration, { pose: "waiting", sizePx: 32 }),
           React.createElement(MascotIllustration, { pose: "greeting", sizePx: 80 })
         )
       )

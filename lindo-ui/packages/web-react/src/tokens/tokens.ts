@@ -441,7 +441,7 @@ export const LINDO_SURFACES = {
       "inkPrimary": "#ECEEF2",
       "inkBody": "#D4D7DD",
       "inkSecondary": "#949BA8",
-      "inkTertiary": "#7D8492",
+      "inkTertiary": "#7E8593",
       "hairline": "#23262E",
       "hairlineSoft": "#1C1F26",
       "codeBg": "#1A1D22",
@@ -653,6 +653,12 @@ export const LINDO_MOTION = {
   "fastMs": 120,
   "normalMs": 200,
   "sheetMs": 260,
+  "spinnerMs": 720,
+  "refreshSpinMs": 760,
+  "skeletonPulseMs": 900,
+  "brandPulseMs": 1400,
+  "cometSpinMs": 1350,
+  "waveDotMs": 960,
   "easing": "cubic-bezier(0.2, 0, 0, 1)",
   "easingPoints": [
     0.2,
@@ -669,9 +675,14 @@ export const LINDO_Z_INDEX = {
   "popover": 1000,
   "sheet": 1100,
   "modal": 1200,
-  "toast": 1300,
-  "lightbox": 1400
+  "windowControls": 1300,
+  "lightbox": 1400,
+  "toast": 1500
 } as const;
+
+/** Dedicated high-contrast foreground tokens for fixed dark/light media scrims & bright swatches (decoupled from semantic.onDanger). */
+export const LINDO_ON_DARK_INK = "#F8FAFC" as const;
+export const LINDO_ON_LIGHT_INK = "#111827" as const;
 
 export function computeLindoTieredFontScales(rawScale: number): LindoTieredFontScales {
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));

@@ -847,11 +847,28 @@
             true,
             true,
         ));
-        // >=8s on force_direct + active proxy/VPN without tunnel exchange -> triggers bidirectional rescue
+        // >=8s on force_direct + active proxy/VPN while tunnel is still connecting/absent -> triggers bidirectional rescue
         assert!(transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            Some((Duration::from_secs(2), "connecting")),
+            Duration::from_secs(8),
+            true,
+            true,
+            true,
+        ));
+        // Healthy established TLS tunnel gets 14s grace so normal 8-12s Turnstile loads don't false-alarm
+        assert!(!transport.slow_direct_under_vpn_stall(
             &challenged_status,
             Some((Duration::from_secs(2), "established")),
             Duration::from_secs(8),
+            true,
+            true,
+            true,
+        ));
+        assert!(transport.slow_direct_under_vpn_stall(
+            &challenged_status,
+            Some((Duration::from_secs(2), "established")),
+            Duration::from_secs(14),
             true,
             true,
             true,
@@ -3017,5 +3034,315 @@
         assert_eq!(
             calls[0]["allowSyntheticBootstrap"], false,
             "near-expiry silent refresh must disable synthetic bootstrap to reach real Cloudflare /about"
+        );
+    }
+
+    #[test]
+    fn purge_challenged_clearance_strips_cf_preserves_t_blacklists_jar_and_clears_browser() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let engine = BridgeEngine::new(PersistedState::default());
+        engine.state.lock().unwrap().raw_cookies =
+            "_t=keep_t_123; cf_clearance=cf_persisted_old; _forum_session=fs_ok".into();
+        let clear_called = Arc::new(AtomicUsize::new(0));
+        let clear_ref = Arc::clone(&clear_called);
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, _| match method {
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "_t", "value": "keep_t_123", "domain": "linux.do", "hostOnly": true },
+                        { "name": "cf_clearance", "value": "cf_jar_old", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "clearForumClearance" => {
+                    clear_ref.fetch_add(1, Ordering::SeqCst);
+                    Ok(json!(true))
+                }
+                _ => Ok(json!(true)),
+            });
+        let mut initial_jar = std::collections::HashSet::new();
+        rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            engine
+                .purge_challenged_clearance_before_challenge_nav(&mut initial_jar)
+                .await;
+        }));
+
+        assert_eq!(clear_called.load(Ordering::SeqCst), 1);
+        let raw = engine.state.lock().unwrap().raw_cookies.clone();
+        assert!(raw.contains("_t=keep_t_123"), "must preserve _t");
+        assert!(raw.contains("_forum_session=fs_ok"), "must preserve _forum_session");
+        assert!(!raw.contains("cf_clearance="), "must strip cf_clearance from persisted state");
+        assert!(initial_jar.contains("cf_persisted_old"));
+        assert!(initial_jar.contains("cf_jar_old"));
+        let auth = engine.cf_authority.lock().unwrap();
+        assert!(auth.is_challenged("cf_persisted_old"));
+        assert!(auth.is_challenged("cf_jar_old"));
+        assert!(!auth.is_challenged("cf_brand_new"));
+    }
+
+    #[test]
+    fn effective_force_refresh_close_without_pass_arms_15m_reading_sync_snooze() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let events: Arc<StdMutex<Vec<(String, Value)>>> = Arc::new(StdMutex::new(Vec::new()));
+        struct RecordingHost(Arc<StdMutex<Vec<(String, Value)>>>);
+        impl crate::host::CoreHostBackend for RecordingHost {
+            fn emit_json(&self, event: &str, payload: Value) {
+                self.0.lock().unwrap().push((event.to_string(), payload));
+            }
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(RecordingHost(Arc::clone(&events))));
+        let engine = BridgeEngine::new(PersistedState::default());
+        {
+            let rt_guard = engine.inner.lock().unwrap();
+            let mut st = rt_guard.screentrack.lock().unwrap();
+            for _ in 0..3 {
+                st.note_timings_hard_challenge(Some("cf_stale"), "sig_a", 10_000);
+            }
+            assert!(st.reading_sync_verify_needed);
+            st.arm_force_verify();
+        }
+        let hook: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, _| match method {
+                "status" => Ok(json!({
+                    "cancelled": true,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "observedMainFrameChallenge": true
+                })),
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "cf_clearance", "value": "cf_stale", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "evaluate" => Ok(json!({ "state": "challenge" })),
+                _ => Ok(json!(true)),
+            });
+        let res = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook, async {
+            engine
+                .verify_or_login_with_options(&host, false, true, true, true)
+                .await
+        }));
+        assert_eq!(res.unwrap(), false);
+        let snap = engine.reading_sync_status_json();
+        assert_eq!(snap["verifyNeeded"], json!(false));
+        assert!(
+            snap["snoozedUntilMs"].as_i64().unwrap_or(0) > 0,
+            "closing /challenge without pass MUST arm 15m unresolved reading-sync snooze instead of clearing unresolved state up front"
+        );
+    }
+
+    #[test]
+    fn close_time_salvage_commits_verified_clearance_and_excludes_initial_jar_cookie() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct NoopHost;
+        impl crate::host::CoreHostBackend for NoopHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(NoopHost));
+
+        // Case 1: `st.raw_cookies` has NO cf_clearance (`pre_verify_cf = None`), while browser jar
+        // ALREADY contained `cf_preexisting_jar` at open time. User closes without rotating ->
+        // MUST NOT falsely salvage `cf_preexisting_jar`!
+        let engine_no_rot = BridgeEngine::new(PersistedState::default());
+        let hook_no_rot: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, _| match method {
+                "status" => Ok(json!({
+                    "cancelled": true,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "observedMainFrameChallenge": true
+                })),
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "cf_clearance", "value": "cf_preexisting_jar", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "evaluate" => Ok(json!(true)),
+                _ => Ok(json!(true)),
+            });
+        let res_no_rot = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_no_rot, async {
+            engine_no_rot
+                .complete_site_window(&host, SiteWindow::Verification, true, false, None)
+                .await
+        }));
+        assert_eq!(
+            res_no_rot.unwrap(),
+            false,
+            "pre-existing browser jar cf_clearance must not be mis-salvaged when pre_verify_cf is None"
+        );
+
+        // Case 2: Cloudflare minted brand-new `cf_minted_before_close` right before user closed ->
+        // fast `/session/csrf.json` salvage succeeds, advances `verify_pass_epoch`, and skips `/about` reload!
+        let mut init_rot = PersistedState::default();
+        init_rot.raw_cookies = "_t=tok_ok; cf_clearance=cf_old_1".into();
+        let engine_rot = BridgeEngine::new(init_rot);
+        let cookie_calls = Arc::new(AtomicUsize::new(0));
+        let cookie_calls_ref = Arc::clone(&cookie_calls);
+        let nav_urls: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let nav_urls_ref = Arc::clone(&nav_urls);
+        let hook_rot: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, params| match method {
+                "navigate" => {
+                    if let Some(u) = params.get("url").and_then(Value::as_str) {
+                        nav_urls_ref.lock().unwrap().push(u.to_string());
+                    }
+                    Ok(json!(true))
+                }
+                "status" => Ok(json!({
+                    "cancelled": true,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true,
+                    "observedMainFrameChallenge": true
+                })),
+                "cookies" => {
+                    let n = cookie_calls_ref.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        // Opening snapshot inside `run_verify_loop`
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_ok", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_old_1", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    } else {
+                        // Post-close salvage sees freshly minted ticket
+                        Ok(json!({
+                            "cookies": [
+                                { "name": "_t", "value": "tok_ok", "domain": "linux.do", "hostOnly": true },
+                                { "name": "cf_clearance", "value": "cf_minted_before_close", "domain": ".linux.do", "hostOnly": false }
+                            ]
+                        }))
+                    }
+                }
+                "evaluate" => Ok(json!(true)),
+                _ => Ok(json!(true)),
+            });
+        let res_rot = rt.block_on(TEST_NATIVE_CALL_HOOK.scope(hook_rot, async {
+            engine_rot
+                .complete_site_window(&host, SiteWindow::Verification, true, false, None)
+                .await
+        }));
+        assert_eq!(res_rot.unwrap(), true, "freshly minted cf_clearance must be salvaged on close");
+        let auth = engine_rot.cf_authority.lock().unwrap();
+        assert_eq!(auth.incumbent.as_deref(), Some("cf_minted_before_close"));
+        assert!(
+            auth.verify_pass_epoch >= 1,
+            "close-time salvage MUST advance verify_pass_epoch so in-flight requests cannot re-poison fresh ticket"
+        );
+        assert!(
+            !nav_urls.lock().unwrap().iter().any(|u| u.contains("/about")),
+            "fast salvage on clean origin must avoid a redundant 6s /about navigation"
+        );
+    }
+
+    #[test]
+    fn settle_post_challenge_preconfirmed_breaks_403_loop_while_none_resumes_polling() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        struct NoopHost;
+        impl crate::host::CoreHostBackend for NoopHost {
+            fn emit_json(&self, _event: &str, _payload: Value) {}
+            fn open_external_url(&self, _url: &str) -> Result<(), String> {
+                Ok(())
+            }
+            fn bridge_engine(&self) -> Option<Arc<BridgeEngine>> {
+                None
+            }
+        }
+        let host = CoreHostHandle::from_arc(Arc::new(NoopHost));
+        let initial_jar: std::collections::HashSet<String> =
+            ["cf_old".to_string()].into_iter().collect();
+
+        // 1. `preconfirmed_fresh_cf = None`: when `status` still reports 403 challenge, MUST fail-closed -> ResumePolling
+        let engine_none = BridgeEngine::new(PersistedState::default());
+        let hook_403: Arc<dyn Fn(&str, &Value) -> Result<Value, String> + Send + Sync> =
+            Arc::new(move |method, _| match method {
+                "status" => Ok(json!({
+                    "cancelled": false,
+                    "loading": false,
+                    "url": "https://linux.do/challenge",
+                    "mainFrameStatus": 403,
+                    "mainFrameChallenge": true
+                })),
+                "cookies" => Ok(json!({
+                    "cookies": [
+                        { "name": "cf_clearance", "value": "cf_fresh_live", "domain": ".linux.do", "hostOnly": false }
+                    ]
+                })),
+                "evaluate" => Ok(json!(true)),
+                _ => Ok(json!(true)),
+            });
+        let out_none = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_403.clone(), async {
+                engine_none
+                    .settle_post_challenge_origin_404_in_place_with_preconfirmed(
+                        &host,
+                        true,
+                        true,
+                        Instant::now(),
+                        None,
+                        Some("cf_old"),
+                        &initial_jar,
+                        None,
+                    )
+                    .await
+            }))
+            .unwrap();
+        assert!(matches!(out_none, InPlaceSettleOutcome::ResumePolling));
+
+        // 2. `preconfirmed_fresh_cf = Some("cf_fresh_live")`: bypasses 403 loop on `/challenge`,
+        //    commits fresh clearance into `cf_authority`, and completes immediately!
+        let engine_some = BridgeEngine::new(PersistedState::default());
+        let out_some = rt
+            .block_on(TEST_NATIVE_CALL_HOOK.scope(hook_403, async {
+                engine_some
+                    .settle_post_challenge_origin_404_in_place_with_preconfirmed(
+                        &host,
+                        true,
+                        true,
+                        Instant::now(),
+                        None,
+                        Some("cf_old"),
+                        &initial_jar,
+                        Some("cf_fresh_live".to_string()),
+                    )
+                    .await
+            }))
+            .unwrap();
+        assert!(matches!(
+            out_some,
+            InPlaceSettleOutcome::Completed(SiteWindowResult::Completed)
+        ));
+        assert_eq!(
+            engine_some.cf_authority.lock().unwrap().incumbent.as_deref(),
+            Some("cf_fresh_live")
         );
     }

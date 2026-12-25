@@ -53,7 +53,11 @@ import { ApiResult, DiscourseClient, FeedPageResult, NotificationPageResult } fr
 import { ChatRuntimeStore, messageBadgeTotal } from '../core/network/DirectChatUnread';
 import { APP_STORAGE_ECH_READY, EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { EchImageCache } from '../core/network/EchImageCache';
-import { HarmonyLindoWebViewHost } from '../core/network/HarmonyLindoWebViewHost';
+import {
+  APP_STORAGE_BRIDGE_MASK_DARK,
+  APP_STORAGE_BRIDGE_MODAL_VISIBLE,
+  HarmonyLindoWebViewHost,
+} from '../core/network/HarmonyLindoWebViewHost';
 import { LindoDiscourseClient } from '../core/network/LindoDiscourseClient';
 import { NetworkPolicyEngine } from '../core/network/NetworkPolicyEngine';
 import { RichImageItem } from '../core/render/DiscourseRichParser';
@@ -79,6 +83,7 @@ import {
 import { PinnedTopicEntry, PinnedTopicsStore } from '../core/site/PinnedTopicsStore';
 import {
   AppearanceMode,
+  HEAVY_EFFECTS_ENABLED_KEY,
   LIGHTWEIGHT_STYLE_KEY,
   BrandThemeKey,
   ColorSchemePreset,
@@ -178,6 +183,7 @@ struct Index {
   @StorageProp(APP_STORAGE_SYSTEM_DARK) @Watch('rebuildPalette') systemDark: boolean = false;
   @StorageProp(APP_STORAGE_ECH_READY) echReady: boolean = false;
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) appInForeground: boolean = true;
+  @StorageProp(APP_STORAGE_BRIDGE_MODAL_VISIBLE) bridgeModalVisible: boolean = false;
   @StorageLink(APP_STORAGE_PENDING_DEEP_LINK) @Watch('onIncomingDeepLinkChanged') pendingDeepLink: string = '';
 
   // 外观与交互偏好
@@ -204,7 +210,8 @@ struct Index {
   private mediaRecoveryEpochCounter: number = 0;
   private animationPreference: boolean = false;
   private lightweight: boolean = false;
-  @State private enableAnimations: boolean = false;
+  @State private enableAnimations: boolean = true;
+  @State private heavyEffectsEnabled: boolean = false;
   @State private showHomeMotto: boolean = false;
   @State private autoOpenFirstTopic: boolean = false;
   @State private keepOpenTopics: boolean = false;
@@ -360,8 +367,11 @@ struct Index {
   private notificationsAwayFromTop: boolean = false;
   @State private notificationsInitialized: boolean = false;
   @State private notificationsLoadingMore: boolean = false;
+  @State private notificationsLoadMoreError: boolean = false;
   @State private notificationsHasMore: boolean = false;
   @State private notificationsError: string = '';
+  private notificationsScrollTopOnReset: boolean = false;
+  private pmScrollTopOnReset: boolean = false;
   @State private messagesSubTab: MessagesViewTabKey = 'notifications';
   @State private messagesFilter: NotificationFilterKey = 'all';
   private notificationsNextUrl: string = '';
@@ -749,24 +759,36 @@ struct Index {
     if (this.messagesSubTab === 'pm') {
       const stale: boolean = this.leftPmAtMs > 0 && nowMs - this.leftPmAtMs >= 30000;
       this.leftPmAtMs = 0;
-      if (stale) {
+      const inboxUnread: number = this.pmBox === 'inbox' ? this.currentUser.unreadPrivateMessages : 0;
+      const visibleUnreadPm: number = this.countUnreadPmTopicsInInbox();
+      const hasNewUnreadPm: boolean = this.pmBox === 'inbox' && inboxUnread > visibleUnreadPm;
+      const hasAnyUnreadPm: boolean = this.pmBox === 'inbox' && (inboxUnread > 0 || visibleUnreadPm > 0);
+      if (stale || hasNewUnreadPm || hasAnyUnreadPm) {
         this.pmTopSignal += 1;
       }
-      if (!this.pmLoading && (stale || !this.pmInitialized ||
-        (this.pmBox === 'inbox' && this.currentUser.unreadPrivateMessages > this.countUnreadPmTopicsInInbox()))) {
+      if (!this.pmLoading && (stale || !this.pmInitialized || hasNewUnreadPm)) {
+        if (stale || hasNewUnreadPm || hasAnyUnreadPm) {
+          this.pmScrollTopOnReset = true;
+        }
         this.loadPrivateMessages(true);
       }
       return;
     }
     const stale: boolean = this.leftNotificationsAtMs > 0 && nowMs - this.leftNotificationsAtMs >= 30000;
     this.leftNotificationsAtMs = 0;
-    if (stale) {
+    const visibleUnread: number = this.countVisibleUnreadNotifications();
+    const newUnread: boolean = this.currentUser.effectiveUnreadCount > visibleUnread;
+    const hasUnreadToFocus: boolean =
+      this.pendingNotifications || newUnread || this.currentUser.effectiveUnreadCount > 0 || visibleUnread > 0;
+    if (stale || hasUnreadToFocus) {
       this.notificationsTopSignal += 1;
       this.notificationsAwayFromTop = false;
     }
-    const newUnread: boolean = this.currentUser.effectiveUnreadCount > this.countVisibleUnreadNotifications();
-    if (!this.notificationsLoading && (stale || !this.notificationsInitialized ||
-      (!this.notificationsAwayFromTop && newUnread))) {
+    if (!this.notificationsLoading && (stale || !this.notificationsInitialized || this.pendingNotifications || newUnread)) {
+      this.pendingNotifications = false;
+      if (stale || hasUnreadToFocus) {
+        this.notificationsScrollTopOnReset = true;
+      }
       this.loadNotifications(true);
     }
   }
@@ -1432,9 +1454,12 @@ struct Index {
   private rebuildPalette(): void {
     const isDark: boolean = this.appearanceMode === 'dark' ||
       (this.appearanceMode === 'system' && this.systemDark);
-    this.enableAnimations = this.animationPreference && !this.lightweight;
+    this.enableAnimations = !this.lightweight;
+    this.heavyEffectsEnabled = this.animationPreference && !this.lightweight;
     this.palette = buildLinDoPalette(isDark, this.themeKey, this.lightweight, this.colorSchemePreset);
     AppStorage.setOrCreate<boolean>(LIGHTWEIGHT_STYLE_KEY, this.lightweight);
+    AppStorage.setOrCreate<boolean>(HEAVY_EFFECTS_ENABLED_KEY, this.heavyEffectsEnabled);
+    AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_MASK_DARK, isDark);
     EntryAbility.syncSystemBarForDarkMode(isDark);
   }
 
@@ -3916,6 +3941,7 @@ struct Index {
     if (reset) {
       const reqSeq: number = ++this.notifRequestSeq;
       this.notificationsLoadingMore = false;
+      this.notificationsLoadMoreError = false;
       this.notificationsLoading = true;
       this.notificationsError = '';
       this.lastNotifPollMs = Date.now();
@@ -3935,7 +3961,13 @@ struct Index {
         this.notificationsNextUrl = res.data.nextPageUrl;
         this.notificationsHasMore = res.data.nextPageUrl.length > 0;
         this.reconcileUnreadFromNotifications(overlaid);
+        if (this.notificationsScrollTopOnReset) {
+          this.notificationsScrollTopOnReset = false;
+          this.notificationsTopSignal += 1;
+          this.notificationsAwayFromTop = false;
+        }
       } else {
+        this.notificationsScrollTopOnReset = false;
         this.notificationsError = res.errorMessage;
       }
       return;
@@ -3945,6 +3977,7 @@ struct Index {
     }
     const reqSeq: number = ++this.notifRequestSeq;
     this.notificationsLoadingMore = true;
+    this.notificationsLoadMoreError = false;
     const res: ApiResult<NotificationPageResult> = await DiscourseClient.fetchNotificationsPage(this.notificationsNextUrl, false);
     if (reqSeq !== this.notifRequestSeq || sessSeq !== this.accountSessionSeq) {
       return;
@@ -3971,9 +4004,13 @@ struct Index {
       this.notificationsNextUrl = res.data.nextPageUrl;
       this.notificationsHasMore = addedCount > 0 && res.data.nextPageUrl.length > 0;
     } else if (res.challengeRequired) {
+      this.notificationsLoadMoreError = true;
       this.showToast('触发站点安全确认，请下拉刷新并完成验证');
     } else if (res.errorMessage.length > 0) {
+      this.notificationsLoadMoreError = true;
       this.showToast(res.errorMessage);
+    } else {
+      this.notificationsLoadMoreError = true;
     }
   }
 
@@ -4027,8 +4064,8 @@ struct Index {
     const sessSeq: number = this.accountSessionSeq;
     if (reset) {
       this.pmPage = 0;
-      this.pmError = '';
     }
+    this.pmError = '';
     this.pmLoading = true;
     const targetPage: number = reset ? 0 : this.pmPage;
     const res: ApiResult<FeedPageResult> = await DiscourseClient.fetchPrivateMessages(
@@ -4065,13 +4102,20 @@ struct Index {
       if (reset && this.pmBox === 'inbox') {
         this.reconcileUnreadFromPmInbox();
       }
+      if (reset && this.pmScrollTopOnReset) {
+        this.pmScrollTopOnReset = false;
+        this.pmTopSignal += 1;
+      }
     } else if (res.challengeRequired) {
+      this.pmScrollTopOnReset = false;
       if (!reset) {
+        this.pmError = '触发站点安全确认，请下拉刷新并完成验证';
         this.showToast('触发站点安全确认，请下拉刷新并完成验证');
       } else {
         this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
       }
     } else {
+      this.pmScrollTopOnReset = false;
       this.pmError = res.errorMessage;
     }
   }
@@ -4944,6 +4988,7 @@ struct Index {
     this.hotRequestSeq += 1;
     this.notifRequestSeq += 1;
     this.currentUser = null;
+    this.readingSyncVerifyNeeded = false;
     ReaderDwellReadTracker.clearAll();
     LindoDiscourseClient.clearCache(false);
     // C7: Only clear Rust auth state on genuine logout (`isLogout === true`); during account switch or
@@ -5019,6 +5064,9 @@ struct Index {
     this.notificationsAwayFromTop = false;
     this.notificationsLoading = false;
     this.notificationsLoadingMore = false;
+    this.notificationsLoadMoreError = false;
+    this.notificationsScrollTopOnReset = false;
+    this.pmScrollTopOnReset = false;
     this.notificationsInitialized = false;
     this.notificationsError = '';
     this.messagesSubTab = 'notifications';
@@ -5730,6 +5778,7 @@ struct Index {
           onNotificationPosition: (away: boolean) => { this.notificationsAwayFromTop = away; },
           notificationsInitialized: this.notificationsInitialized,
           notificationsLoadingMore: this.notificationsLoadingMore,
+          notificationsLoadMoreError: this.notificationsLoadMoreError,
           notificationsHasMore: this.notificationsHasMore,
           notificationsError: this.notificationsError,
           pmTopics: this.pmTopics,
@@ -5822,6 +5871,7 @@ struct Index {
           isCompactFeed: this.isCompactFeed,
           wideSplitEnabled: this.wideSplitEnabled,
           enableAnimations: this.enableAnimations,
+          heavyEffectsEnabled: this.heavyEffectsEnabled,
           showHomeMotto: this.showHomeMotto,
           autoOpenFirstTopic: this.autoOpenFirstTopic,
           keepOpenTopics: this.keepOpenTopics,
@@ -5975,7 +6025,8 @@ struct Index {
               return;
             }
             this.animationPreference = val;
-            this.enableAnimations = val;
+            this.heavyEffectsEnabled = val && !this.lightweight;
+            AppStorage.setOrCreate<boolean>(HEAVY_EFFECTS_ENABLED_KEY, this.heavyEffectsEnabled);
             SessionStore.saveEnableAnimations(val);
           },
           onToggleShowHomeMotto: (val: boolean) => {
@@ -6229,6 +6280,26 @@ struct Index {
           this.discoverScrollToTopSignal += 1;
         } else if (tab === 'messages') {
           const now: number = Date.now();
+          if (this.currentUser !== null) {
+            if (this.messagesSubTab === 'pm') {
+              this.pmTopSignal += 1;
+              if (!this.pmLoading && this.pmBox === 'inbox' &&
+                this.currentUser.unreadPrivateMessages > this.countUnreadPmTopicsInInbox()) {
+                this.pmScrollTopOnReset = true;
+                this.loadPrivateMessages(true);
+              }
+            } else {
+              this.notificationsTopSignal += 1;
+              this.notificationsAwayFromTop = false;
+              if (!this.notificationsLoading &&
+                (this.pendingNotifications ||
+                  this.currentUser.effectiveUnreadCount > this.countVisibleUnreadNotifications())) {
+                this.pendingNotifications = false;
+                this.notificationsScrollTopOnReset = true;
+                this.loadNotifications(true);
+              }
+            }
+          }
           if (now - this.lastMessagesRetapMs <= 450) {
             this.lastMessagesRetapMs = 0;
             this.messagesJumpSignal += 1;
@@ -6262,6 +6333,7 @@ struct Index {
       keepOpenTopics: this.keepOpenTopics,
       openTopics: this.openTopics,
       enableAnimations: this.enableAnimations,
+      appIconArtwork: this.appIconArtwork,
       isLoggedIn: this.currentUser !== null,
       isStaffUser: this.isStaffUserNow(),
       currentUserId: this.currentUser !== null ? this.currentUser.id : 0,
@@ -7406,7 +7478,8 @@ struct Index {
       }
 
       // LD-197: 常驻非侵入「阅读同步需验证」胶囊入口（对齐 Desktop / Android）
-      if (this.readingSyncVerifyNeeded && !this.showWelcome) {
+      if (this.readingSyncVerifyNeeded && this.currentUser !== null && !this.showWelcome &&
+        !this.bridgeModalVisible && this.webModalMode === 'none') {
         Row({ space: 8 }) {
           Row({ space: 6 }) {
             LinDoIcon({ name: 'ShieldCheck', sizeVp: 15, color: this.palette.brandGold })
@@ -7423,6 +7496,7 @@ struct Index {
               .borderRadius(999)
               .backgroundColor(this.palette.accent)
               .onClick(() => {
+                this.readingSyncVerifyNeeded = false;
                 NetworkPolicyEngine.armReadingSyncForceVerify();
                 this.openWebModal('verify', '站点安全验证', 'https://linux.do/challenge');
               })
@@ -7450,7 +7524,7 @@ struct Index {
         .justifyContent(FlexAlign.End)
         .padding({ right: 16 })
         .hitTestBehavior(HitTestMode.Transparent)
-        .zIndex(1040)
+        .zIndex(950)
       }
 
       // 顶部轻提示条

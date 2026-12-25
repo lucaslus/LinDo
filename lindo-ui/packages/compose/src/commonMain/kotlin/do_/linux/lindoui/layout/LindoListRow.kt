@@ -63,7 +63,7 @@ fun LindoListRow(
     }
     val hasDesc = !description.isNullOrEmpty()
 
-    Column(modifier = modifier.fillMaxWidth().then(if (testTag != null) Modifier.testTag(testTag) else Modifier)) {
+    Column(modifier = modifier.fillMaxWidth().then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -112,9 +112,9 @@ fun LindoListRow(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            if (hasDesc) {
+                            if (description != null && description.isNotEmpty()) {
                                 Text(
-                                    text = description!!,
+                                    text = description,
                                     color = palette.surface.inkTertiary,
                                     fontSize = lindoMetaSp(12f),
                                 )
@@ -130,8 +130,9 @@ fun LindoListRow(
 }
 
 enum class LindoSectionHeaderSize { COMPACT, TITLE }
+enum class LindoSectionHeaderDensity { DEFAULT, COMPACT }
 
-/** Section header (`LD-SECTION-HEADER`) with optional icon, count, subtitle, trailing action & divider. */
+/** Section header (`LD-SECTION`) with optional icon, count, subtitle, trailing action, compact density & divider. */
 @Composable
 fun LindoSectionHeader(
     title: String,
@@ -140,16 +141,38 @@ fun LindoSectionHeader(
     icon: ImageVector? = null,
     count: String? = null,
     size: LindoSectionHeaderSize = LindoSectionHeaderSize.COMPACT,
+    density: LindoSectionHeaderDensity = LindoSectionHeaderDensity.DEFAULT,
     showDivider: Boolean = false,
+    testTag: String? = null,
     action: (@Composable () -> Unit)? = null,
 ) {
     val palette = LindoTheme.palette
     val hasSub = !subtitle.isNullOrEmpty()
-    Column(modifier = modifier.fillMaxWidth()) {
+    val isCompactDensity = density == LindoSectionHeaderDensity.COMPACT
+    val titleColor = when {
+        size == LindoSectionHeaderSize.TITLE -> palette.surface.inkPrimary
+        isCompactDensity -> palette.surface.inkTertiary
+        else -> palette.surface.inkSecondary
+    }
+    val titleFontSize = when {
+        size == LindoSectionHeaderSize.TITLE -> lindoReadingSp(17f)
+        isCompactDensity -> lindoMetaSp(12f)
+        else -> lindoMetaSp(12.5f)
+    }
+    Column(
+        modifier = modifier
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
+            .fillMaxWidth(),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = LindoTokens.PageHorizontalPadding, vertical = 10.dp),
+                .padding(
+                    start = LindoTokens.PageHorizontalPadding,
+                    end = LindoTokens.PageHorizontalPadding,
+                    top = 10.dp,
+                    bottom = if (isCompactDensity) 4.dp else 10.dp,
+                ),
             verticalAlignment = if (hasSub) Alignment.Top else Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
@@ -167,8 +190,8 @@ fun LindoSectionHeader(
                     }
                     Text(
                         text = title,
-                        color = if (size == LindoSectionHeaderSize.TITLE) palette.surface.inkPrimary else palette.surface.inkSecondary,
-                        fontSize = if (size == LindoSectionHeaderSize.TITLE) lindoReadingSp(17f) else lindoMetaSp(12.5f),
+                        color = titleColor,
+                        fontSize = titleFontSize,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -177,8 +200,8 @@ fun LindoSectionHeader(
                         Text(text = count, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
                     }
                 }
-                if (hasSub) {
-                    Text(text = subtitle!!, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
+                if (subtitle != null && subtitle.isNotEmpty()) {
+                    Text(text = subtitle, color = palette.surface.inkTertiary, fontSize = lindoMetaSp(12f))
                 }
             }
             if (action != null) action()

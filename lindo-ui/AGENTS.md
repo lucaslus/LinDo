@@ -12,7 +12,7 @@
    npm run tokens:build   # 编译 tokens + community + theme-packs 到四端
    npm run icons:build    # 同步 157 矢量图标到四端
    ```
-2. **查组件**：动手前先读 [`specs/component-registry.json`](./specs/component-registry.json)（含四端 `symbol`、`sourcePath`、核心 `props` 与 `antiPatterns`）与对应 `specs/0*.md` 契约文件。
+2. **查组件**：动手前先读 [`specs/component-registry.json`](./specs/component-registry.json)（含四端 `symbol`、`sourcePath`、核心 `props` 与 `antiPatterns`）与对应 `specs/0*.md` 契约文件；**凡涉及 Logo 或加载态（Loading）改动，必读 [`docs/guides/logo-and-loading-unification.md`](./docs/guides/logo-and-loading-unification.md)**（全端唯一入口，禁止再散落自造或引用旧全身立绘 PNG）。
 3. **统一自动化定位契约**：四端核心交互组件支持统一测试定位 ID——Web `data-testid`（`testId`）、Compose `Modifier.testTag(...)`（`testTag`）、Harmony `.id(...)`（`testId`）、iOS `.accessibilityIdentifier(...)`（`accessibilityIdentifier`），命名统一为 `lindo.<component>.<slot>`。
 4. **查完必跑全量自证门禁**：每次改动 `lindo-ui/` 后，按受影响端执行对应最小验证命令：
    ```bash

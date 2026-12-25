@@ -199,7 +199,8 @@ public struct LindoSearchInput: View {
     }
 }
 
-/// LD-TEXTAREA: Multi-line composer text area with optional char counter and error feedback.
+/// LD-TEXTAREA: Multi-line composer text area with optional char counter, CJK baseline alignment,
+/// error feedback, and `Cmd+Return` quick submit (`onQuickSubmit`).
 public struct LindoTextArea: View {
     @Environment(\.lindoTheme) private var theme
     @FocusState private var isFocused: Bool
@@ -213,8 +214,10 @@ public struct LindoTextArea: View {
     public let maxLength: Int?
     public let showCount: Bool
     public let enabled: Bool
-    /// Optional UI automation identifier exposed via `.accessibilityIdentifier(...)`.
+    /// Optional UI automation identifier exposed via `.lindoAccessibilityId(...)`.
     public let accessibilityId: String?
+    /// Optional quick-submit callback triggered on `Cmd+Return` while focused.
+    public let onQuickSubmit: ((String) -> Void)?
 
     public init(
         value: Binding<String>,
@@ -226,7 +229,8 @@ public struct LindoTextArea: View {
         maxLength: Int? = nil,
         showCount: Bool = false,
         enabled: Bool = true,
-        accessibilityId: String? = nil
+        accessibilityId: String? = nil,
+        onQuickSubmit: ((String) -> Void)? = nil
     ) {
         self._value = value
         self.label = label
@@ -238,6 +242,7 @@ public struct LindoTextArea: View {
         self.showCount = showCount
         self.enabled = enabled
         self.accessibilityId = accessibilityId
+        self.onQuickSubmit = onQuickSubmit
     }
 
     public var body: some View {
@@ -258,6 +263,7 @@ public struct LindoTextArea: View {
                     Text(placeholder)
                         .font(theme.readingFont(15))
                         .foregroundStyle(p.surface.inkTertiary)
+                        .lineSpacing(3)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 10)
                         .allowsHitTesting(false)
@@ -265,6 +271,7 @@ public struct LindoTextArea: View {
                 TextEditor(text: $value)
                     .scrollContentBackground(.hidden)
                     .font(theme.readingFont(15))
+                    .lineSpacing(3)
                     .foregroundStyle(p.surface.inkPrimary)
                     .tint(p.accent)
                     .focused($isFocused)
@@ -283,6 +290,15 @@ public struct LindoTextArea: View {
                 RoundedRectangle(cornerRadius: r, style: .continuous)
                     .stroke(borderColor, lineWidth: (isFocused || hasError) ? 1 : LindoTokens.hairlineWidth)
             }
+            .overlay {
+                if isFocused && enabled, let onQuickSubmit {
+                    Button(action: { onQuickSubmit(value) }) { EmptyView() }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .frame(width: 0, height: 0)
+                        .opacity(0.001)
+                        .accessibilityHidden(true)
+                }
+            }
 
             if hasError || !(helperText?.isEmpty ?? true) || showCount {
                 HStack {
@@ -293,7 +309,7 @@ public struct LindoTextArea: View {
                     if showCount {
                         let countLabel = maxLength.map { "\(value.count) / \($0)" } ?? "\(value.count)"
                         Text(countLabel)
-                            .font(theme.metaFont(12))
+                            .font(theme.metaFont(12).monospacedDigit())
                             .foregroundStyle(p.surface.inkTertiary)
                     }
                 }

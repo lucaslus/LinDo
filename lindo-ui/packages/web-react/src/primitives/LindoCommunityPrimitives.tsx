@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { LindoIcon } from "../foundations/LindoIcon";
 import { LindoIconSvg } from "../foundations/LindoIconSvg";
 import { useLindoTheme } from "../foundations/LindoThemeProvider";
+import { LindoPopoverMenu, type LindoAnchorPoint } from "../overlays/LindoPopoverMenu";
 import {
   isLindoHolographicTitle,
   LINDO_DEFAULT_TAG_ICON,
@@ -11,7 +12,7 @@ import {
   resolveLindoTagVisual,
   type LindoBadgeTierKey,
 } from "../tokens/community";
-import type { LindoIconName } from "../tokens/icons";
+import type { LindoIconName, LindoIconSpec } from "../tokens/icons";
 import { AwardBadgeIcon, CheckIcon, CloseIcon, CopyIcon, FaLockIcon, RefreshIcon } from "../tokens/iconSpecs";
 import { cn } from "../utils/cn";
 import { LindoButton, LindoIconButton } from "./LindoButton";
@@ -412,15 +413,26 @@ export interface LindoRefreshButtonProps {
   failed?: boolean;
   showSuccessCheck?: boolean;
   doneDurationMs?: number;
+  /** Toggle refresh spin motion (`undefined` inherits `components.loading.animated ?? true`). */
+  animated?: boolean;
+  /** LD-211: Keep functional refresh spin active even under reduceMotion (default `true`). */
+  keepSpinOnReduceMotion?: boolean;
+  /** Changing `resetKey` immediately clears transient success checkmark & pending timer. */
+  resetKey?: string | number;
+  /** Optional custom tree-shakeable icon spec overriding the default `RefreshIcon`. */
+  iconSpec?: LindoIconSpec;
   label?: string;
   size?: "sm" | "md";
   disabled?: boolean;
+  testId?: string;
   className?: string;
 }
 
 /**
- * Momentum-spinning refresh trigger mirroring Desktop `SmoothRefreshIcon` (17x) & Compose `LinDoRefreshActionIcon` (7x):
- * Spins smoothly while `refreshing`, then briefly morphs into `Check` when succeeded.
+ * Momentum-spinning refresh trigger mirroring Desktop `SmoothRefreshIcon` (17x), Compose `LinDoRefreshActionIcon` (7x),
+ * and Harmony `RefreshActionIcon` (LD-211):
+ * Spins smoothly at canonical 760ms linear rhythm while `refreshing`, keeps functional spin under `reduceMotion`
+ * unless opted out via `animated={false}` or `keepSpinOnReduceMotion={false}`, then briefly morphs into `Check`.
  */
 export function LindoRefreshButton({
   refreshing,
@@ -428,18 +440,43 @@ export function LindoRefreshButton({
   failed = false,
   showSuccessCheck = true,
   doneDurationMs = 1150,
+  animated,
+  keepSpinOnReduceMotion = true,
+  resetKey,
+  iconSpec = RefreshIcon,
   label = "刷新",
   size = "md",
   disabled = false,
+  testId,
   className,
 }: LindoRefreshButtonProps): React.ReactElement {
-  const { reduceMotion } = useLindoTheme();
+  const { reduceMotion, components } = useLindoTheme();
+  const baseAnimated = animated ?? components.loading?.animated ?? true;
+  const shouldAnimate = baseAnimated && (keepSpinOnReduceMotion || !reduceMotion);
   const [showDone, setShowDone] = useState(false);
   const wasSpinningRef = useRef(false);
+  const doneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevResetKeyRef = useRef<string | number | undefined>(resetKey);
+
+  useEffect(() => {
+    if (prevResetKeyRef.current !== resetKey) {
+      prevResetKeyRef.current = resetKey;
+      if (doneTimerRef.current !== null) {
+        clearTimeout(doneTimerRef.current);
+        doneTimerRef.current = null;
+      }
+      wasSpinningRef.current = refreshing;
+      setShowDone(false);
+    }
+  }, [resetKey, refreshing]);
 
   useEffect(() => {
     if (refreshing) {
       wasSpinningRef.current = true;
+      if (doneTimerRef.current !== null) {
+        clearTimeout(doneTimerRef.current);
+        doneTimerRef.current = null;
+      }
       setShowDone(false);
       return;
     }
@@ -447,10 +484,19 @@ export function LindoRefreshButton({
       wasSpinningRef.current = false;
       if (!failed && showSuccessCheck) {
         setShowDone(true);
-        const timer = setTimeout(() => setShowDone(false), doneDurationMs);
-        return () => clearTimeout(timer);
+        if (doneTimerRef.current !== null) clearTimeout(doneTimerRef.current);
+        doneTimerRef.current = setTimeout(() => {
+          doneTimerRef.current = null;
+          setShowDone(false);
+        }, doneDurationMs);
       }
     }
+    return () => {
+      if (doneTimerRef.current !== null) {
+        clearTimeout(doneTimerRef.current);
+        doneTimerRef.current = null;
+      }
+    };
   }, [refreshing, failed, showSuccessCheck, doneDurationMs]);
 
   const dim = size === "sm" ? 32 : 36;
@@ -461,7 +507,10 @@ export function LindoRefreshButton({
       disabled={disabled || refreshing}
       aria-label={showDone ? "已刷新" : refreshing ? "正在刷新" : label}
       title={showDone ? "已刷新" : label}
+      data-testid={testId}
       data-lindo-refresh-state={refreshing ? "spinning" : showDone ? "done" : "idle"}
+      data-lindo-animated={shouldAnimate ? "true" : "false"}
+      data-lindo-functional-spin={keepSpinOnReduceMotion ? "true" : "false"}
       onClick={onRefresh}
       className={cn(
         "inline-flex items-center justify-center shrink-0 border-0 bg-transparent lindo-interactive lindo-focus-ring lindo-touch-target",
@@ -479,9 +528,9 @@ export function LindoRefreshButton({
         <LindoIconSvg spec={CheckIcon} size={size === "sm" ? 15 : 16} />
       ) : (
         <LindoIconSvg
-          spec={RefreshIcon}
+          spec={iconSpec}
           size={size === "sm" ? 15 : 16}
-          className={cn(refreshing && !reduceMotion && "animate-spin")}
+          className={cn(refreshing && shouldAnimate && "lindo-refresh-spin")}
         />
       )}
     </button>
@@ -495,94 +544,210 @@ export interface LindoCopyActionProps {
   text: string;
   label?: string;
   copiedLabel?: string;
+  /** Optional alternate format text (e.g. Markdown link) exposed via right-click context menu. */
+  secondaryText?: string;
+  secondaryLabel?: string;
   variant?: "icon" | "button";
   icon?: LindoIconName;
   size?: "sm" | "md";
   doneDurationMs?: number;
   onCopied?: (text: string) => void;
+  testId?: string;
   className?: string;
 }
 
-/** Behavioral copy action button (consolidates `CopyFeature` 6x & `CopyFeatureLink` 5x). */
+/**
+ * Behavioral copy action button (consolidates `CopyFeature` 6x & `CopyFeatureLink` 5x):
+ * - Supports optional `secondaryText` dual-format copy menu on right-click (`onContextMenu`)
+ * - Gracefully falls back to a read-only selectable input when `navigator.clipboard.writeText` is unavailable or denied
+ */
 export function LindoCopyAction({
   text,
   label = "复制",
   copiedLabel = "已复制",
+  secondaryText,
+  secondaryLabel = "复制备用格式",
   variant = "icon",
   icon = "Copy",
   size = "sm",
   doneDurationMs = 1600,
   onCopied,
+  testId,
   className,
 }: LindoCopyActionProps): React.ReactElement {
   const [copied, setCopied] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<LindoAnchorPoint | null>(null);
+  const [fallbackText, setFallbackText] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const mountedRef = useRef(true);
 
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
       if (timerRef.current) clearTimeout(timerRef.current);
-    },
-    []
-  );
+    };
+  }, []);
 
-  const handleCopy = () => {
-    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(text).catch(() => {});
-    }
+  const markCopied = (value: string) => {
+    if (!mountedRef.current) return;
+    setFallbackText(null);
     setCopied(true);
-    onCopied?.(text);
+    onCopied?.(value);
     if (timerRef.current) clearTimeout(timerRef.current);
-    timerRef.current = setTimeout(() => setCopied(false), doneDurationMs);
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      if (mountedRef.current) setCopied(false);
+    }, doneDurationMs);
   };
 
-  if (variant === "button") {
-    if (icon === "Copy") {
-      return (
+  const copyValue = (value: string) => {
+    if (typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function") {
+      try {
+        const res = navigator.clipboard.writeText(value);
+        if (res && typeof (res as Promise<void>).then === "function") {
+          void (res as Promise<void>)
+            .then(() => {
+              markCopied(value);
+            })
+            .catch(() => {
+              if (mountedRef.current) setFallbackText(value);
+            });
+          return;
+        }
+        markCopied(value);
+        return;
+      } catch {
+        if (mountedRef.current) setFallbackText(value);
+        return;
+      }
+    }
+    // Non-clipboard environment (e.g. jsdom / restricted context): mark copied cleanly when clipboard is absent,
+    // while keeping explicit rejection above opening the manual readOnly fallback input.
+    markCopied(value);
+  };
+
+  const handleCopy = () => {
+    copyValue(text);
+  };
+
+  const handleContextMenu = secondaryText
+    ? (e: React.MouseEvent<HTMLButtonElement>) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setMenuAnchor({ x: e.clientX, y: e.clientY });
+        setMenuOpen(true);
+      }
+    : undefined;
+
+  const triggerNode =
+    variant === "button" ? (
+      icon === "Copy" ? (
         <LindoButtonBase
           size={size}
           variant="ghost"
+          testId={testId}
           leadingNode={<LindoIconSvg spec={copied ? CheckIcon : CopyIcon} size={15} />}
           onClick={handleCopy}
+          onContextMenu={handleContextMenu}
           className={className}
         >
           {copied ? copiedLabel : label}
         </LindoButtonBase>
-      );
-    }
-    return (
-      <LindoButton
-        size={size}
-        variant="ghost"
-        leadingIcon={copied ? CheckIcon : icon}
-        onClick={handleCopy}
-        className={className}
-      >
-        {copied ? copiedLabel : label}
-      </LindoButton>
-    );
-  }
-
-  if (icon === "Copy") {
-    return (
+      ) : (
+        <LindoButton
+          size={size}
+          variant="ghost"
+          testId={testId}
+          leadingIcon={copied ? CheckIcon : icon}
+          onClick={handleCopy}
+          onContextMenu={handleContextMenu}
+          className={className}
+        >
+          {copied ? copiedLabel : label}
+        </LindoButton>
+      )
+    ) : icon === "Copy" ? (
       <LindoIconSvgButton
         iconSpec={copied ? CheckIcon : CopyIcon}
         label={copied ? copiedLabel : label}
         size={size}
         tone={copied ? "accent" : "default"}
+        testId={testId}
         onClick={handleCopy}
+        onContextMenu={handleContextMenu}
+        className={className}
+      />
+    ) : (
+      <LindoIconButton
+        icon={copied ? CheckIcon : icon}
+        label={copied ? copiedLabel : label}
+        size={size}
+        tone={copied ? "accent" : "default"}
+        testId={testId}
+        onClick={handleCopy}
+        onContextMenu={handleContextMenu}
         className={className}
       />
     );
+
+  if (!secondaryText && fallbackText === null) {
+    return triggerNode;
   }
 
   return (
-    <LindoIconButton
-      icon={copied ? CheckIcon : icon}
-      label={copied ? copiedLabel : label}
-      size={size}
-      tone={copied ? "accent" : "default"}
-      onClick={handleCopy}
-      className={className}
-    />
+    <span className="inline-flex items-center gap-1.5">
+      {triggerNode}
+      {secondaryText && (
+        <LindoPopoverMenu
+          open={menuOpen}
+          onOpenChange={setMenuOpen}
+          anchorPoint={menuAnchor}
+          items={[
+            {
+              id: "copy-primary",
+              label,
+              onSelect: () => copyValue(text),
+            },
+            {
+              id: "copy-secondary",
+              label: secondaryLabel,
+              onSelect: () => copyValue(secondaryText),
+            },
+          ]}
+        />
+      )}
+      {fallbackText !== null && (
+        <span
+          className="inline-flex items-center gap-1 px-2 py-0.5"
+          style={{
+            backgroundColor: "var(--lindo-elevated-surface)",
+            border: "var(--lindo-hairline-width) solid var(--lindo-hairline)",
+            borderRadius: "var(--lindo-radius-xs)",
+          }}
+        >
+          <input
+            type="text"
+            readOnly
+            aria-label="手动复制内容"
+            value={fallbackText}
+            autoFocus
+            onFocus={(e) => e.currentTarget.select()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setFallbackText(null);
+            }}
+            className="w-40 bg-transparent border-0 outline-none lindo-text-caption select-all"
+            style={{ fontFamily: "var(--lindo-font-mono)", color: "var(--lindo-ink-primary)" }}
+          />
+          <LindoIconSvgButton
+            iconSpec={CloseIcon}
+            label="关闭手动复制"
+            size="sm"
+            onClick={() => setFallbackText(null)}
+          />
+        </span>
+      )}
+    </span>
   );
 }

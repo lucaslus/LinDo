@@ -21,7 +21,9 @@ export const APP_STORAGE_BRIDGE_MASK_MESSAGE: string = 'lindoBridgeMaskMessage';
 export const APP_STORAGE_BRIDGE_MASK_DARK: string = 'lindoBridgeMaskDark';
 export const APP_STORAGE_BRIDGE_RESCUE_VISIBLE: string = 'lindoBridgeRescueVisible';
 export const APP_STORAGE_BRIDGE_RESCUE_MODE: string = 'lindoBridgeRescueMode';
+export const APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED: string = 'lindoBridgeRescueVpnYielded';
 export const APP_STORAGE_BRIDGE_RESCUE_LABEL: string = 'lindoBridgeRescueLabel';
+export const APP_STORAGE_BRIDGE_RESCUE_REASON: string = 'lindoBridgeRescueReason';
 export const APP_STORAGE_BRIDGE_MODAL_URL: string = 'lindoBridgeModalUrl';
 export const APP_STORAGE_BRIDGE_MODAL_LOADING: string = 'lindoBridgeModalLoading';
 export const APP_STORAGE_BRIDGE_VERIFY_PILL: string = 'lindoBridgeVerifyPillVisible';
@@ -83,12 +85,14 @@ export class HarmonyLindoWebViewHost {
   private mainFrameChallenge: boolean = false;
   private mainFrameChallengeSinceMs: number = 0;
   private mainFrameChallengeCount: number = 0;
+  private docChallengeCounted: boolean = false;
   private observedMainFrameChallenge: boolean = false;
   private originCommitted: boolean = false;
   private maskVisible: boolean = false;
   private maskMessage: string = '';
   private maskDark: boolean = true;
   private rescueBtnVisible: boolean = false;
+  private rescueVpnYielded: boolean = false;
   private modalVisible: boolean = false;
   private modalLoginMode: boolean = false;
   private modalUrl: string = '';
@@ -120,8 +124,10 @@ export class HarmonyLindoWebViewHost {
       AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_MASK_MESSAGE, '');
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_MASK_DARK, true);
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
-      AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_RESCUE_MODE, 'ech_force_direct');
-      AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_RESCUE_LABEL, '切换内置直连');
+      AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
+      AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, false);
+      AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
+      AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_RESCUE_REASON, 'widget_blocked');
       AppStorage.setOrCreate<string>(APP_STORAGE_BRIDGE_MODAL_URL, '');
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_MODAL_LOADING, false);
       AppStorage.setOrCreate<boolean>(APP_STORAGE_BRIDGE_VERIFY_PILL, false);
@@ -590,6 +596,7 @@ export class HarmonyLindoWebViewHost {
     this.origin404 = false;
     this.mainFrameStatus = 0;
     this.mainFrameChallenge = false;
+    this.docChallengeCounted = false;
     this.lastError = '';
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOADING, true);
     // Fail any in-flight `evaluate` commands from the previous V8 document immediately so
@@ -658,7 +665,10 @@ export class HarmonyLindoWebViewHost {
     this.observedMainFrameChallenge = true;
     this.mainFrameChallenge = true;
     this.mainFrameChallengeSinceMs = Date.now();
-    this.mainFrameChallengeCount += 1;
+    if (!this.docChallengeCounted) {
+      this.docChallengeCounted = true;
+      this.mainFrameChallengeCount += 1;
+    }
     this.origin404 = false;
     this.originCommitted = false;
     // Major 6: Never re-lock `coreExclusiveNavActive` from a late background refresh after
@@ -714,6 +724,15 @@ export class HarmonyLindoWebViewHost {
     }
   }
 
+  dismissRescueBanner(): void {
+    this.rescueBtnVisible = false;
+    this.rescueVpnYielded = false;
+    this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
+    this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
+    this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, false);
+    this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
+  }
+
   noteModalDismissedByUser(): void {
     this.lifecycleEpoch += 1;
     this.wakeControllerWaiters();
@@ -723,15 +742,20 @@ export class HarmonyLindoWebViewHost {
     this.modalUrl = '';
     this.maskVisible = false;
     this.rescueBtnVisible = false;
+    this.rescueVpnYielded = false;
     this.interactiveRequired = false;
     this.mainFrameChallenge = false;
     this.mainFrameChallengeSinceMs = 0;
     this.observedMainFrameChallenge = false;
     this.mainFrameChallengeCount = 0;
+    this.docChallengeCounted = false;
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_VISIBLE, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOGIN, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
+    this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
+    this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, false);
+    this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
     this.coreExclusiveNavActive = false;
     this.notifyExclusiveStateChanged();
   }
@@ -745,11 +769,13 @@ export class HarmonyLindoWebViewHost {
     this.modalUrl = '';
     this.maskVisible = false;
     this.rescueBtnVisible = false;
+    this.rescueVpnYielded = false;
     this.interactiveRequired = false;
     this.mainFrameChallenge = false;
     this.mainFrameChallengeSinceMs = 0;
     this.observedMainFrameChallenge = false;
     this.mainFrameChallengeCount = 0;
+    this.docChallengeCounted = false;
     this.origin404 = false;
     this.coreExclusiveNavActive = false;
     this.notifyExclusiveStateChanged();
@@ -757,6 +783,9 @@ export class HarmonyLindoWebViewHost {
     this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOGIN, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
     this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
+    this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
+    this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, false);
+    this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
   }
 
   noteMainFrameNavigation(url: string, httpStatus: number, isCfChallenge: boolean): void {
@@ -775,7 +804,10 @@ export class HarmonyLindoWebViewHost {
     this.mainFrameChallengeSinceMs = isCfChallenge ? Date.now() : 0;
     if (isCfChallenge) {
       this.observedMainFrameChallenge = true;
-      this.mainFrameChallengeCount += 1;
+      if (!this.docChallengeCounted) {
+        this.docChallengeCounted = true;
+        this.mainFrameChallengeCount += 1;
+      }
       this.origin404 = false;
       this.originCommitted = false;
     } else {
@@ -854,15 +886,29 @@ export class HarmonyLindoWebViewHost {
     if (eventName === 'lindo://site-window-rescue') {
       const rec: Record<string, Object> | null = HarmonyLindoWebViewHost.parseJsonRecord(payloadJson);
       const visible: boolean = readBool(rec, 'visible', false);
-      this.rescueBtnVisible = visible;
-      this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, visible);
-      if (visible) {
-        const recMode: string = readStr(rec, 'recommendedMode', 'ech_force_direct').trim() || 'ech_force_direct';
-        const recLabel: string = recMode === 'smart_auto'
-          ? '切换代理优先'
-          : (recMode === 'system_default' ? '跟随系统网络' : '切换内置直连');
+      const canForceDirect: boolean = readBool(rec, 'canForceDirect', false);
+      const vpnYielded: boolean = readBool(rec, 'vpnYielded', false);
+      const rawRecMode: string = readStr(rec, 'recommendedMode', '').trim();
+      const recMode: string = rawRecMode.length > 0 ? rawRecMode : (canForceDirect ? 'ech_force_direct' : '');
+      const reason: string = readStr(rec, 'reason', 'widget_blocked').trim() || 'widget_blocked';
+      const recLabel: string = recMode === 'ech_force_direct'
+        ? '切内置直连'
+        : (recMode === 'smart_auto'
+          ? '切代理优先'
+          : (recMode === 'system_default' ? '跟随系统' : ''));
+      const showBanner: boolean = visible && (recMode.length > 0 || vpnYielded);
+      this.rescueBtnVisible = visible && recMode.length > 0;
+      this.rescueVpnYielded = visible && vpnYielded;
+      this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, showBanner);
+      if (showBanner) {
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, recMode);
+        this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, vpnYielded);
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, recLabel);
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_REASON, reason);
+      } else {
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
+        this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, false);
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
       }
       return;
     }
@@ -1170,6 +1216,7 @@ export class HarmonyLindoWebViewHost {
       this.mainFrameChallenge = false;
       this.mainFrameChallengeSinceMs = 0;
       this.mainFrameChallengeCount = 0;
+      this.docChallengeCounted = false;
       this.observedMainFrameChallenge = false;
       this.originCommitted = false;
       this.lastError = '';
@@ -1307,6 +1354,10 @@ export class HarmonyLindoWebViewHost {
       this.cancelled = false;
       const loginMode: boolean = readBool(params, 'login', false);
       const explicitUrl: string = readStr(params, 'url', '').trim();
+      if (params !== null && typeof params['dark'] === 'boolean') {
+        this.maskDark = params['dark'] as boolean;
+        this.setStorageBool(APP_STORAGE_BRIDGE_MASK_DARK, this.maskDark);
+      }
       this.modalVisible = true;
       this.modalLoginMode = loginMode;
       // C1: Always clear any prior settle mask when showing interactive modal.
@@ -1365,10 +1416,12 @@ export class HarmonyLindoWebViewHost {
       this.maskVisible = false;
       this.origin404 = false;
       this.rescueBtnVisible = false;
+      this.rescueVpnYielded = false;
       this.mainFrameChallenge = false;
       this.mainFrameChallengeSinceMs = 0;
       this.observedMainFrameChallenge = false;
       this.mainFrameChallengeCount = 0;
+      this.docChallengeCounted = false;
       this.interactiveRequired = false;
       this.notifyExclusiveStateChanged();
       if (this.originCommitted &&
@@ -1381,6 +1434,9 @@ export class HarmonyLindoWebViewHost {
       this.setStorageBool(APP_STORAGE_BRIDGE_MODAL_LOGIN, false);
       this.setStorageBool(APP_STORAGE_BRIDGE_MASK_VISIBLE, false);
       this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
+      this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
+      this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VPN_YIELDED, false);
+      this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }
@@ -1411,18 +1467,27 @@ export class HarmonyLindoWebViewHost {
     }
 
     if (method === 'setRescueButton') {
-      this.rescueBtnVisible = readBool(params, 'visible', false);
-      this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, this.rescueBtnVisible);
-      if (this.rescueBtnVisible) {
-        const targetMode: string = readStr(params, 'targetMode', 'ech_force_direct').trim() || 'ech_force_direct';
-        const customLabel: string = readStr(params, 'label', '').trim();
-        const label: string = customLabel.length > 0
-          ? customLabel
-          : (targetMode === 'smart_auto'
-            ? '切换代理优先'
-            : (targetMode === 'system_default' ? '跟随系统网络' : '切换内置直连'));
+      const vis: boolean = readBool(params, 'visible', false);
+      const targetMode: string = readStr(params, 'targetMode', '').trim();
+      const reason: string = readStr(params, 'reason', '').trim();
+      const label: string = targetMode === 'ech_force_direct'
+        ? '切内置直连'
+        : (targetMode === 'smart_auto'
+          ? '切代理优先'
+          : (targetMode === 'system_default' ? '跟随系统' : ''));
+      this.rescueBtnVisible = vis && targetMode.length > 0;
+      if (vis && targetMode.length > 0) {
+        this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, true);
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, targetMode);
         this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, label);
+        if (reason.length > 0) {
+          this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_REASON, reason);
+        }
+      } else if (!vis && !this.rescueVpnYielded) {
+        // Keep text-only VPN-yielded guidance from `lindo://site-window-rescue` intact.
+        this.setStorageBool(APP_STORAGE_BRIDGE_RESCUE_VISIBLE, false);
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_MODE, '');
+        this.setStorageStr(APP_STORAGE_BRIDGE_RESCUE_LABEL, '');
       }
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
@@ -1465,21 +1530,39 @@ export class HarmonyLindoWebViewHost {
         return;
       }
       const origins: string[] = ['https://linux.do', 'https://www.linux.do'];
+      const expirySuffix: string = '; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:00 GMT';
       const specs: string[] = [
-        'cf_clearance=; Max-Age=0; Path=/; Secure; HttpOnly',
-        'cf_clearance=; Max-Age=0; Path=/; Secure',
-        'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly',
-        'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure',
-        'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None',
-        'cf_clearance=; Max-Age=0; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned',
-        'cf_clearance=; Max-Age=0; Domain=linux.do; Path=/; Secure; HttpOnly',
+        'cf_clearance=; Path=/; Secure; HttpOnly' + expirySuffix,
+        'cf_clearance=; Path=/; Secure' + expirySuffix,
+        'cf_clearance=; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
+        'cf_clearance=; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
+        'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
+        'cf_clearance=; Domain=.linux.do; Path=/; Secure' + expirySuffix,
+        'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None' + expirySuffix,
+        'cf_clearance=; Domain=.linux.do; Path=/; Secure; HttpOnly; SameSite=None; Partitioned' + expirySuffix,
+        'cf_clearance=; Domain=.linux.do; Path=/; Secure; SameSite=None; Partitioned' + expirySuffix,
+        'cf_clearance=; Domain=linux.do; Path=/; Secure; HttpOnly' + expirySuffix,
       ];
-      for (let oi = 0; oi < origins.length; oi++) {
-        for (let si = 0; si < specs.length; si++) {
-          HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
+      let prevCf: string = '';
+      for (let round = 0; round < 3; round++) {
+        for (let oi = 0; oi < origins.length; oi++) {
+          for (let si = 0; si < specs.length; si++) {
+            HarmonyLindoWebViewHost.safeConfigCookieSync(origins[oi], specs[si], false, true);
+          }
         }
+        await this.saveCookieAsyncBounded();
+        let afterCf: string = '';
+        try {
+          const afterHeader: string = webview.WebCookieManager.fetchCookieSync('https://linux.do') ?? '';
+          afterCf = HarmonyLindoWebViewHost.extractCookieValue(afterHeader, 'cf_clearance');
+        } catch (_err) {
+          afterCf = '';
+        }
+        if (afterCf.length === 0 || (round > 0 && afterCf === prevCf)) {
+          break;
+        }
+        prevCf = afterCf;
       }
-      await this.saveCookieAsyncBounded();
       LindoCoreBridge.completeCoreWebViewCommand(reqId, true, '{}');
       return;
     }

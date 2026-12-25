@@ -535,6 +535,8 @@ export const App: React.FC = () => {
   const paneAnimTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const enableAnimationsRef = useRef(preferences.enableAnimations);
   enableAnimationsRef.current = preferences.enableAnimations;
+  const lightweightRef = useRef(normalizeThemeStyle(preferences.themeStyle) === "lightweight");
+  lightweightRef.current = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
   const feedLoadedOnceRef = useRef(false);
 
   useEffect(() => {
@@ -549,7 +551,7 @@ export const App: React.FC = () => {
       clearTimeout(paneAnimTimerRef.current);
       paneAnimTimerRef.current = null;
     }
-    if (!enableAnimationsRef.current) {
+    if (lightweightRef.current) {
       setPaneAnimKind(null);
       document.documentElement.classList.remove("lindo-pane-animating");
       return;
@@ -780,6 +782,7 @@ export const App: React.FC = () => {
   );
   const effectiveAnimations = uiVisualMode.enableAnimations;
   enableAnimationsRef.current = effectiveAnimations;
+  lightweightRef.current = uiVisualMode.lightweight;
 
   useLayoutEffect(() => {
     setApiDarkTheme(isDark);
@@ -2605,6 +2608,7 @@ export const App: React.FC = () => {
       setIsGuestMode,
       setSiteWindowRescue,
       setRescueSwitching,
+      setPreferences,
       setQrDeepLinkPrefill,
       setUpdateProgress,
       setWindowFocusedState,
@@ -3806,7 +3810,7 @@ export const App: React.FC = () => {
       if (themeChanged) {
         const nextStyle = normalizeThemeStyle(next.themeStyle);
         const nextPreset = normalizeColorSchemePreset(next.colorSchemePreset);
-        const allowThemeAnim = next.enableAnimations && nextStyle !== "lightweight";
+        const allowThemeAnim = nextStyle !== "lightweight";
         performSmoothThemeSwitch(() => {
           const nextDark =
             next.appearance === "light"
@@ -6273,7 +6277,7 @@ export const App: React.FC = () => {
           className="fixed inset-0 z-50 flex flex-col items-center justify-center"
           style={{ backgroundColor: "color-mix(in srgb, var(--canvas) 92%, transparent)" }}
         >
-          <MascotIllustration pose="waiting" sizePx={64} className="mb-3 lindo-mascot-sway" />
+          <MascotIllustration pose="waiting" sizePx={64} className="mb-3" />
           <span className="text-[13.5px] font-medium" style={{ color: "var(--ink-primary)" }}>
             {switchingBusy ? "切换中" : "登录中"}
           </span>
@@ -6282,7 +6286,8 @@ export const App: React.FC = () => {
 
       <ReadingSyncVerifyPill
         inMainApp={inMainApp}
-        isWideLayout={isWideLayout}
+        isWideLayout={isWideLayout && !sidebarCollapsed}
+        isMacos={isMacos}
         isAuthorized={isAuthorized}
         pillVisible={verification.pillVisible}
         cfAttentionNeeded={cfAttentionNeeded}

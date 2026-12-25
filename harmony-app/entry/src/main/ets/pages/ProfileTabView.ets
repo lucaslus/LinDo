@@ -6,6 +6,7 @@
 // Targeted test:  node scripts/test-harmony-static-gates.mjs
 
 import { ControlMaterial } from '../core/theme/ImmersiveGlass';
+import { TopicTitleText } from '../components/TopicTitleText';
 import { inputMethod } from '@kit.IMEKit';
 import { UniversalBadgeEngine } from '../core/badge/UniversalBadgeEngine';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
@@ -21,7 +22,7 @@ import {
   TopicUser,
   UserActivityRow
 } from '../core/model/LinuxDoModels';
-import { ApiResult, DiscourseClient, FeedPageResult, UserSummaryStats } from '../core/network/DiscourseClient';
+import { ApiResult, BookmarkPageResult, DiscourseClient, FeedPageResult, UserSummaryStats } from '../core/network/DiscourseClient';
 import { EchGatewayBridge } from '../core/network/EchGatewayBridge';
 import { EchImageCache } from '../core/network/EchImageCache';
 import { BookmarkTagHistoryStore } from '../core/site/BookmarkTagStore';
@@ -80,12 +81,12 @@ import {
 import { LindoAboutPage } from '../ui/LindoAboutPage';
 import {
   ExpandableSettingRow,
-  SettingsAccordionGroup,
   SettingsActionRow,
   SettingsAppearanceChoices,
   SettingsChoiceItem,
   SettingsChoices,
   SettingsFontSlider,
+  SettingsGroupEntryRow,
   SettingsGroupHeader,
   SettingsThemeChoices,
   SettingsToggleRow
@@ -145,6 +146,7 @@ struct ProfileShortcutTile {
 struct ProfileSubSheetHeader {
   @Prop title: string = '';
   @Prop rightLabel: string = '';
+  @Prop backId: string = 'profile_subsheet_back';
   @Prop topAvoidVp: number = 0;
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   onBack: () => void = () => {};
@@ -156,8 +158,10 @@ struct ProfileSubSheetHeader {
         Stack({ alignContent: Alignment.Center }) {
           LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
         }
+        .id(this.backId)
         .width(42)
         .height(42)
+        .accessibilityText('返回')
         .onClick(() => {
           this.onBack();
         })
@@ -310,6 +314,7 @@ export struct ProfileTabView {
   @Prop isCompactFeed: boolean = true;
   @Prop wideSplitEnabled: boolean = true;
   @Prop enableAnimations: boolean = true;
+  @Prop heavyEffectsEnabled: boolean = false;
   @Prop showHomeMotto: boolean = false;
   @Prop autoOpenFirstTopic: boolean = false;
   @Prop keepOpenTopics: boolean = false;
@@ -398,6 +403,7 @@ export struct ProfileTabView {
 
   // 二级子页与弹窗
   @State @Watch('notifySubOverlayState') private activeSheet: ProfileSubSheet = 'none';
+  @State @Watch('notifySubOverlayState') private activeSettingsGroup: string = '';
   @State private parsedNavOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
   @State private parsedDiscoverOrder: DiscoverSectionKey[] = DEFAULT_DISCOVER_SECTION_ORDER;
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
@@ -407,11 +413,6 @@ export struct ProfileTabView {
   @State @Watch('notifySubOverlayState') private showClearHistoryConfirm: boolean = false;
   @State @Watch('notifySubOverlayState') private showFeedbackDialog: boolean = false;
   @State @Watch('notifySubOverlayState') private showBetaConfirm: boolean = false;
-  @State private openAppearanceGroup: boolean = false;
-  @State private openReadingGroup: boolean = false;
-  @State private openNavigationGroup: boolean = false;
-  @State private openAccountGroup: boolean = false;
-  @State private openNetworkGroup: boolean = false;
   @State private appIconRowPressed: boolean = false;
   @State private logoutRowPressed: boolean = false;
   @State private exportingData: boolean = false;
@@ -420,7 +421,11 @@ export struct ProfileTabView {
 
   // 子页数据源
   @State private bookmarks: BookmarkRowItem[] = [];
+  @State private bookmarksPage: number = 0;
+  @State private bookmarksHasMore: boolean = false;
   @State private bookmarksLoading: boolean = false;
+  @State private bookmarksLoadingMore: boolean = false;
+  @State private bookmarksLoadMoreError: boolean = false;
   @State private bookmarksError: string = '';
 
   @State private readHistory: ReadHistoryEntry[] = [];
@@ -437,6 +442,7 @@ export struct ProfileTabView {
   @State private activityFilter: ActivityFilterTabKey = '1,4,5';
   @State private activityLoading: boolean = false;
   @State private activityLoadingMore: boolean = false;
+  @State private activityLoadMoreError: boolean = false;
   @State private activityHasMore: boolean = false;
   @State private activityError: string = '';
 
@@ -505,6 +511,7 @@ export struct ProfileTabView {
 
   private notifySubOverlayState(): void {
     const active: boolean = this.activeSheet !== 'none' ||
+      this.activeSettingsGroup.length > 0 ||
       this.selectedBadgeDetail !== null ||
       this.editingBookmarkRow !== null ||
       this.showLogoutConfirm ||
@@ -557,6 +564,11 @@ export struct ProfileTabView {
       this.activeSheet = 'none';
       return true;
     }
+    if (this.activeSettingsGroup.length > 0) {
+      this.dismissKeyboard();
+      this.activeSettingsGroup = '';
+      return true;
+    }
     return false;
   }
 
@@ -580,11 +592,16 @@ export struct ProfileTabView {
     this.followReqSeq += 1;
     this.connectReqSeq += 1;
     this.bookmarks = [];
+    this.bookmarksPage = 0;
+    this.bookmarksHasMore = false;
     this.bookmarksLoading = false;
+    this.bookmarksLoadingMore = false;
+    this.bookmarksLoadMoreError = false;
     this.bookmarksError = '';
     this.activityRows = [];
     this.activityLoading = false;
     this.activityLoadingMore = false;
+    this.activityLoadMoreError = false;
     this.activityHasMore = false;
     this.activityError = '';
     this.followFeedRows = [];
@@ -647,6 +664,7 @@ export struct ProfileTabView {
     const target: string = this.openFeatureTarget.trim();
     if (target === 'root') {
       this.activeSheet = 'none';
+      this.activeSettingsGroup = '';
       this.dismissKeyboard();
       try {
         this.mainScroller.scrollEdge(Edge.Top);
@@ -672,22 +690,12 @@ export struct ProfileTabView {
     }
     if (target === 'network') {
       this.activeSheet = 'none';
-      this.openNetworkGroup = true;
-      try {
-        this.mainScroller.scrollEdge(Edge.Bottom);
-      } catch (_err) {
-        // ignore if scroller not ready
-      }
+      this.activeSettingsGroup = 'network';
       return;
     }
     if (target === 'appearance') {
       this.activeSheet = 'none';
-      this.openAppearanceGroup = true;
-      try {
-        this.mainScroller.scrollTo({ xOffset: 0, yOffset: 220, animation: this.enableAnimations });
-      } catch (_err) {
-        // ignore if scroller not ready
-      }
+      this.activeSettingsGroup = 'appearance';
     }
   }
 
@@ -700,24 +708,61 @@ export struct ProfileTabView {
     this.loadBookmarks();
   }
 
-  private async loadBookmarks(): Promise<void> {
+  private async loadBookmarks(reset: boolean = true): Promise<void> {
     if (this.currentUser === null) {
+      return;
+    }
+    if (!reset && (this.bookmarksLoading || this.bookmarksLoadingMore || !this.bookmarksHasMore)) {
       return;
     }
     const seq: number = ++this.bookmarksReqSeq;
     const owner: string = this.currentUser.username;
-    this.bookmarksLoading = true;
-    this.bookmarksError = '';
-    const res: ApiResult<BookmarkRowItem[]> = await DiscourseClient.fetchUserBookmarks(owner, 0);
+    const targetPage: number = reset ? 0 : this.bookmarksPage + 1;
+    if (reset) {
+      this.bookmarksLoading = true;
+      this.bookmarksLoadingMore = false;
+      this.bookmarksLoadMoreError = false;
+      this.bookmarksError = '';
+      this.bookmarksPage = 0;
+      this.bookmarksHasMore = false;
+    } else {
+      this.bookmarksLoadingMore = true;
+      this.bookmarksLoadMoreError = false;
+    }
+    const res: ApiResult<BookmarkPageResult> = await DiscourseClient.fetchUserBookmarksPage(owner, targetPage);
     if (this.disposed || seq !== this.bookmarksReqSeq || this.currentUser === null || this.currentUser.username !== owner) {
       return;
     }
     this.bookmarksLoading = false;
+    this.bookmarksLoadingMore = false;
     if (res.ok && res.data !== null) {
-      BookmarkTagHistoryStore.ingestBookmarkNames(owner, res.data.map((b: BookmarkRowItem) => b.name));
-      this.bookmarks = res.data;
-    } else {
+      const incoming: BookmarkRowItem[] = res.data.items;
+      BookmarkTagHistoryStore.ingestBookmarkNames(owner, incoming.map((b: BookmarkRowItem) => b.name));
+      if (reset) {
+        this.bookmarks = incoming;
+        this.bookmarksPage = 0;
+        this.bookmarksHasMore = res.data.hasMore;
+      } else {
+        const merged: BookmarkRowItem[] = this.bookmarks.slice();
+        const seen: Set<number> = new Set<number>();
+        for (let i = 0; i < merged.length; i++) {
+          seen.add(merged[i].id);
+        }
+        let added: number = 0;
+        for (let i = 0; i < incoming.length; i++) {
+          if (!seen.has(incoming[i].id)) {
+            merged.push(incoming[i]);
+            added += 1;
+          }
+        }
+        this.bookmarks = merged;
+        this.bookmarksPage = targetPage;
+        this.bookmarksHasMore = res.data.hasMore && added > 0;
+      }
+    } else if (reset) {
       this.bookmarksError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载收藏列表';
+    } else {
+      this.bookmarksLoadMoreError = true;
     }
   }
 
@@ -896,10 +941,12 @@ export struct ProfileTabView {
     if (reset) {
       this.activityLoading = true;
       this.activityLoadingMore = false;
+      this.activityLoadMoreError = false;
       this.activityError = '';
       this.activityHasMore = false;
     } else {
       this.activityLoadingMore = true;
+      this.activityLoadMoreError = false;
     }
     if (filterKey === 'pending') {
       const pRes: ApiResult<UserActivityRow[]> = await DiscourseClient.fetchUserPendingPosts(owner);
@@ -931,6 +978,8 @@ export struct ProfileTabView {
       this.activityHasMore = res.data.length >= 20;
     } else if (reset) {
       this.activityError = res.errorMessage.length > 0 ? res.errorMessage : '无法加载个人动态';
+    } else {
+      this.activityLoadMoreError = true;
     }
   }
 
@@ -1301,20 +1350,14 @@ export struct ProfileTabView {
 
   @Builder
   private renderVisualStyleChoices() {
-    Column({ space: 6 }) {
-      SettingsChoices({
-        options: [new SettingsChoiceItem('standard', '标准', 'Sparkles'),
-          new SettingsChoiceItem('lightweight', '轻量', 'Layers')],
-        selectedKey: this.palette.isLightweight ? 'lightweight' : 'standard',
-        palette: this.palette,
-        enableAnimations: this.enableAnimations,
-        onSelect: (key: string) => this.onToggleLightweight(key === 'lightweight')
-      })
-      Text(this.palette.isLightweight ? '保留主题色，自动关闭装饰动效并隐藏看板娘形象' :
-        '标准主题保留毛玻璃层次、品牌主题色与社区视觉细节')
-        .width('100%').fontSize(12).lineHeight(17).fontColor(this.palette.inkTertiary)
-    }
-    .width('100%')
+    SettingsChoices({
+      options: [new SettingsChoiceItem('standard', '标准', 'Sparkles'),
+        new SettingsChoiceItem('lightweight', '轻量', 'Layers')],
+      selectedKey: this.palette.isLightweight ? 'lightweight' : 'standard',
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (key: string) => this.onToggleLightweight(key === 'lightweight')
+    })
   }
 
   @Builder
@@ -1415,86 +1458,54 @@ export struct ProfileTabView {
 
   @Builder
   private renderReplyLayoutChoices() {
-    Column({ space: 6 }) {
-      SettingsChoices({
-        options: [
-          new SettingsChoiceItem('classic_collapsed', '楼中楼（按需）'),
-          new SettingsChoiceItem('classic_expanded', '楼中楼（展开）'),
-          new SettingsChoiceItem('flat', '按楼层平铺')
-        ],
-        selectedKey: this.replyLayoutModeKey(),
-        palette: this.palette,
-        enableAnimations: this.enableAnimations,
-        onSelect: (key: string) => {
-          this.onToggleFlatPostStreamLayout(key === 'flat');
-          this.onToggleExpandFloorRepliesByDefault(key === 'classic_expanded');
-        }
-      })
-      Text(this.replyLayoutModeKey() === 'flat'
-        ? '严格按 #1 到末楼顺序平铺展示，不折叠子回复；点按引用条可原地查看原楼。'
-        : (this.replyLayoutModeKey() === 'classic_expanded'
-          ? '保留全部主楼层完整不消失，并在每层父楼下方自动展开关联子回复串。'
-          : '保留全部主楼层完整不消失，需要查看某层子回复时点按展开（默认）。'))
-        .fontSize(12)
-        .lineHeight(17)
-        .fontColor(this.palette.inkTertiary)
-        .width('100%')
-    }
-    .width('100%')
+    SettingsChoices({
+      options: [
+        new SettingsChoiceItem('classic_collapsed', '楼中楼（按需）'),
+        new SettingsChoiceItem('classic_expanded', '楼中楼（展开）'),
+        new SettingsChoiceItem('flat', '按楼层平铺')
+      ],
+      selectedKey: this.replyLayoutModeKey(),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (key: string) => {
+        this.onToggleFlatPostStreamLayout(key === 'flat');
+        this.onToggleExpandFloorRepliesByDefault(key === 'classic_expanded');
+      }
+    })
   }
 
   @Builder
   private renderSignatureModeChoices() {
-    Column({ space: 6 }) {
-      SettingsChoices({
-        options: [
-          new SettingsChoiceItem('off', '关闭'),
-          new SettingsChoiceItem('static', '静态显示'),
-          new SettingsChoiceItem('animated', '动态播放')
-        ],
-        selectedKey: this.signatureModeKey(),
-        palette: this.palette,
-        enableAnimations: this.enableAnimations,
-        onSelect: (key: string) => {
-          this.onToggleShowPostSignatures(key !== 'off');
-          this.onTogglePlayAnimatedSignatures(key === 'animated');
-        }
-      })
-      Text(this.palette.isLightweight && this.showPostSignatures
-        ? '轻量主题下自动以静态方式展示签名，减少资源占用。'
-        : '控制帖子与回复底部的个性化签名档展示与动图播放方式。')
-        .fontSize(12)
-        .lineHeight(17)
-        .fontColor(this.palette.inkTertiary)
-        .width('100%')
-    }
-    .width('100%')
+    SettingsChoices({
+      options: [
+        new SettingsChoiceItem('off', '关闭'),
+        new SettingsChoiceItem('static', '静态显示'),
+        new SettingsChoiceItem('animated', '动态播放')
+      ],
+      selectedKey: this.signatureModeKey(),
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (key: string) => {
+        this.onToggleShowPostSignatures(key !== 'off');
+        this.onTogglePlayAnimatedSignatures(key === 'animated');
+      }
+    })
   }
 
   @Builder
   private renderBookmarkModeChoices() {
-    Column({ space: 6 }) {
-      SettingsChoices({
-        options: [
-          new SettingsChoiceItem('modal', '备注与提醒'),
-          new SettingsChoiceItem('silent', '直接收藏')
-        ],
-        selectedKey: this.quickSilentBookmark ? 'silent' : 'modal',
-        palette: this.palette,
-        enableAnimations: this.enableAnimations,
-        onSelect: (key: string) => {
-          this.onToggleQuickSilentBookmark(key === 'silent');
-        }
-      })
-      Text(this.quickSilentBookmark
-        ? '点击收藏图标立即加入书签；收藏后仍可在收藏列表中补充备注。'
-        : '点击收藏图标时弹出备注与提醒设置窗，方便按主题整理收藏。')
-        .fontSize(12)
-        .lineHeight(17)
-        .fontColor(this.palette.inkTertiary)
-        .width('100%')
-    }
-    .width('100%')
+    SettingsChoices({
+      options: [
+        new SettingsChoiceItem('modal', '备注与提醒'),
+        new SettingsChoiceItem('silent', '直接收藏')
+      ],
+      selectedKey: this.quickSilentBookmark ? 'silent' : 'modal',
+      palette: this.palette,
+      enableAnimations: this.enableAnimations,
+      onSelect: (key: string) => {
+        this.onToggleQuickSilentBookmark(key === 'silent');
+      }
+    })
   }
 
   @Builder
@@ -1515,6 +1526,7 @@ export struct ProfileTabView {
       iconName: 'Layers',
       title: '界面主题',
       valueText: this.palette.isLightweight ? '轻量' : '标准',
+      info: '标准主题保留毛玻璃层次、品牌主题色与社区视觉细节；轻量主题保留主题色，同时自动关闭装饰动效并隐藏看板娘形象。',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -1526,6 +1538,7 @@ export struct ProfileTabView {
       iconName: 'Sliders',
       title: '配色预设',
       valueText: colorSchemePresetLabel(this.colorSchemePreset),
+      info: '切换整体画布与卡片的明暗层次预设，不影响品牌主题色。',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -1583,10 +1596,12 @@ export struct ProfileTabView {
 
     SettingsToggleRow({
       iconName: 'Sparkles',
-      title: '界面过渡与头像动效',
-      hint: this.palette.isLightweight ? '轻量主题下已关闭' : '',
+      title: '动态头像与高耗能特效',
+      info: this.palette.isLightweight
+        ? '轻量主题下已自动关闭，以减少电量与资源占用。'
+        : '开启列表与个人页的动态头像（GIF/WebP）与图片加载扫光等高耗能特效（默认关闭以省电降耗）；基础界面过渡与加载动画默认保持开启。',
       enabledRow: !this.palette.isLightweight,
-      checked: this.enableAnimations,
+      checked: this.heavyEffectsEnabled,
       palette: this.palette,
       onChange: (val: boolean) => {
         this.onToggleAnimations(val);
@@ -1596,7 +1611,8 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'Quote',
       title: '首页顶部标语',
-      hint: '在首页话题列表顶部展示社区格言',
+      info: '在首页话题列表顶部展示社区格言「真诚 · 友善 · 团结 · 专业」。',
+      showDivider: false,
       checked: this.showHomeMotto,
       palette: this.palette,
       onChange: (val: boolean) => {
@@ -1648,6 +1664,7 @@ export struct ProfileTabView {
       iconName: 'MessageCircle',
       title: '回复展示方式',
       valueText: this.replyLayoutModeLabel(),
+      info: '楼中楼（按需/展开）保留全部主楼层完整不消失，并在父楼下方展示关联子回复串；按楼层平铺则严格按 #1 到末楼顺序展示。',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -1658,7 +1675,7 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'Bookmark',
       title: '记住上次查看楼层',
-      hint: '重新进入看过的长帖时自动定位到上次停靠的楼层',
+      info: '重新进入看过的长帖时自动定位到上次停靠的楼层。',
       checked: this.rememberReadingFloor,
       palette: this.palette,
       onChange: (val: boolean) => {
@@ -1670,6 +1687,9 @@ export struct ProfileTabView {
       iconName: 'Edit',
       title: '楼层个人签名',
       valueText: this.signatureModeLabel(),
+      info: this.palette.isLightweight
+        ? '轻量主题下自动以静态方式展示签名，减少资源占用。'
+        : '控制帖子与回复底部的个性化签名档展示与动图播放方式。',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -1680,7 +1700,8 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'Bell',
       title: '仅提醒新发布的话题',
-      hint: '首页「动态」流仅统计全新话题，忽略旧帖回帖顶起',
+      info: '首页「动态」流仅统计全新话题，忽略旧帖回帖顶起。',
+      showDivider: false,
       checked: this.pendingFeedNewTopicsOnly,
       palette: this.palette,
       onChange: (val: boolean) => {
@@ -1719,6 +1740,7 @@ export struct ProfileTabView {
       iconName: 'Bookmark',
       title: '收藏点击行为',
       valueText: this.bookmarkModeLabel(),
+      info: '直接收藏点击图标后立即加入书签；备注与提醒会在收藏时弹窗设置备注与提醒。',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -1849,7 +1871,6 @@ export struct ProfileTabView {
     SettingsActionRow({
       iconName: 'MessageCircle',
       title: '问题与建议反馈',
-      valueText: '@jedilus / GitHub',
       palette: this.palette,
       onTap: () => {
         this.showFeedbackDialog = true;
@@ -1871,7 +1892,7 @@ export struct ProfileTabView {
       iconName: 'Download',
       title: '检查更新',
       valueText: this.hasUpdate && this.latestVersion.length > 0
-        ? ('新版本 v' + this.latestVersion)
+        ? ('v' + this.latestVersion)
         : LinDoCopy.VERSION_LABEL,
       showDot: this.hasUpdate,
       palette: this.palette,
@@ -1885,7 +1906,7 @@ export struct ProfileTabView {
       SettingsActionRow({
         iconName: 'Sparkles',
         title: 'Beta 版本',
-        valueText: this.betaChecking ? '检查中…' : '尝鲜通道',
+        valueText: this.betaChecking ? '检查中…' : '',
         palette: this.palette,
         onTap: () => {
           if (!this.betaChecking) {
@@ -1899,7 +1920,6 @@ export struct ProfileTabView {
     SettingsActionRow({
       iconName: 'InfoCircle',
       title: '关于 Lindo',
-      valueText: LinDoCopy.VERSION_LABEL,
       palette: this.palette,
       onTap: () => {
         this.activeSheet = 'about';
@@ -2021,6 +2041,71 @@ export struct ProfileTabView {
     return '登录 / 切换账号';
   }
 
+  private settingsGroupTitle(groupKey: string): string {
+    if (groupKey === 'appearance') {
+      return LinDoCopy.PROFILE_GROUP_APPEARANCE;
+    }
+    if (groupKey === 'reading') {
+      return LinDoCopy.PROFILE_GROUP_READING;
+    }
+    if (groupKey === 'navigation') {
+      return LinDoCopy.PROFILE_GROUP_NAVIGATION;
+    }
+    if (groupKey === 'account') {
+      return LinDoCopy.PROFILE_GROUP_ACCOUNT;
+    }
+    return LinDoCopy.PROFILE_GROUP_GENERAL;
+  }
+
+  @Builder
+  private settingsGroupSubPage() {
+    Column() {
+      ProfileSubSheetHeader({
+        title: this.settingsGroupTitle(this.activeSettingsGroup),
+        backId: 'settings_subpage_back',
+        topAvoidVp: this.topAvoidVp,
+        palette: this.palette,
+        onBack: () => {
+          this.activeSettingsGroup = '';
+        }
+      })
+
+      Scroll() {
+        Column() {
+          Column() {
+            if (this.activeSettingsGroup === 'appearance') {
+              this.renderAppearanceGroupBody()
+            } else if (this.activeSettingsGroup === 'reading') {
+              this.renderReadingGroupBody()
+            } else if (this.activeSettingsGroup === 'navigation') {
+              this.renderNavigationGroupBody()
+            } else if (this.activeSettingsGroup === 'account') {
+              this.renderAccountGroupBody()
+            } else if (this.activeSettingsGroup === 'network') {
+              this.renderNetworkGroupBody()
+            }
+            Column()
+              .width('100%')
+              .height(this.bottomClearanceVp + 24)
+          }
+          .width('100%')
+          .constraintSize({ maxWidth: 768 })
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Center)
+      }
+      .layoutWeight(1)
+      .width('100%')
+      .friction(HARMONY_LIST_FRICTION)
+      .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
+      .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+      .backgroundColor(this.palette.cardSurface)
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.palette.cardSurface)
+  }
+
   @Builder
   private bookmarksSubSheet() {
     Column() {
@@ -2093,20 +2178,30 @@ export struct ProfileTabView {
                       .borderRadius(6)
                       .backgroundColor(this.palette.tonalPill)
                   }
-                  Text(bm.title.length > 0 ? bm.title : ('话题 #' + bm.topicId.toString()))
-                    .layoutWeight(1)
-                    .fontSize(14.5 * this.fontScale)
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.palette.inkPrimary)
-                    .maxLines(2)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  if (bm.username.length > 0) {
+                    Text('@' + bm.username)
+                      .fontSize(11.5)
+                      .fontColor(this.palette.inkTertiary)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                  } else {
+                    Text('收藏书签')
+                      .fontSize(11.5)
+                      .fontColor(this.palette.inkTertiary)
+                  }
+                  Blank()
+                  if (bm.createdAtIso.length > 0) {
+                    Text(formatRelativeTime(bm.createdAtIso))
+                      .fontSize(11)
+                      .fontColor(this.palette.inkTertiary)
+                  }
                   if (bm.id > 0) {
                     Row({ space: 2 }) {
                       Stack({ alignContent: Alignment.Center }) {
-                        LinDoIcon({ name: 'Edit', sizeVp: 14.5, color: this.palette.inkSecondary })
+                        LinDoIcon({ name: 'Edit', sizeVp: 13.5, color: this.palette.inkTertiary })
                       }
-                      .width(30)
-                      .height(30)
+                      .width(26)
+                      .height(26)
                       .onClick(() => {
                         if (this.removingBookmarkId !== bm.id) {
                           this.editingBookmarkRow = bm;
@@ -2115,13 +2210,13 @@ export struct ProfileTabView {
 
                       Stack({ alignContent: Alignment.Center }) {
                         if (this.removingBookmarkId === bm.id) {
-                          LoadingProgress().width(14).height(14).color(this.palette.inkTertiary)
+                          LoadingProgress().width(13.5).height(13.5).color(this.palette.inkTertiary)
                         } else {
-                          LinDoIcon({ name: 'Trash', sizeVp: 15, color: this.palette.inkTertiary })
+                          LinDoIcon({ name: 'Trash', sizeVp: 14, color: this.palette.inkTertiary })
                         }
                       }
-                      .width(30)
-                      .height(30)
+                      .width(26)
+                      .height(26)
                       .onClick(() => {
                         this.removeBookmark(bm);
                       })
@@ -2131,6 +2226,17 @@ export struct ProfileTabView {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Center)
+
+                TopicTitleText({
+                  title: bm.title.length > 0 ? bm.title : ('话题 #' + bm.topicId.toString()),
+                  fancyTitle: bm.fancyTitle,
+                  fontSizeVp: 14.5 * this.fontScale,
+                  fontWeightVal: FontWeight.Medium,
+                  lineHeightVp: 21 * this.fontScale,
+                  fontColorVal: this.palette.inkPrimary,
+                  maxLinesVal: 2
+                })
+                  .width('100%')
 
                 if (bm.excerpt.length > 0) {
                   Text(bm.excerpt)
@@ -2149,21 +2255,6 @@ export struct ProfileTabView {
                   })
                 }
 
-                Row({ space: 8 }) {
-                  if (bm.username.length > 0) {
-                    Text('@' + bm.username)
-                      .fontSize(11.5)
-                      .fontColor(this.palette.inkSecondary)
-                  }
-                  Blank()
-                  if (bm.createdAtIso.length > 0) {
-                    Text(formatRelativeTime(bm.createdAtIso))
-                      .fontSize(11)
-                      .fontColor(this.palette.inkTertiary)
-                  }
-                }
-                .width('100%')
-
                 Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ top: 6 })
               }
               .width('100%')
@@ -2180,6 +2271,21 @@ export struct ProfileTabView {
           }, (bm: BookmarkRowItem) => 'bm_' + bm.id.toString() + '_' + bm.name + '_' + bm.reminderAtIso)
 
           ListItem() {
+            LinearPulseLoadingFooter({
+              loading: this.bookmarksLoadingMore,
+              hasMore: this.bookmarksHasMore,
+              atEnd: !this.bookmarksHasMore && !this.bookmarksLoadingMore && !this.bookmarksLoadMoreError,
+              isError: this.bookmarksLoadMoreError,
+              moreText: '加载更多书签',
+              palette: this.palette,
+              enableAnimations: this.enableAnimations,
+              onLoadMore: () => {
+                this.loadBookmarks(false);
+              }
+            })
+          }
+
+          ListItem() {
             Row().height(this.bottomClearanceVp)
           }
         }
@@ -2189,6 +2295,28 @@ export struct ProfileTabView {
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .cachedCount(HARMONY_LIST_CACHED_COUNT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onScrollIndex((_first: number, end: number) => {
+          if (
+            this.bookmarksHasMore &&
+            !this.bookmarksLoading &&
+            !this.bookmarksLoadingMore &&
+            !this.bookmarksLoadMoreError &&
+            this.bookmarks.length > 0 &&
+            end >= this.bookmarks.length - 3
+          ) {
+            this.loadBookmarks(false);
+          }
+        })
+        .onReachEnd(() => {
+          if (
+            this.bookmarksHasMore &&
+            !this.bookmarksLoading &&
+            !this.bookmarksLoadingMore &&
+            !this.bookmarksLoadMoreError
+          ) {
+            this.loadBookmarks(false);
+          }
+        })
       }
     }
     .width('100%')
@@ -2336,6 +2464,31 @@ export struct ProfileTabView {
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .cachedCount(HARMONY_LIST_CACHED_COUNT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onScrollIndex((_first: number, end: number) => {
+          const filteredLen: number = this.filteredHistory().length;
+          if (
+            this.historyQuery.trim().length === 0 &&
+            this.historyHasMore &&
+            !this.historyLoadingMore &&
+            this.historyLoadError.length === 0 &&
+            !this.historyNeedsVerification &&
+            filteredLen > 0 &&
+            end >= filteredLen - 3
+          ) {
+            this.loadMoreRemoteHistory(this.historyPage === 0);
+          }
+        })
+        .onReachEnd(() => {
+          if (
+            this.historyQuery.trim().length === 0 &&
+            this.historyHasMore &&
+            !this.historyLoadingMore &&
+            this.historyLoadError.length === 0 &&
+            !this.historyNeedsVerification
+          ) {
+            this.loadMoreRemoteHistory(this.historyPage === 0);
+          }
+        })
       }
     }
     .width('100%')
@@ -2491,7 +2644,8 @@ export struct ProfileTabView {
               LinearPulseLoadingFooter({
                 loading: this.activityLoadingMore,
                 hasMore: this.activityHasMore,
-                atEnd: !this.activityHasMore && !this.activityLoadingMore,
+                atEnd: !this.activityHasMore && !this.activityLoadingMore && !this.activityLoadMoreError,
+                isError: this.activityLoadMoreError,
                 palette: this.palette,
                 enableAnimations: this.enableAnimations,
                 onLoadMore: () => {
@@ -2511,6 +2665,32 @@ export struct ProfileTabView {
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .cachedCount(HARMONY_LIST_CACHED_COUNT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onScrollIndex((_first: number, end: number) => {
+          if (
+            this.activityFilter !== 'pending' &&
+            this.activityHasMore &&
+            !this.activityLoading &&
+            !this.activityLoadingMore &&
+            !this.activityLoadMoreError &&
+            this.activityError.length === 0 &&
+            this.activityRows.length > 0 &&
+            end >= this.activityRows.length - 3
+          ) {
+            this.loadActivity(false);
+          }
+        })
+        .onReachEnd(() => {
+          if (
+            this.activityFilter !== 'pending' &&
+            this.activityHasMore &&
+            !this.activityLoading &&
+            !this.activityLoadingMore &&
+            !this.activityLoadMoreError &&
+            this.activityError.length === 0
+          ) {
+            this.loadActivity(false);
+          }
+        })
       }
     }
     .width('100%')
@@ -2981,6 +3161,31 @@ export struct ProfileTabView {
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .cachedCount(HARMONY_LIST_CACHED_COUNT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onScrollIndex((_first: number, end: number) => {
+          const filteredLen: number = this.filteredHistory().length;
+          if (
+            this.historyQuery.trim().length === 0 &&
+            this.historyHasMore &&
+            !this.historyLoadingMore &&
+            this.historyLoadError.length === 0 &&
+            !this.historyNeedsVerification &&
+            filteredLen > 0 &&
+            end >= filteredLen - 3
+          ) {
+            this.loadMoreRemoteHistory(this.historyPage === 0);
+          }
+        })
+        .onReachEnd(() => {
+          if (
+            this.historyQuery.trim().length === 0 &&
+            this.historyHasMore &&
+            !this.historyLoadingMore &&
+            this.historyLoadError.length === 0 &&
+            !this.historyNeedsVerification
+          ) {
+            this.loadMoreRemoteHistory(this.historyPage === 0);
+          }
+        })
       }
     }
     .width('100%')
@@ -3691,84 +3896,60 @@ export struct ProfileTabView {
 
             Divider().color(this.palette.hairline).strokeWidth(0.5)
 
-            // LD-193: 5 canonical default-collapsed top-level Accordion groups
-            SettingsAccordionGroup({
+            // LD-193: 5 canonical top-level setting group entries pushing dedicated secondary pages
+            SettingsGroupEntryRow({
               groupKey: 'appearance',
               iconName: 'Palette',
               title: LinDoCopy.PROFILE_GROUP_APPEARANCE,
               summary: this.currentAppearanceLabel() + ' · ' + (this.palette.isLightweight ? '轻量' : this.currentThemeLabel()),
-              expanded: this.openAppearanceGroup,
               palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              onToggle: () => {
-                this.openAppearanceGroup = !this.openAppearanceGroup;
-              },
-              contentBuilder: () => {
-                this.renderAppearanceGroupBody()
+              onTap: () => {
+                this.activeSettingsGroup = 'appearance';
               }
             })
 
-            SettingsAccordionGroup({
+            SettingsGroupEntryRow({
               groupKey: 'reading',
               iconName: 'BookOpen',
               title: LinDoCopy.PROFILE_GROUP_READING,
               summary: (this.isCompactFeed ? '紧凑' : '宽松') + ' · ' + this.currentFontScaleLabel() + ' · ' + (this.flatPostStreamLayout ? '平铺' : '楼中楼'),
-              expanded: this.openReadingGroup,
               palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              onToggle: () => {
-                this.openReadingGroup = !this.openReadingGroup;
-              },
-              contentBuilder: () => {
-                this.renderReadingGroupBody()
+              onTap: () => {
+                this.activeSettingsGroup = 'reading';
               }
             })
 
-            SettingsAccordionGroup({
+            SettingsGroupEntryRow({
               groupKey: 'navigation',
               iconName: 'Compass',
               title: LinDoCopy.PROFILE_GROUP_NAVIGATION,
               summary: this.bookmarkModeLabel() + (this.keepOpenTopics ? ' · 多标签' : ''),
-              expanded: this.openNavigationGroup,
               palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              onToggle: () => {
-                this.openNavigationGroup = !this.openNavigationGroup;
-              },
-              contentBuilder: () => {
-                this.renderNavigationGroupBody()
+              onTap: () => {
+                this.activeSettingsGroup = 'navigation';
               }
             })
 
-            SettingsAccordionGroup({
+            SettingsGroupEntryRow({
               groupKey: 'account',
               iconName: 'User',
               title: LinDoCopy.PROFILE_GROUP_ACCOUNT,
               summary: this.accountSessionSummary(),
-              expanded: this.openAccountGroup,
               palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              onToggle: () => {
-                this.openAccountGroup = !this.openAccountGroup;
-              },
-              contentBuilder: () => {
-                this.renderAccountGroupBody()
+              onTap: () => {
+                this.activeSettingsGroup = 'account';
               }
             })
 
-            SettingsAccordionGroup({
+            SettingsGroupEntryRow({
               groupKey: 'network',
-              iconName: 'Globe',
+              iconName: 'Sliders',
               title: LinDoCopy.PROFILE_GROUP_GENERAL,
               summary: this.currentEchRoutingLabel(),
-              expanded: this.openNetworkGroup,
+              showDivider: false,
               palette: this.palette,
-              enableAnimations: this.enableAnimations,
-              onToggle: () => {
-                this.openNetworkGroup = !this.openNetworkGroup;
-              },
-              contentBuilder: () => {
-                this.renderNetworkGroupBody()
+              onTap: () => {
+                this.activeSettingsGroup = 'network';
               }
             })
 
@@ -3820,6 +4001,16 @@ export struct ProfileTabView {
       .width('100%')
       .height('100%')
       .backgroundColor(this.palette.cardSurface)
+
+      // 一级设置分组推入的独立二级设置子页（位于 activeSheet 之下，支持三级跳转再逐层返回）
+      if (this.activeSettingsGroup.length > 0) {
+        Stack() {
+          this.settingsGroupSubPage()
+        }
+        .width('100%')
+        .height('100%')
+        .transition(this.pushSheetTransition())
+      }
 
       // 二级子页路由（附带平滑推入/退出动效，并完整透传 enableAnimations）
       if (this.activeSheet === 'bookmarks') {

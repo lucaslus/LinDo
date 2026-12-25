@@ -246,10 +246,16 @@
     _reloadBtn.frame = NSMakeRect(cardW - 60, 8, 24, 24);
     _progress.frame = NSMakeRect(cardW - 82, 12, 16, 16);
 
+    NSColor *accentActionFg = dark
+        ? [NSColor colorWithRed:0.988 green:0.827 blue:0.302 alpha:1.0] // #FCD34D
+        : [NSColor colorWithRed:0.576 green:0.376 blue:0.000 alpha:1.0]; // #936000 (>5:1 on #F9FAFC)
+
+    _browserAuthBtn.contentTintColor = accentActionFg;
     _browserAuthBtn.hidden = !loginMode || self.showingForumConnection || self.rescueBtnVisible;
     if (loginMode) {
         _browserAuthBtn.frame = NSMakeRect(cardW - 246, 6, 160, 28);
     }
+    _forceDirectBtn.contentTintColor = accentActionFg;
     _forceDirectBtn.hidden = !self.rescueBtnVisible;
     _forceDirectBtn.frame = NSMakeRect(cardW - 216, 6, 130, 28);
 

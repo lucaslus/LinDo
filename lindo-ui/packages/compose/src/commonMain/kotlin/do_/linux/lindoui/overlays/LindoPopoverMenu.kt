@@ -1,5 +1,6 @@
 package do_.linux.lindoui.overlays
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -16,6 +17,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import do_.linux.lindoui.foundations.LindoDivider
 import do_.linux.lindoui.foundations.LindoIcon
@@ -41,13 +44,18 @@ data class LindoMenuItem(
     val onSelect: () -> Unit,
 )
 
-/** Lightweight anchored popover menu (`LD-POPOVER`) — never pops a full-screen scrim for 2-5 actions. */
+/**
+ * Lightweight anchored popover menu (`LD-POPOVER`) — never pops a full-screen scrim for 2-5 actions.
+ * Explicitly specifies `shape`, `containerColor`, `border`, and optional `offset` / `testTag`.
+ */
 @Composable
 fun LindoPopoverMenu(
     expanded: Boolean,
     onDismiss: () -> Unit,
     items: List<LindoMenuItem>,
     modifier: Modifier = Modifier,
+    offset: DpOffset = DpOffset.Zero,
+    testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
     val shape = palette.shape(LindoRadiusToken.SM)
@@ -55,9 +63,12 @@ fun LindoPopoverMenu(
     DropdownMenu(
         expanded = expanded,
         onDismissRequest = onDismiss,
-        modifier = modifier
-            .background(palette.surface.elevatedSurface)
-            .border(LindoTokens.HairlineWidth, palette.surface.hairline, shape),
+        offset = offset,
+        shape = shape,
+        containerColor = palette.surface.elevatedSurface,
+        tonalElevation = 0.dp,
+        border = BorderStroke(LindoTokens.HairlineWidth, palette.surface.hairline),
+        modifier = modifier.then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier),
     ) {
         items.forEach { item ->
             if (item.dividerBefore) LindoDivider(soft = true)

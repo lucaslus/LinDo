@@ -170,6 +170,12 @@ function generateWebCss(paletteTokens, semanticTokens, foundationTokens) {
     `  --lindo-motion-fast: ${foundationTokens.motion.fastMs}ms;`,
     `  --lindo-motion-normal: ${foundationTokens.motion.normalMs}ms;`,
     `  --lindo-motion-sheet: ${foundationTokens.motion.sheetMs}ms;`,
+    `  --lindo-motion-spinner: ${foundationTokens.motion.spinnerMs}ms;`,
+    `  --lindo-motion-refresh: ${foundationTokens.motion.refreshSpinMs}ms;`,
+    `  --lindo-motion-skeleton: ${foundationTokens.motion.skeletonPulseMs}ms;`,
+    `  --lindo-motion-brand-pulse: ${foundationTokens.motion.brandPulseMs}ms;`,
+    `  --lindo-motion-comet: ${foundationTokens.motion.cometSpinMs}ms;`,
+    `  --lindo-motion-wave-dot: ${foundationTokens.motion.waveDotMs}ms;`,
     `  --lindo-ease: ${foundationTokens.motion.easing};`,
     `  --lindo-hit-desktop: ${foundationTokens.hitTarget.desktopMin}px;`,
     `  --lindo-hit-mobile: ${foundationTokens.hitTarget.mobileMin}px;`,
@@ -183,8 +189,11 @@ function generateWebCss(paletteTokens, semanticTokens, foundationTokens) {
     `  --lindo-z-popover: ${foundationTokens.zIndex.popover};`,
     `  --lindo-z-sheet: ${foundationTokens.zIndex.sheet};`,
     `  --lindo-z-modal: ${foundationTokens.zIndex.modal};`,
-    `  --lindo-z-toast: ${foundationTokens.zIndex.toast};`,
+    `  --lindo-z-window-controls: ${foundationTokens.zIndex.windowControls};`,
     `  --lindo-z-lightbox: ${foundationTokens.zIndex.lightbox};`,
+    `  --lindo-z-toast: ${foundationTokens.zIndex.toast};`,
+    "  --lindo-on-dark-ink: #F8FAFC;",
+    "  --lindo-on-light-ink: #111827;",
     "}",
     "",
     '[data-lindo-density="lightweight"] {',
@@ -402,6 +411,10 @@ export const LINDO_LAYOUT_WIDTH = ${JSON.stringify(foundationTokens.layoutWidth,
 export const LINDO_MOTION = ${JSON.stringify(foundationTokens.motion, null, 2)} as const;
 
 export const LINDO_Z_INDEX = ${JSON.stringify(foundationTokens.zIndex, null, 2)} as const;
+
+/** Dedicated high-contrast foreground tokens for fixed dark/light media scrims & bright swatches (decoupled from semantic.onDanger). */
+export const LINDO_ON_DARK_INK = "#F8FAFC" as const;
+export const LINDO_ON_LIGHT_INK = "#111827" as const;
 
 export function computeLindoTieredFontScales(rawScale: number): LindoTieredFontScales {
   const clamp = (v: number, min: number, max: number) => Math.min(max, Math.max(min, v));
@@ -715,6 +728,12 @@ object LindoTokens {
     const val MotionFastMs = ${mo.fastMs}
     const val MotionNormalMs = ${mo.normalMs}
     const val MotionSheetMs = ${mo.sheetMs}
+    const val MotionSpinnerMs = ${mo.spinnerMs}
+    const val MotionRefreshSpinMs = ${mo.refreshSpinMs}
+    const val MotionSkeletonPulseMs = ${mo.skeletonPulseMs}
+    const val MotionBrandPulseMs = ${mo.brandPulseMs}
+    const val MotionCometSpinMs = ${mo.cometSpinMs}
+    const val MotionWaveDotMs = ${mo.waveDotMs}
 
     val DisplaySize = ${foundationTokens.typography.roles.display.size}.sp
     val TitleSize = ${foundationTokens.typography.roles.title.size}.sp
@@ -1218,6 +1237,12 @@ export function resolveLindoPalette(
   );
 }
 
+export class LindoTokens {
+  /** Dedicated high-contrast foreground tokens for fixed dark/light media scrims & bright swatches (decoupled from semantic.onDanger). */
+  static readonly ON_DARK_INK: string = '#F8FAFC';
+  static readonly ON_LIGHT_INK: string = '#111827';
+}
+
 export class LindoMetrics {
   static readonly SPACING_XS: number = ${sp.xs};
   static readonly SPACING_SM: number = ${sp.sm};
@@ -1239,6 +1264,12 @@ export class LindoMetrics {
   static readonly MOTION_FAST_MS: number = ${mo.fastMs};
   static readonly MOTION_NORMAL_MS: number = ${mo.normalMs};
   static readonly MOTION_SHEET_MS: number = ${mo.sheetMs};
+  static readonly MOTION_SPINNER_MS: number = ${mo.spinnerMs};
+  static readonly MOTION_REFRESH_SPIN_MS: number = ${mo.refreshSpinMs};
+  static readonly MOTION_SKELETON_PULSE_MS: number = ${mo.skeletonPulseMs};
+  static readonly MOTION_BRAND_PULSE_MS: number = ${mo.brandPulseMs};
+  static readonly MOTION_COMET_SPIN_MS: number = ${mo.cometSpinMs};
+  static readonly MOTION_WAVE_DOT_MS: number = ${mo.waveDotMs};
 }
 `;
 }
@@ -1472,7 +1503,7 @@ public struct LindoPalette: Sendable, Equatable {
     public let swatch: Color
     public let logoDo: Color
 
-    /// Resolved from semantic.tokens.json (fixed non-red verifyTint & surface subtleSurface verifyBg — Verify-Never-Red redline).
+    /// Resolved from semantic.tokens.json (fixed non-red verifyTint & fixed neutral verifyBg — Verify-Never-Red redline).
     public var verifyTint: Color { semantic.verifyTint }
     public var verifyBg: Color { semantic.verifyBg }
     public var unreadBadgeBg: Color { semantic.unreadBadgeBg }
@@ -1507,6 +1538,12 @@ public enum LindoTokens {
     public static let motionFastSeconds: Double = ${(mo.fastMs / 1000).toFixed(2)}
     public static let motionNormalSeconds: Double = ${(mo.normalMs / 1000).toFixed(2)}
     public static let motionSheetSeconds: Double = ${(mo.sheetMs / 1000).toFixed(2)}
+    public static let motionSpinnerSeconds: Double = ${(mo.spinnerMs / 1000).toFixed(2)}
+    public static let motionRefreshSpinSeconds: Double = ${(mo.refreshSpinMs / 1000).toFixed(2)}
+    public static let motionSkeletonPulseSeconds: Double = ${(mo.skeletonPulseMs / 1000).toFixed(2)}
+    public static let motionBrandPulseSeconds: Double = ${(mo.brandPulseMs / 1000).toFixed(2)}
+    public static let motionCometSpinSeconds: Double = ${(mo.cometSpinMs / 1000).toFixed(2)}
+    public static let motionWaveDotSeconds: Double = ${(mo.waveDotMs / 1000).toFixed(2)}
 
 ${emitSwiftSurface("standardLightDefault", paletteTokens.surfaces.standard.light.lindo_default, "surfaces.standard.light.lindo_default")}
 ${emitSwiftSurface("standardLightWeb", paletteTokens.surfaces.standard.light.linuxdo_web, "surfaces.standard.light.linuxdo_web")}

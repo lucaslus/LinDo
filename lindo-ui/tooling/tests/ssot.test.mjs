@@ -10,7 +10,12 @@ import { compileThemePacks, parseColor as parsePackColor } from "../build-theme-
 import { assertHex6, compileCommunityTokens } from "../build-community.mjs";
 import { isRedColor } from "../color-utils.mjs";
 import {
+  checkCrossPlatformPropParity,
   checkVerifyNeverRed,
+  extractArkStructPropsFromSource,
+  extractKotlinParamsFromSource,
+  extractSwiftInitParamsFromSource,
+  findUnregisteredWebExports,
   runGuard,
   scanArkSource,
   scanComposeSource,
@@ -60,6 +65,34 @@ test("SSOT semantic $ref and literal mutations penetrate all 4 platform outputs"
   assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /verifyTint: Color\(lindoHex: 0x22C55E\)/);
   assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /verifyBg: surface\.cardSurface/);
   assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /unreadBadgeBg: publishBg/);
+
+  // 6. SSOT loading motion tokens & Blocker #1 zIndex ladder penetrate platform outputs
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-motion-spinner:\s*720ms;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-motion-refresh:\s*760ms;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-motion-skeleton:\s*900ms;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-motion-brand-pulse:\s*1400ms;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-z-modal:\s*1200;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-z-window-controls:\s*1300;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-z-lightbox:\s*1400;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-z-toast:\s*1500;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /"windowControls":\s*1300/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /"toast":\s*1500/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /"spinnerMs":\s*720/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoTokens.kt"], /const val MotionRefreshSpinMs = 760/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoTokens.ets"], /MOTION_BRAND_PULSE_MS: number = 1400/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /motionBrandPulseSeconds: Double = 1\.40/);
+
+  // 7. Dedicated onDarkInk / onLightInk tokens penetrate all 4 platforms
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-on-dark-ink:\s*#F8FAFC;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.css"], /--lindo-on-light-ink:\s*#111827;/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /export const LINDO_ON_DARK_INK = "#F8FAFC"/);
+  assert.match(byRel["packages/web-react/src/tokens/tokens.ts"], /export const LINDO_ON_LIGHT_INK = "#111827"/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoTokens.kt"], /val OnDarkInk = Color\(0xFFF8FAFC\)/);
+  assert.match(byRel["packages/compose/src/commonMain/kotlin/do_/linux/lindoui/tokens/LindoTokens.kt"], /val OnLightInk = Color\(0xFF111827\)/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoTokens.ets"], /static readonly ON_DARK_INK: string = '#F8FAFC';/);
+  assert.match(byRel["packages/harmony-arkui/src/main/ets/tokens/LindoTokens.ets"], /static readonly ON_LIGHT_INK: string = '#111827';/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /public static let onDarkInk = Color\(lindoHex: 0xF8FAFC\)/);
+  assert.match(byRel["packages/ios-swiftui/Sources/LindoUI/Tokens/LindoTokens.swift"], /public static let onLightInk = Color\(lindoHex: 0x111827\)/);
 });
 
 test("B-2: SSOT color parsers and semantic $ref resolver fail closed including prototype chain keys", () => {
@@ -128,7 +161,7 @@ test("P0-1 & B-3: Verify-Never-Red RGBA guard scans all 7 brands (incl. IDEAL_RE
   );
 });
 
-test("B-1: Brace-balanced TS props extractor handles nested types & all 61 registered components have non-empty props", () => {
+test("B-1: Brace-balanced TS props extractor handles nested types & all 99 registered components have non-empty props", () => {
   const sample = `
     export interface SampleProps<T extends string> {
       /** Trigger render prop with nested object type */
@@ -144,7 +177,7 @@ test("B-1: Brace-balanced TS props extractor handles nested types & all 61 regis
   assert.deepEqual(extractTsPropsFromSource(sample, "Sample"), ["trigger", "items", "align?"]);
 
   const registry = JSON.parse(fs.readFileSync(path.join(ROOT, "specs/component-registry.json"), "utf8"));
-  assert.equal(registry.components.length, 61);
+  assert.equal(registry.components.length, 99);
   for (const c of registry.components) {
     assert.ok(Array.isArray(c.props) && c.props.length > 0, `Component ${c.id} has empty props[]`);
     for (const p of ["webReact", "compose", "harmonyArkui", "iosSwiftui"]) {
@@ -253,7 +286,11 @@ test("build-community emits all 8 ArkTS constants, lowercase holographicTitles, 
 
 test("B-4: Web @lindo/ui-react/icons AND main-entry fixed-icon components truly tree-shake without bundling LINDO_ICONS", async () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, "packages/web-react/package.json"), "utf8"));
-  assert.equal(pkg.sideEffects, false, 'packages/web-react/package.json must declare "sideEffects": false');
+  assert.deepEqual(
+    pkg.sideEffects,
+    ["*.css"],
+    'packages/web-react/package.json must declare "sideEffects": ["*.css"] so stylesheets are preserved while JS tree-shakes'
+  );
 
   // Real bundler tree-shake check using Vite from workspace package
   const viteEntry = [
@@ -288,7 +325,36 @@ test("B-4: Web @lindo/ui-react/icons AND main-entry fixed-icon components truly 
       LindoThemeSwatchPicker,
       LindoFloorActionBar,
       LindoLoadStateFooter,
+      LindoPageLoader,
       LindoLoadFailure,
+      LindoProgressBar,
+      LindoUploadStatusBar,
+      LindoFullScreenPage,
+      LindoFloorScrubberRail,
+      LindoPollCard,
+      LindoInlineQuoteCard,
+      LindoChatBubble,
+      LindoChatComposerBar,
+      LindoNewItemsPill,
+      LindoTypographyPanel,
+      LindoTocPanel,
+      LindoRevisionDiffView,
+      LindoSuggestionStrip,
+      LindoDataTable,
+      LindoAccordion,
+      LindoPostHeaderLine,
+      LindoInTopicFindBar,
+      LindoFloatingEdgeFab,
+      LindoPinnedTopicsBar,
+      LindoEarlierRepliesDivider,
+      LindoPullRefreshContainer,
+      LindoDateRangeBar,
+      LindoTopicMapStrip,
+      LindoReactionPicker,
+      LindoFileAttachmentCard,
+      LindoInlineConfirmBar,
+      LindoActivityRow,
+      LindoShortcutGuide,
       LindoButtonBase,
       LindoIconSvgButton,
     } from ${JSON.stringify(path.join(ROOT, "packages/web-react/src/index.ts"))};
@@ -307,7 +373,36 @@ test("B-4: Web @lindo/ui-react/icons AND main-entry fixed-icon components truly 
       LindoThemeSwatchPicker,
       LindoFloorActionBar,
       LindoLoadStateFooter,
+      LindoPageLoader,
       LindoLoadFailure,
+      LindoProgressBar,
+      LindoUploadStatusBar,
+      LindoFullScreenPage,
+      LindoFloorScrubberRail,
+      LindoPollCard,
+      LindoInlineQuoteCard,
+      LindoChatBubble,
+      LindoChatComposerBar,
+      LindoNewItemsPill,
+      LindoTypographyPanel,
+      LindoTocPanel,
+      LindoRevisionDiffView,
+      LindoSuggestionStrip,
+      LindoDataTable,
+      LindoAccordion,
+      LindoPostHeaderLine,
+      LindoInTopicFindBar,
+      LindoFloatingEdgeFab,
+      LindoPinnedTopicsBar,
+      LindoEarlierRepliesDivider,
+      LindoPullRefreshContainer,
+      LindoDateRangeBar,
+      LindoTopicMapStrip,
+      LindoReactionPicker,
+      LindoFileAttachmentCard,
+      LindoInlineConfirmBar,
+      LindoActivityRow,
+      LindoShortcutGuide,
       LindoButtonBase,
       LindoIconSvgButton,
     };\n`,
@@ -374,7 +469,7 @@ test("check-design-guard catches redlines across all 4 platforms, handles multi-
   assert.equal(webViolations[0].line, 2);
 
   const webGlassAndColor = [
-    'const a = "ok";',
+    'const a = <div className="min-h-[34px] max-h-[620px]" />;',
     'const b = <div className="backdrop-blur-md bg-red-500 animate-bounce h-[34px]" style={{ color: "var(--on-accent)" }} />;',
   ].join("\n");
   const v2 = scanWebSource("packages/web-react/src/overlays/LindoModalShell.tsx", webGlassAndColor);
@@ -436,11 +531,180 @@ test("check-design-guard catches redlines across all 4 platforms, handles multi-
     "let c = Color(lindoHex: 0x0EA5E9)\n.background(.ultraThinMaterial)\ncase .verify: return p.semantic.danger\n.alert(\"x\", isPresented: $b) {}\nToggle(\"x\", isOn: $b)"
   );
   assert.ok(swiftV.some((v) => v.code === "BANNED_HEX_0EA5E9" && v.line === 1));
+  assert.ok(swiftV.some((v) => v.code === "SWIFTUI_HARDCODED_HEX_OUTSIDE_TOKENS" && v.line === 1));
   assert.ok(swiftV.some((v) => v.code === "SWIFTUI_MATERIAL_OUTSIDE_ALLOWLIST" && v.line === 2));
   assert.ok(swiftV.some((v) => v.code === "SWIFTUI_VERIFY_RED_FORBIDDEN" && v.line === 3));
   assert.ok(swiftV.some((v) => v.code === "SWIFTUI_RAW_SYSTEM_DIALOG" && v.line === 4));
   assert.ok(swiftV.some((v) => v.code === "SWIFTUI_RAW_TOGGLE" && v.line === 5));
 
+  // Anti-R1–R5 dedicated guard rules across all 4 platforms
+  const webIconsLeak = scanWebSource(
+    "packages/web-react/src/primitives/LindoProgressBar.tsx",
+    'import { LINDO_ICONS } from "../tokens/icons";\nconst x = LINDO_ICONS.Check;'
+  );
+  assert.ok(webIconsLeak.some((v) => v.code === "WEB_LINDO_ICONS_OUTSIDE_ALLOWLIST"));
+  assert.equal(
+    scanWebSource("packages/web-react/src/foundations/LindoIcon.tsx", 'import { LINDO_ICONS } from "../tokens/icons";').length,
+    0
+  );
+
+  const webUploadBad = scanWebSource(
+    "packages/web-react/src/overlays/LindoUploadStatusBar.tsx",
+    'const tone = status === "needsVerify" ? "var(--lindo-danger)" : "ok";\nconst v = status === "needsVerify" ? "primary" : "tonal";'
+  );
+  assert.ok(webUploadBad.some((v) => v.code === "WEB_UPLOAD_VERIFY_RED_FORBIDDEN"));
+  assert.ok(webUploadBad.some((v) => v.code === "WEB_UPLOAD_VERIFY_CTA_PRIMARY_FORBIDDEN"));
+
+  const composeDdBad = scanComposeSource(
+    "packages/compose/src/commonMain/overlays/LindoPopoverMenu.kt",
+    "DropdownMenu(expanded = open, onDismissRequest = onDismiss) {}"
+  );
+  assert.ok(composeDdBad.some((v) => v.code === "COMPOSE_DROPDOWN_MISSING_STYLE"));
+  const composeDdOk = scanComposeSource(
+    "packages/compose/src/commonMain/overlays/LindoPopoverMenu.kt",
+    "DropdownMenu(expanded = open, onDismissRequest = onDismiss, shape = shape, containerColor = palette.surface.elevatedSurface) {}"
+  );
+  assert.equal(composeDdOk.length, 0);
+
+  const arkR4Bad = scanArkSource(
+    "packages/harmony-arkui/src/main/ets/overlays/LindoUploadStatusBar.ets",
+    [
+      "@Prop badOpt?: boolean = false;",
+      "const t = setInterval(() => {}, 100);",
+      ".bindSheet($$this.open, this.body(), { detents: [SheetSize.MEDIUM], backgroundColor: '#000' })",
+      ".responseRegion({ x: -12, y: -8, width: 44, height: 44 })",
+      "case 'needsVerify': return p.semantic.danger;",
+      "const v = status === 'needsVerify' ? 'primary' : 'tonal';",
+    ].join("\n")
+  );
+  assert.ok(arkR4Bad.some((v) => v.code === "ARKUI_OPTIONAL_PROP_SYNTAX" && v.line === 1));
+  assert.ok(arkR4Bad.some((v) => v.code === "ARKUI_SET_INTERVAL_FORBIDDEN" && v.line === 2));
+  assert.ok(arkR4Bad.some((v) => v.code === "ARKUI_BINDSHEET_MISSING_BLUR_NONE" && v.line === 3));
+  assert.ok(arkR4Bad.some((v) => v.code === "ARKUI_NEGATIVE_X_RESPONSE_REGION" && v.line === 4));
+  assert.ok(arkR4Bad.some((v) => v.code === "ARKUI_UPLOAD_VERIFY_RED_FORBIDDEN" && v.line === 5));
+  assert.ok(arkR4Bad.some((v) => v.code === "ARKUI_UPLOAD_VERIFY_CTA_PRIMARY_FORBIDDEN" && v.line === 6));
+
+  const swiftR5Bad = scanSwiftSource(
+    "packages/ios-swiftui/Sources/LindoUI/Overlays/LindoUploadStatusBar.swift",
+    [
+      "let erased = AnyView(EmptyView())",
+      'Text("hi").accessibilityIdentifier("")',
+      'Text("hi").accessibilityIdentifier(accessibilityId ?? "")',
+      "case .needsVerify: return p.semantic.danger",
+      "let v = status == .needsVerify ? .primary : .tonal",
+    ].join("\n")
+  );
+  assert.ok(swiftR5Bad.some((v) => v.code === "SWIFTUI_FORBIDDEN_ANYVIEW" && v.line === 1));
+  assert.ok(swiftR5Bad.some((v) => v.code === "SWIFTUI_EMPTY_ACCESSIBILITY_ID" && v.line === 2));
+  assert.ok(swiftR5Bad.some((v) => v.code === "SWIFTUI_EMPTY_ACCESSIBILITY_ID" && v.line === 3));
+  assert.ok(swiftR5Bad.some((v) => v.code === "SWIFTUI_UPLOAD_VERIFY_RED_FORBIDDEN" && v.line === 4));
+  assert.ok(swiftR5Bad.some((v) => v.code === "SWIFTUI_UPLOAD_VERIFY_CTA_PRIMARY_FORBIDDEN" && v.line === 5));
+
   const fullGuard = runGuard(ROOT);
   assert.equal(fullGuard.ok, true, `Full repo guard failed: ${JSON.stringify(fullGuard.violations)}`);
+
+  // Reverse-discovery check catches any unregistered exported Lindo* component in web-react/src/index.ts
+  const fakeBarrel = `
+    export { LindoButton, LindoMysteryUnregistered, type LindoMysteryProps } from "./x";
+    export { LindoIconSvg, LindoButton as Button } from "./y";
+  `;
+  const unregistered = findUnregisteredWebExports(fakeBarrel, {
+    components: [{ platforms: { webReact: { symbol: "LindoButton" } } }],
+  });
+  assert.deepEqual(
+    unregistered.map((u) => u.symbol),
+    ["LindoMysteryUnregistered"]
+  );
+});
+
+test("Cross-platform param extractors and prop-parity checker catch single-platform drift accurately", () => {
+  const ktParams = extractKotlinParamsFromSource(
+    `
+    @Composable
+    fun LindoDemo(value: String, tier: LindoTier = LindoTier.EXTERNAL, onQuickSubmit: ((String) -> Unit)? = null) {}
+    @Composable
+    fun LindoDemo(value: TextFieldValue, extraSlot: (@Composable () -> Unit)? = null) {}
+    `,
+    "LindoDemo"
+  );
+  assert.ok(ktParams.has("tier"));
+  assert.ok(ktParams.has("onQuickSubmit"));
+  assert.ok(ktParams.has("extraSlot"));
+
+  const arkProps = extractArkStructPropsFromSource(
+    `
+    @Component
+    export struct LindoDemo {
+      @Consume('lindoTheme') theme: LindoThemeState;
+      @Prop tier: LindoExternalLinkTier = 'external';
+      @Prop @Watch('onReset') resetKey: number = 0;
+      @State private hidden: boolean = false;
+      @BuilderParam trailingSlot: () => void = emptyBuilder;
+      onQuickSubmit?: (v: string) => void = undefined;
+      build() {}
+    }
+    `,
+    "LindoDemo"
+  );
+  assert.ok(arkProps.has("tier"));
+  assert.ok(arkProps.has("resetKey"));
+  assert.ok(arkProps.has("trailingSlot"));
+  assert.ok(arkProps.has("onQuickSubmit"));
+  assert.ok(!arkProps.has("hidden"));
+
+  const swiftParams = extractSwiftInitParamsFromSource(
+    `
+    public struct LindoDemo<Trailing: View>: View {
+      public let tier: LindoExternalLinkTier
+      public init(tier: LindoExternalLinkTier = .external, @ViewBuilder trailing: () -> Trailing) {
+        self.tier = tier
+      }
+    }
+    public extension LindoDemo where Trailing == EmptyView {
+      public init(tier: LindoExternalLinkTier = .external, keepSpinOnReduceMotion: Bool = true) {
+        self.tier = tier
+      }
+    }
+    `,
+    "LindoDemo"
+  );
+  assert.ok(swiftParams.has("tier"));
+  assert.ok(swiftParams.has("trailing"));
+  assert.ok(swiftParams.has("keepSpinOnReduceMotion"));
+
+  // Verify checkCrossPlatformPropParity detects a missing prop on one platform in a temp workspace
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lindo-ui-parity-"));
+  try {
+    fs.writeFileSync(path.join(tmpDir, "demo.tsx"), "export interface LindoDemoProps { tier?: string; }\nexport function LindoDemo() {}", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "demo.kt"), "@Composable fun LindoDemo(risky: Boolean = false) {}", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "demo.ets"), "@Component export struct LindoDemo { @Prop tier: string = 'external'; build() {} }", "utf8");
+    fs.writeFileSync(path.join(tmpDir, "demo.swift"), "public struct LindoDemo { public init(tier: String = \"external\") {} }", "utf8");
+
+    const fakeRegistry = {
+      components: [
+        {
+          id: "LD-DEMO",
+          props: ["tier?"],
+          platforms: {
+            webReact: { symbol: "LindoDemo", sourcePath: "demo.tsx" },
+            compose: { symbol: "LindoDemo", sourcePath: "demo.kt" },
+            harmonyArkui: { symbol: "LindoDemo", sourcePath: "demo.ets" },
+            iosSwiftui: { symbol: "LindoDemo", sourcePath: "demo.swift" },
+          },
+        },
+      ],
+    };
+    const fakeContracts = [
+      {
+        id: "LD-DEMO",
+        props: [{ name: "tier", webReact: ["tier"], compose: ["tier"], harmonyArkui: ["tier"], iosSwiftui: ["tier"] }],
+      },
+    ];
+    const drift = checkCrossPlatformPropParity(tmpDir, fakeRegistry, fakeContracts);
+    assert.equal(drift.length, 1);
+    assert.equal(drift[0].code, "CROSS_PLATFORM_PROP_DRIFT");
+    assert.match(drift[0].message, /compose LindoDemo.*missing contracted prop "tier"/);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

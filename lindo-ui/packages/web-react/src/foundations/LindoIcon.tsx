@@ -35,9 +35,9 @@ export const LindoIcon = React.memo(function LindoIcon({
 
   if (!spec && name) {
     spec =
-      customIcons[name] ??
+      (Object.hasOwn(customIcons, name) ? customIcons[name] : undefined) ??
       getRegisteredLindoIcon(name) ??
-      LINDO_ICONS[name as LindoIconName];
+      (Object.hasOwn(LINDO_ICONS, name) ? LINDO_ICONS[name as LindoIconName] : undefined);
     if (!spec) {
       const nodeEnv = (globalThis as { process?: { env?: { NODE_ENV?: string } } }).process?.env?.NODE_ENV;
       if (nodeEnv !== "production" && !warnedUnknownIcons.has(name)) {

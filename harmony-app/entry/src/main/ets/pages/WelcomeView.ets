@@ -202,17 +202,10 @@ export struct WelcomeView {
           }
 
           Column() {
-            if (this.palette.isLightweight || this.appIconArtwork !== 'happy') {
-              LinDoIconArtworkView({
-                artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
-                sizeVp: this.mascotSize()
-              })
-            } else {
-              Image($r('app.media.lindo_mascot_greeting'))
-                .width(this.mascotSize())
-                .height(this.mascotSize())
-                .objectFit(ImageFit.Contain)
-            }
+            LinDoIconArtworkView({
+              artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
+              sizeVp: this.mascotSize()
+            })
 
             Text(LinDoCopy.WELCOME_GREETING)
               .fontSize(24)
@@ -501,7 +494,7 @@ export struct GuestLoginGuideSheet {
   }
 
   private sheetTransition(): TransitionEffect {
-    if (!this.enableAnimations || !this.storedAnimationsEnabled) {
+    if (!this.enableAnimations) {
       return TransitionEffect.IDENTITY.animation({ duration: 0 });
     }
     return TransitionEffect.asymmetric(

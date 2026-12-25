@@ -25,6 +25,19 @@
 - 拖动过程回调 `onPreviewChange` 仅做局部示例区实时预览，松手回调 `onCommit` 再应用全局，避免整个设置页边拖边跳。
 
 ## 6. `Select` (`LD-SELECT`)、`DatePicker` (`LD-DATE`)、`ThemeSwatchPicker` (`LD-SWATCH`)
-- `Select`：触发器视觉同 `Input`；桌面弹出锚定 `PopoverMenu`，移动端降级为 `BottomSheet`。
-- `DatePicker`：触发器 `min-w: 112`（随字号伸展，**严禁 `82dp` 固宽与 `18dp` 微小 `±` 钮**）；上方或下方快捷预设使用 `Chip (xs 6)` 且默认 ≤ 6 枚；桌面弹日历 `Popover`，Android / HarmonyOS / iOS 弹主题化原生 `BottomSheet` 日期选择器。
+- `Select`：触发器视觉同 `Input`；桌面弹出锚定 `PopoverMenu`，移动端降级为 `BottomSheet`（Compose `DropdownMenu` 必须显式指定 `shape`/`containerColor`，Harmony `bindSheet` 必须显式指定 `blurStyle: BlurStyle.NONE`）。
+- `DatePicker`：触发器 `min-w: 112`（随字号伸展，**严禁 `82dp` 固宽与 `18dp` 微小 `±` 钮**）；支持可选 `includeTime`、`mode: 'single' | 'range'` 与合规热区（桌面 `≥ 32px` / 移动 `≥ 44`）的 `±1 天` 步进；上方或下方快捷预设使用 `Chip (xs 6)` 且默认 ≤ 6 枚；桌面弹日历 `Popover`，Android / HarmonyOS / iOS 弹主题化原生 `BottomSheet` 日期选择器。
 - `ThemeSwatchPicker`：7 枚紧凑色点（视觉 `22–24`，热区 `36` 桌面 / `48` 移动），选中态同时展示外环 + 中央高对比对勾图标，绝不做成 7 张大卡片。
+
+## 7. `FormatToolbar` (`LD-FORMAT-TOOLBAR`)
+- 纯配置式文本格式工具条：接收 `items: LindoFormatAction[]`、`layout: 'scroll-row' | 'two-row'`、`activeIds`、可选 `Undo`/`Redo` 与 `trailing` 插槽，零 Discourse / BBCode 业务逻辑耦合。
+- 激活态使用 `activeChipBg` + `activeChipFg`，移动端每个工具按钮命中热区 `≥ 44 × 44`（禁止负 `x` 方向 `responseRegion` 侵占相邻按钮）。
+
+## 8. `EmojiPicker` (`LD-EMOJI-PICKER`)、`ChatComposerBar` (`LD-CHAT-COMPOSER`)、`TagMultiInput` (`LD-TAG-MULTI-INPUT`)、`SuggestionStrip` (`LD-SUGGESTION-STRIP`)
+- `EmojiPicker`：IME 安全防抖搜索 + 分组图标 Tab + 自适应网格 + 自定义表情图素插槽（`renderEmoji` / `emojiContent`），移动端单元格热区 `≥ 44 × 44`。
+- `ChatComposerBar`：自适应多行输入（零固定高度）+ IME 安全回车发送 + `+` 工具槽 + 引用回复头 + `uploadStatusSlot`（直接承接 `LindoUploadStatusBar`）+ 圆形发送/线性 Spinner 钮。
+- `TagMultiInput`：复用 `LindoTagChip`，支持 IME 安全 Enter/逗号/Tab 建芯、空输入 Backspace 删末项、`maxTags` 限制与去重快捷建议行。
+- `SuggestionStrip`：桌面端为光标锚定 `listbox` 浮层（自动上下翻 + `onMouseDown` 阻止失焦），移动端为键盘上方横滑芯片条，统一承接 `@mention` / `:emoji:` / `/` 斜杠命令。
+
+## 9. `DateRangeBar` (`LD-DATE-RANGE-BAR`)
+- 429 安全双日期区间选择条：`afterIso` / `beforeIso` 独立 `±1 天` 步进（移动端热区 `≥ 44×44`）+ 快捷预设芯片（`7天`/`30天`/`90天`）+ 本地倒置校验 + 显式「应用」按钮提交，绝不在输入/步进时实时触发网络请求。

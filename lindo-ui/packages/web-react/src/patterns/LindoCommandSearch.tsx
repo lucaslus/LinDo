@@ -41,6 +41,9 @@ export interface LindoCommandSearchProps {
   onSelectResult?: (item: LindoSearchResultItem) => void;
   onOpenDirectUrl?: (url: string) => void;
   maxCollapsedRecent?: number;
+  hideCloseButton?: boolean;
+  ariaLabel?: string;
+  testId?: string;
 }
 
 const TOPIC_URL_RE = /^https?:\/\/linux\.do\/t\/[^\s]+/i;
@@ -84,6 +87,9 @@ export function LindoCommandSearch({
   onSelectResult,
   onOpenDirectUrl,
   maxCollapsedRecent = 6,
+  hideCloseButton = true,
+  ariaLabel = "全站搜索",
+  testId,
 }: LindoCommandSearchProps): React.ReactElement | null {
   const [scope, setScope] = useState<LindoSearchScope>(scopeOptions[0]?.value ?? "all");
   const [sort, setSort] = useState<LindoSearchSort>(sortOptions[0]?.value ?? "relevance");
@@ -102,7 +108,9 @@ export function LindoCommandSearch({
       open={open}
       onClose={onClose}
       size="search"
-      hideCloseButton
+      hideCloseButton={hideCloseButton}
+      ariaLabel={ariaLabel}
+      testId={testId}
       className="p-0"
     >
       <div className="flex flex-col gap-3">

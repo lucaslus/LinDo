@@ -307,6 +307,7 @@ export class LindoDiscourseClient {
     return {
       id: Number(raw.id || 0),
       title: String(raw.title || ""),
+      fancyTitle: typeof raw.fancyTitle === "string" && raw.fancyTitle.trim() ? raw.fancyTitle : undefined,
       slug: String(raw.slug || ""),
       excerpt: typeof raw.excerpt === "string" ? raw.excerpt : undefined,
       postsCount,

@@ -245,7 +245,8 @@ class MainActivity : ComponentActivity() {
                     rawCookieHeader = rawHeader,
                     rawCookieInfos = rawInfos,
                     isChallenged = CfClearanceAuthority::isChallenged,
-                    purgeIfOnlyChallenged = upgrading || forcePurgeAll || purgeIfOnlyChallenged
+                    purgeIfOnlyChallenged = upgrading || forcePurgeAll || purgeIfOnlyChallenged,
+                    forcePurgeAll = forcePurgeAll
                 )
                 LinDoDiagnosticLogger.info(
                     DiagnosticCategory.NETWORK,
@@ -3164,10 +3165,19 @@ class MainActivity : ComponentActivity() {
                                 """
                                 (function() {
                                     try {
-                                        var hasTurnstile = !!document.querySelector('.cf-turnstile,iframe[src*="challenges.cloudflare.com"]');
-                                        var isChl = hasTurnstile || !!document.querySelector('#challenge-running,#challenge-stage,#challenge-form') ||
+                                        var hasForumShell = !!document.querySelector('#data-preloaded, header.d-header');
+                                        if (hasForumShell) return 'ok';
+                                        var turnstileEl = document.querySelector('.cf-turnstile,iframe[src*="challenges.cloudflare.com"]');
+                                        var hasVisibleTurnstile = false;
+                                        if (turnstileEl) {
+                                            var rect = turnstileEl.getBoundingClientRect ? turnstileEl.getBoundingClientRect() : null;
+                                            var cs = window.getComputedStyle ? window.getComputedStyle(turnstileEl) : null;
+                                            var visible = !cs || (cs.display !== 'none' && cs.visibility !== 'hidden' && cs.opacity !== '0');
+                                            hasVisibleTurnstile = visible && (!rect || (rect.width > 2 && rect.height > 2));
+                                        }
+                                        var isChl = hasVisibleTurnstile || !!document.querySelector('#challenge-running,#challenge-stage,#challenge-form') ||
                                             /^(Just a moment|请稍候)/i.test(document.title || '');
-                                        if (isChl) return hasTurnstile ? 'interactive' : 'challenge';
+                                        if (isChl) return hasVisibleTurnstile ? 'interactive' : 'challenge';
                                     } catch (_) {}
                                     return 'ok';
                                 })();

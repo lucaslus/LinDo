@@ -314,17 +314,17 @@ select:disabled {
 .lindo-split-pane--dragging .lindo-split-pane-inner,
 .lindo-split-pane--dragging .lindo-feed-centered-track,
 .lindo-split-pane--dragging .lindo-reader-header-track,
-html.lindo-reduce-motion .lindo-split-pane,
-html.lindo-reduce-motion .lindo-split-pane-inner,
-html.lindo-reduce-motion .lindo-side-rail-shell,
-html.lindo-reduce-motion .lindo-side-rail-inner,
-html.lindo-reduce-motion .lindo-sidebar-toggle-btn,
-html.lindo-reduce-motion .lindo-topbar-inset,
-html.lindo-reduce-motion .lindo-feed-topbar-row,
-html.lindo-reduce-motion .lindo-open-topics-topbar-inset,
-html.lindo-reduce-motion .lindo-right-pane-topbar-inset,
-html.lindo-reduce-motion .lindo-feed-centered-track,
-html.lindo-reduce-motion .lindo-reader-header-track {
+html.lindo-theme-lightweight .lindo-split-pane,
+html.lindo-theme-lightweight .lindo-split-pane-inner,
+html.lindo-theme-lightweight .lindo-side-rail-shell,
+html.lindo-theme-lightweight .lindo-side-rail-inner,
+html.lindo-theme-lightweight .lindo-sidebar-toggle-btn,
+html.lindo-theme-lightweight .lindo-topbar-inset,
+html.lindo-theme-lightweight .lindo-feed-topbar-row,
+html.lindo-theme-lightweight .lindo-open-topics-topbar-inset,
+html.lindo-theme-lightweight .lindo-right-pane-topbar-inset,
+html.lindo-theme-lightweight .lindo-feed-centered-track,
+html.lindo-theme-lightweight .lindo-reader-header-track {
   transition: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -461,12 +461,14 @@ html.lindo-page-hidden .lindo-avatar-halo,
 html.lindo-page-hidden .lindo-shimmer::after,
 html.lindo-page-hidden .lindo-spin-concentric,
 html.lindo-page-hidden .lindo-std-spinner,
-html.lindo-page-hidden .lindo-mascot-sway {
+html.lindo-page-hidden .lindo-logo-loader-orbit,
+html.lindo-page-hidden .lindo-logo-loader-arc,
+html.lindo-page-hidden .lindo-logo-loader-core {
   animation-play-state: paused;
 }
 /* Pause decorative background animations when composer/modal is open or window unfocused,
    while keeping active functional loading feedback (.lindo-shimmer, .lindo-std-spinner,
-   .lindo-spin-concentric, .lindo-mascot-sway) alive so modal/split-view loading never appears frozen. */
+   .lindo-spin-concentric, .lindo-logo-loader-orbit) alive so modal/split-view loading never appears frozen. */
 html.lindo-composer-open .lindo-avatar-halo,
 html.lindo-composer-open .lindo-cooked img.lindo-img-loading,
 html.lindo-modal-motion-paused .lindo-avatar-halo,
@@ -802,8 +804,64 @@ html.lindo-scrolling .lindo-feed-card[data-selected="false"]:hover:not(:active) 
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  html:not(.lindo-reduce-motion) .lindo-refresh-done-pop {
+  html:not(.lindo-theme-lightweight) .lindo-refresh-done-pop {
     animation: lindo-refresh-done-pop 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  }
+}
+
+/* Crisp L1 <-> L2 settings sub-page transition & tactile chevron feedback (default ON;
+   uses `backwards` fill so no persistent `transform` remains on idle containers) */
+@keyframes lindo-subpage-enter-forward {
+  0% {
+    opacity: 0;
+    transform: translate3d(14px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+@keyframes lindo-subpage-enter-back {
+  0% {
+    opacity: 0;
+    transform: translate3d(-12px, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+.lindo-subpage-enter-forward {
+  animation: lindo-subpage-enter-forward 210ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lindo-subpage-enter-back {
+  animation: lindo-subpage-enter-back 190ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.lindo-menu-entry-row .lindo-menu-chevron {
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), color 120ms ease;
+}
+.lindo-menu-entry-row:hover .lindo-menu-chevron {
+  transform: translate3d(2px, 0, 0);
+}
+.lindo-menu-entry-row:active .lindo-menu-chevron {
+  transform: translate3d(3.5px, 0, 0);
+}
+html.lindo-theme-lightweight .lindo-subpage-enter-forward,
+html.lindo-theme-lightweight .lindo-subpage-enter-back {
+  animation: none;
+}
+html.lindo-theme-lightweight .lindo-menu-entry-row .lindo-menu-chevron {
+  transition: none;
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .lindo-subpage-enter-forward,
+  .lindo-subpage-enter-back {
+    animation: none !important;
+  }
+  .lindo-menu-entry-row .lindo-menu-chevron {
+    transition: none !important;
+    transform: none !important;
   }
 }
 
@@ -1299,7 +1357,7 @@ html.lindo-reduce-motion .lindo-cooked img.lindo-img-loading {
   background-position: -100% 0;
   opacity: 1;
 }
-html.lindo-reduce-motion .lindo-cooked img.lindo-img-loaded {
+html.lindo-theme-lightweight .lindo-cooked img.lindo-img-loaded {
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
@@ -2526,7 +2584,8 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
   content: ""; position: absolute; top: -1px; right: 12px; width: 10px; height: 20px;
   background: color-mix(in srgb, var(--brand-gold) 64%, var(--canvas)); clip-path: polygon(0 0,100% 0,100% 100%,50% 78%,0 100%);
 }
-.lindo-reader-pages img { position: relative; width: 132px; height: 132px; pointer-events: none; }
+.lindo-reader-pages > img { position: relative; width: 132px; height: 132px; pointer-events: none; }
+.lindo-reader-pages > [data-brand-mark] { position: relative; z-index: 2; pointer-events: none; }
 .lindo-reader-still-life p { color: var(--ink-secondary); font-size: 1rem; font-weight: 500; line-height: 1.55; }
 @media (max-height: 360px) { .lindo-reader-pages { height: 94px; zoom: .8; } }
 
@@ -2559,7 +2618,7 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
 @media (prefers-reduced-motion: reduce) {
   .lindo-sort-list > li, .lindo-sort-row { transition: none; }
 }
-.lindo-reduce-motion .lindo-sort-list > li, .lindo-reduce-motion .lindo-sort-row { transition: none; }
+html.lindo-theme-lightweight .lindo-sort-list > li, html.lindo-theme-lightweight .lindo-sort-row { transition: none; }
 
 .lindo-topic-tabs { display: flex; align-items: center; flex: none; min-width: 0; border-bottom: 1px solid var(--hairline); }
 .lindo-tab-viewport { flex: 1; min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; }
@@ -2582,43 +2641,50 @@ html.lindo-reduce-motion .lindo-enhanced-flash {
     transform: rotate(360deg);
   }
 }
-@keyframes lindo-mascot-sway {
+@keyframes lindo-logo-comet-dash {
   0% {
-    transform: translate3d(0, 0, 0) rotate(-3.5deg);
+    stroke-dasharray: 24 140;
+    stroke-dashoffset: 0;
+  }
+  50% {
+    stroke-dasharray: 74 140;
+    stroke-dashoffset: -28;
   }
   100% {
-    transform: translate3d(0, -3px, 0) rotate(3.5deg);
+    stroke-dasharray: 24 140;
+    stroke-dashoffset: -157;
   }
 }
-@keyframes lindo-office-icon-pulse {
+@keyframes lindo-logo-core-breathe {
   0% {
-    transform: scale(0.95);
-    opacity: 0.84;
+    transform: scale(0.96);
+    opacity: 0.88;
   }
   100% {
-    transform: scale(1.04);
+    transform: scale(1.03);
     opacity: 1;
   }
+}
+.lindo-logo-loader-orbit {
+  transform-origin: 50% 50%;
+  animation: lindo-std-spin 1.35s linear infinite;
+}
+.lindo-logo-loader-arc {
+  animation: lindo-logo-comet-dash 1.35s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+.lindo-logo-loader-core {
+  animation: lindo-logo-core-breathe 1.4s ease-in-out infinite alternate;
 }
 .lindo-std-spinner {
   animation: lindo-std-spin 0.85s linear infinite;
 }
-img.lindo-mascot-sway {
-  transform-origin: 50% 85%;
-  will-change: transform;
-  animation: lindo-mascot-sway 1.25s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite alternate;
-}
-[data-office-mascot].lindo-mascot-sway {
-  transform-origin: 50% 50%;
-  will-change: transform, opacity;
-  animation: lindo-office-icon-pulse 1.35s ease-in-out infinite alternate;
-}
-html.lindo-reduce-motion .lindo-std-spinner,
 html.lindo-page-hidden .lindo-std-spinner,
-html.lindo-reduce-motion img.lindo-mascot-sway,
-html.lindo-page-hidden img.lindo-mascot-sway,
-html.lindo-reduce-motion [data-office-mascot].lindo-mascot-sway,
-html.lindo-page-hidden [data-office-mascot].lindo-mascot-sway {
+html.lindo-theme-lightweight .lindo-logo-loader-orbit,
+html.lindo-theme-lightweight .lindo-logo-loader-arc,
+html.lindo-theme-lightweight .lindo-logo-loader-core,
+html.lindo-page-hidden .lindo-logo-loader-orbit,
+html.lindo-page-hidden .lindo-logo-loader-arc,
+html.lindo-page-hidden .lindo-logo-loader-core {
   animation: none;
 }
 /* Keep functional minimal spinner alive in Lightweight Theme while visible (still obeys OS reduced-motion) */
@@ -2627,8 +2693,9 @@ html.lindo-theme-lightweight:not(.lindo-page-hidden) .lindo-std-spinner {
 }
 @media (prefers-reduced-motion: reduce) {
   html.lindo-theme-lightweight .lindo-std-spinner,
-  img.lindo-mascot-sway,
-  [data-office-mascot].lindo-mascot-sway {
+  .lindo-logo-loader-orbit,
+  .lindo-logo-loader-arc,
+  .lindo-logo-loader-core {
     animation: none !important;
   }
 }

@@ -312,7 +312,19 @@ public struct LindoGrantedBadge: View {
     }
 }
 
+/// Converts a non-negative duration in seconds into nanoseconds safely, guarding against
+/// `NaN`, `+/-infinity`, negative durations, and values exceeding `3600s` before `UInt64` conversion.
+public func lindoSafeDurationNanoseconds(_ seconds: Double) -> UInt64 {
+    guard seconds.isFinite, seconds > 0 else { return 0 }
+    let clamped = min(seconds, 3600)
+    return UInt64((clamped * 1_000_000_000).rounded())
+}
+
 /// LD-REFRESH-BTN: Smooth spinning refresh button with transient success `Check` receipt.
+///
+/// Blocker #5 (`LD-211`): Functional refresh rotation stays active under `reduceMotion` by default
+/// (`keepSpinOnReduceMotion = true`), while explicit `animated = false` or `keepSpinOnReduceMotion = false`
+/// keeps it static. Changing `resetKey` immediately clears any transient `Check` receipt.
 public struct LindoRefreshButton: View {
     @Environment(\.lindoTheme) private var theme
     @State private var angle: Double = 0
@@ -326,8 +338,15 @@ public struct LindoRefreshButton: View {
     public let doneDurationSeconds: Double
     public let label: String
     public let enabled: Bool
+    public let animated: Bool?
+    public let keepSpinOnReduceMotion: Bool
+    public let resetKey: Int
+    public let size: LindoButtonSize
+    public let iconName: String
+    public let accessibilityId: String?
     public let onRefresh: () -> Void
 
+    /// Creates a refresh button honoring `LD-211` functional spin semantics.
     public init(
         refreshing: Bool,
         failed: Bool = false,
@@ -335,6 +354,12 @@ public struct LindoRefreshButton: View {
         doneDurationSeconds: Double = 1.15,
         label: String = "刷新",
         enabled: Bool = true,
+        animated: Bool? = nil,
+        keepSpinOnReduceMotion: Bool = true,
+        resetKey: Int = 0,
+        size: LindoButtonSize = .md,
+        iconName: String = "Refresh",
+        accessibilityId: String? = nil,
         onRefresh: @escaping () -> Void
     ) {
         self.refreshing = refreshing
@@ -343,20 +368,63 @@ public struct LindoRefreshButton: View {
         self.doneDurationSeconds = doneDurationSeconds
         self.label = label
         self.enabled = enabled
+        self.animated = animated
+        self.keepSpinOnReduceMotion = keepSpinOnReduceMotion
+        self.resetKey = resetKey
+        self.size = size
+        self.iconName = iconName
+        self.accessibilityId = accessibilityId
         self.onRefresh = onRefresh
+    }
+
+    /// Pure precedence resolver for `LD-211`:
+    /// `(animated ?? defaultsLoadingAnimated) && (keepSpinOnReduceMotion || !reduceMotion)`.
+    public static func resolvesAnimated(
+        animated: Bool?,
+        defaultsLoadingAnimated: Bool,
+        keepSpinOnReduceMotion: Bool,
+        reduceMotion: Bool
+    ) -> Bool {
+        let baseAnimated = animated ?? defaultsLoadingAnimated
+        return baseAnimated && (keepSpinOnReduceMotion || !reduceMotion)
+    }
+
+    private var effectiveAnimated: Bool {
+        Self.resolvesAnimated(
+            animated: animated,
+            defaultsLoadingAnimated: theme.defaults.loadingAnimated,
+            keepSpinOnReduceMotion: keepSpinOnReduceMotion,
+            reduceMotion: theme.reduceMotion
+        )
+    }
+
+    private var shouldSpin: Bool {
+        refreshing && effectiveAnimated
+    }
+
+    private func syncSpinMotion() {
+        var tx = Transaction()
+        tx.disablesAnimations = true
+        withTransaction(tx) { angle = 0 }
+        guard shouldSpin else { return }
+        withAnimation(.linear(duration: LindoTokens.motionRefreshSpinSeconds).repeatForever(autoreverses: false)) {
+            angle = 360
+        }
     }
 
     public var body: some View {
         let r = theme.palette.radius(.xs)
+        let resolvedIcon = iconName.isEmpty ? "Refresh" : iconName
+        let iconSize: CGFloat = size == .sm ? 15 : 16
         Button(action: {
             if enabled && !refreshing { onRefresh() }
         }) {
             Group {
                 if showDone {
-                    LindoIcon("Check", size: 16, color: theme.palette.semantic.success)
+                    LindoIcon("Check", size: iconSize, color: theme.palette.semantic.success)
                 } else {
-                    LindoIcon("Refresh", size: 16, color: theme.palette.surface.inkSecondary)
-                        .rotationEffect(.degrees(refreshing && !theme.reduceMotion ? angle : 0))
+                    LindoIcon(resolvedIcon, size: iconSize, color: theme.palette.surface.inkSecondary)
+                        .rotationEffect(.degrees(shouldSpin ? angle : 0))
                 }
             }
             .frame(minWidth: LindoTokens.mobileMinHitTarget, minHeight: LindoTokens.mobileMinHitTarget)
@@ -366,16 +434,13 @@ public struct LindoRefreshButton: View {
         .disabled(!enabled || refreshing)
         .opacity(enabled ? 1.0 : 0.45)
         .accessibilityLabel(showDone ? "已刷新" : (refreshing ? "正在刷新" : label))
+        .lindoAccessibilityId(accessibilityId)
         .onAppear {
             if refreshing {
                 wasSpinning = true
                 showDone = false
-                if !theme.reduceMotion {
-                    withAnimation(.linear(duration: 0.76).repeatForever(autoreverses: false)) {
-                        angle += 360
-                    }
-                }
             }
+            syncSpinMotion()
         }
         .onChange(of: refreshing) { isNowRefreshing in
             doneResetTask?.cancel()
@@ -383,19 +448,11 @@ public struct LindoRefreshButton: View {
             if isNowRefreshing {
                 wasSpinning = true
                 showDone = false
-                if !theme.reduceMotion {
-                    withAnimation(.linear(duration: 0.76).repeatForever(autoreverses: false)) {
-                        angle += 360
-                    }
-                }
             } else if wasSpinning {
                 wasSpinning = false
-                withAnimation(.none) {
-                    angle = 0
-                }
                 if !failed && showSuccessCheck {
                     showDone = true
-                    let durationNs = UInt64(max(0, doneDurationSeconds) * 1_000_000_000)
+                    let durationNs = lindoSafeDurationNanoseconds(doneDurationSeconds)
                     doneResetTask = Task {
                         try? await Task.sleep(nanoseconds: durationNs)
                         guard !Task.isCancelled else { return }
@@ -406,6 +463,15 @@ public struct LindoRefreshButton: View {
                     }
                 }
             }
+            syncSpinMotion()
+        }
+        .onChange(of: resetKey) { _ in
+            doneResetTask?.cancel()
+            doneResetTask = nil
+            showDone = false
+        }
+        .onChange(of: effectiveAnimated) { _ in
+            syncSpinMotion()
         }
         .onDisappear {
             doneResetTask?.cancel()
@@ -418,43 +484,55 @@ public enum LindoCopyActionVariant: String, Sendable, Hashable {
     case icon, button
 }
 
-/// LD-COPY-ACTION: Behavioral copy trigger writing to system pasteboard and morphing to `Check` for 1.6s.
+/// LD-COPY-ACTION: Behavioral copy trigger writing to system pasteboard and morphing to `Check` for 1.6s,
+/// with optional dual-format copy popover (`secondaryText` / `secondaryLabel`).
 public struct LindoCopyAction: View {
     @State private var copied = false
+    @State private var menuOpen = false
     @State private var resetTask: Task<Void, Never>? = nil
 
     public let text: String
     public let label: String
     public let copiedLabel: String
+    public let secondaryText: String?
+    public let secondaryLabel: String
     public let variant: LindoCopyActionVariant
     public let iconName: String
     public let doneDurationSeconds: Double
+    public let accessibilityId: String?
     public let onCopied: ((String) -> Void)?
 
+    /// Creates a copy action trigger with optional secondary-format menu.
     public init(
         text: String,
         label: String = "复制",
         copiedLabel: String = "已复制",
+        secondaryText: String? = nil,
+        secondaryLabel: String = "复制备用格式",
         variant: LindoCopyActionVariant = .icon,
         iconName: String = "Copy",
         doneDurationSeconds: Double = 1.6,
+        accessibilityId: String? = nil,
         onCopied: ((String) -> Void)? = nil
     ) {
         self.text = text
         self.label = label
         self.copiedLabel = copiedLabel
+        self.secondaryText = secondaryText
+        self.secondaryLabel = secondaryLabel
         self.variant = variant
         self.iconName = iconName
         self.doneDurationSeconds = doneDurationSeconds
+        self.accessibilityId = accessibilityId
         self.onCopied = onCopied
     }
 
-    private func triggerCopy() {
+    private func triggerCopy(_ value: String) {
         resetTask?.cancel()
-        LindoClipboard.copy(text)
+        LindoClipboard.copy(value)
         copied = true
-        onCopied?(text)
-        let durationNs = UInt64(max(0, doneDurationSeconds) * 1_000_000_000)
+        onCopied?(value)
+        let durationNs = lindoSafeDurationNanoseconds(doneDurationSeconds)
         resetTask = Task {
             try? await Task.sleep(nanoseconds: durationNs)
             guard !Task.isCancelled else { return }
@@ -466,14 +544,15 @@ public struct LindoCopyAction: View {
     }
 
     public var body: some View {
-        Group {
+        let hasSecondary = !(secondaryText?.isEmpty ?? true)
+        HStack(spacing: 0) {
             if variant == .button {
                 LindoButton(
                     copied ? copiedLabel : label,
                     variant: .ghost,
                     size: .sm,
                     leadingIcon: copied ? "Check" : iconName,
-                    action: triggerCopy
+                    action: { triggerCopy(text) }
                 )
             } else {
                 LindoIconButton(
@@ -481,10 +560,39 @@ public struct LindoCopyAction: View {
                     label: copied ? copiedLabel : label,
                     size: .sm,
                     tone: copied ? .accent : .default,
-                    action: triggerCopy
+                    action: { triggerCopy(text) }
                 )
             }
+
+            if hasSecondary, let secondaryText {
+                LindoPopoverMenu(
+                    isPresented: $menuOpen,
+                    items: [
+                        LindoMenuItem(id: "primary", label: label, iconName: iconName) {
+                            triggerCopy(text)
+                        },
+                        LindoMenuItem(id: "secondary", label: secondaryLabel, iconName: "FileText") {
+                            triggerCopy(secondaryText)
+                        },
+                    ]
+                ) {
+                    LindoIconButton(
+                        iconName: "ChevronDown",
+                        label: "更多复制格式",
+                        size: .sm
+                    ) {
+                        menuOpen = true
+                    }
+                }
+            }
         }
+        .contextMenu {
+            if hasSecondary, let secondaryText {
+                Button(label) { triggerCopy(text) }
+                Button(secondaryLabel) { triggerCopy(secondaryText) }
+            }
+        }
+        .lindoAccessibilityId(accessibilityId)
         .onDisappear {
             resetTask?.cancel()
             resetTask = nil

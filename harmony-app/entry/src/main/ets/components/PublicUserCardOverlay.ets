@@ -124,7 +124,7 @@ export struct PublicUserCardOverlay {
   }
 
   private animEnabled(): boolean {
-    return this.enableAnimations && this.storedAnimationsEnabled;
+    return this.enableAnimations;
   }
 
   private expandTransition(): TransitionEffect {
@@ -914,6 +914,11 @@ export struct PublicUserCardOverlay {
         .friction(HARMONY_LIST_FRICTION)
         .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
         .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
+        .onScrollEdge((edge: Edge) => {
+          if (edge === Edge.Bottom && this.activeTab !== 'badges' && this.activityHasMore && !this.activityLoadingMore && !this.tabLoading) {
+            this.loadMoreActivities();
+          }
+        })
         .backgroundColor(this.palette.cardSurface)
         }
         .width('100%')

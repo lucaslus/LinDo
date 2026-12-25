@@ -1,6 +1,6 @@
 {
   "name": "lindo-ui",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "private": true,
   "license": "GPL-3.0-only",
   "description": "Lindo Design System & Multi-Platform Native Component Libraries (React/Tailwind, KMP Compose, HarmonyOS ArkUI, iOS SwiftUI)",

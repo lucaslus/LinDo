@@ -938,13 +938,53 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
                 Err(err) => json!({ "ok": false, "error": format!("invalid session auth sync: {err}") }),
             }
         }
-        "ug_net_dismiss_reading_sync_hint"
+        "ug_net_note_reading_sync_challenge"
+        | "ug_net_arm_reading_sync_force_verify"
+        | "ug_net_dismiss_reading_sync_hint"
         | "ug_net_on_verify_finished_without_pass"
         | "ug_net_reset_reading_sync_challenge"
         | "ug_net_note_reading_sync_healthy"
         | "ug_net_reset_on_network_change" => {
             // Single canonical `ScreenTrackStateMachine` is shared between `BridgeEngine::new_for_app`
-            // and `unified_net_guard` app scopes; only emit the UI clear event when `verifyNeeded` flips false.
+            // and `unified_net_guard` canonical app scopes. Align `netSig` (and missing `carriedCf`)
+            // with `BridgeEngine`'s canonical route signature when live so mobile hosts never split
+            // snooze keys against Rust `site_transport.rs`.
+            let scope_name = args
+                .get("scope")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("default");
+            let is_canonical = crate::net::engine_registry::is_canonical_app_scope(scope_name);
+            let mut effective_args = args.clone();
+            if is_canonical {
+                if let Some(host) = NATIVE_FFI_HOST.get() {
+                    if matches!(
+                        cmd,
+                        "ug_net_note_reading_sync_challenge"
+                            | "ug_net_dismiss_reading_sync_hint"
+                            | "ug_net_on_verify_finished_without_pass"
+                    ) {
+                        if let Some(obj) = effective_args.as_object_mut() {
+                            obj.insert(
+                                "netSig".to_string(),
+                                Value::String(host.engine.canonical_route_signature()),
+                            );
+                            if cmd == "ug_net_dismiss_reading_sync_hint" {
+                                let missing_cf = obj
+                                    .get("carriedCf")
+                                    .and_then(Value::as_str)
+                                    .map(str::trim)
+                                    .is_none_or(str::is_empty);
+                                if missing_cf {
+                                    if let Some(cf) = host.engine.current_cf_clearance() {
+                                        obj.insert("carriedCf".to_string(), Value::String(cf));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             let was_needed = NATIVE_FFI_HOST.get().is_some_and(|host| {
                 host.engine
                     .reading_sync_status_json()
@@ -952,7 +992,7 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
                     .and_then(Value::as_bool)
                     .unwrap_or(false)
             });
-            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &args)
+            let val = crate::unified_net_guard::dispatch_sync_command(cmd, &effective_args)
                 .unwrap_or_else(|| json!({}));
             if cmd == "ug_net_reset_on_network_change"
                 && args
@@ -964,7 +1004,7 @@ pub fn call_sync_str(cmd: &str, args_json: &str) -> String {
                     host.engine.reset_reading_timings_backoff();
                 }
             }
-            if was_needed {
+            if is_canonical && was_needed {
                 let still_needed = NATIVE_FFI_HOST.get().is_some_and(|host| {
                     host.engine
                         .reading_sync_status_json()

@@ -1444,7 +1444,7 @@ internal fun CommunityHomeFeedPane(
             ) {
                 if (isLoading && topics.isEmpty()) {
                     Box(Modifier.fillMaxSize().padding(top = headerOverlayClearance)) {
-                        LinearShimmerTopicSkeletonList(useIconArtwork = true)
+                        LinearShimmerTopicSkeletonList()
                     }
                 } else if (topics.isEmpty() && !isLoading) {
                     // 空态与异常态容器同样挂载 verticalScroll，确保全屏「网络异常」时手指下拉刷新 100% 灵敏可用
@@ -1477,7 +1477,6 @@ internal fun CommunityHomeFeedPane(
                                     },
                                     showActionIcon = !needsLogin && !needsSiteVerify,
                                     emphasizeAction = needsLogin || needsSiteVerify,
-                                    useIconArtwork = true,
                                     isChallenge429 = errorIsChallenge429,
                                     onVerify = { onOpenWebUrl("https://linux.do/challenge#lindo-verify") }
                                 )
@@ -1612,7 +1611,8 @@ internal fun CommunityHomeFeedPane(
                         // 置顶公告收纳条：多条置顶默认折叠为单行「N 置顶」，展开后展示全部置顶帖并支持一键收起（与桌面端完全一致）
                         if (pinnedTopics.isNotEmpty()) {
                             item(key = "pinned_banner_group", contentType = "pinned") {
-                                val sizeAnimMod = if (enableAnimations) {
+                                val uiMotion = LocalLinDoAnimations.current && !palette.isLightweight
+                                val sizeAnimMod = if (uiMotion) {
                                     Modifier.animateContentSize(
                                         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)
                                     )
@@ -1636,7 +1636,7 @@ internal fun CommunityHomeFeedPane(
                                         val pinnedDotAlpha by animateFloatAsState(
                                             targetValue = if (isPinnedUnread) 1f else 0f,
                                             animationSpec = tween(
-                                                durationMillis = if (enableAnimations) 850 else 0,
+                                                durationMillis = if (uiMotion) 850 else 0,
                                                 easing = FastOutSlowInEasing
                                             ),
                                             label = "pinnedCollapsedUnreadDotAlpha"
@@ -1801,7 +1801,7 @@ internal fun CommunityHomeFeedPane(
                                                     val pinnedDotAlpha by animateFloatAsState(
                                                         targetValue = if (isPinnedUnread) 1f else 0f,
                                                         animationSpec = tween(
-                                                            durationMillis = if (enableAnimations) 850 else 0,
+                                                            durationMillis = if (uiMotion) 850 else 0,
                                                             easing = FastOutSlowInEasing
                                                         ),
                                                         label = "pinnedExpandedUnreadDotAlpha"
@@ -1959,7 +1959,6 @@ internal fun CommunityHomeFeedPane(
                                     autoLoadWhenVisible = false,
                                     errorText = loadMoreErrorMessage,
                                     errorIsChallenge429 = loadMoreErrorIsChallenge429,
-                                    useIconArtwork = true,
                                     onLoadMore = onLoadMore
                                 )
                             }
@@ -2022,8 +2021,7 @@ internal fun CommunityHomeFeedPane(
                                 state = mascotState,
                                 compact = true,
                                 size = 22.dp,
-                                animate = isLoading || showPullOverlay,
-                                useIconArtwork = true
+                                animate = isLoading || showPullOverlay
                             )
                             Text(
                                 text = pillText,
@@ -2578,10 +2576,11 @@ internal fun CommunityTopicItem(
     if (isTopicUnread && !showUnreadDotSlot) {
         showUnreadDotSlot = true
     }
+    val uiMotion = LocalLinDoAnimations.current && !palette.isLightweight
     val topicUnreadDotAlpha by animateFloatAsState(
         targetValue = if (isTopicUnread) 1f else 0f,
         animationSpec = tween(
-            durationMillis = if (enableAnimations) 850 else 0,
+            durationMillis = if (uiMotion) 850 else 0,
             easing = FastOutSlowInEasing
         ),
         label = "topicUnreadDotAlpha"
@@ -2592,21 +2591,22 @@ internal fun CommunityTopicItem(
         }
     }
     val unreadDotColor = palette.brandGold
-    val hasRelaxedInlineBadges = topic.hasAcceptedAnswer || showUnreadDotSlot
-    val titleAnnotated = remember(topic.title, topic.hasAcceptedAnswer, showUnreadDotSlot) {
-        buildAnnotatedString {
-            append(topic.title)
-            if (topic.hasAcceptedAnswer) {
-                append(" ")
-                appendInlineContent("solved_check", "✓")
-            }
-            if (showUnreadDotSlot) {
-                append("  ")
-                appendInlineContent("unread_dot", "●")
-            }
+    val (titleAnnotated, titleEmojiInline) = rememberTopicTitleInlineParts(
+        title = topic.title,
+        fancyTitle = topic.fancyTitle,
+        extraKey = topic.hasAcceptedAnswer to showUnreadDotSlot
+    ) {
+        if (topic.hasAcceptedAnswer) {
+            append(" ")
+            appendInlineContent("solved_check", "✓")
+        }
+        if (showUnreadDotSlot) {
+            append("  ")
+            appendInlineContent("unread_dot", "●")
         }
     }
-    val titleInlineContent = remember(unreadDotColor, solvedBadgeBg, rowBgColor, topic.id) {
+    val hasRelaxedInlineBadges = topic.hasAcceptedAnswer || showUnreadDotSlot || titleEmojiInline.isNotEmpty()
+    val titleBadgeInlineContent = remember(unreadDotColor, solvedBadgeBg, rowBgColor, topic.id) {
         mapOf(
             "solved_check" to InlineTextContent(
                 Placeholder(
@@ -2663,6 +2663,9 @@ internal fun CommunityTopicItem(
                 }
             }
         )
+    }
+    val titleInlineContent = remember(titleBadgeInlineContent, titleEmojiInline) {
+        if (titleEmojiInline.isEmpty()) titleBadgeInlineContent else titleBadgeInlineContent + titleEmojiInline
     }
     @Composable
     fun TopicStatusLeadingBadges(topPadding: Dp) {
@@ -2746,8 +2749,9 @@ internal fun CommunityTopicItem(
                     if (hasStatusPrefix) {
                         TopicStatusLeadingBadges(topPadding = 0.dp)
                     }
-                    Text(
-                        text = topic.title,
+                    TopicTitleText(
+                        title = topic.title,
+                        fancyTitle = topic.fancyTitle,
                         fontSize = LinDoTokens.CompactHeadline,
                         lineHeight = 21.sp,
                         letterSpacing = if (palette.isDark) 0.14.sp else 0.08.sp,
@@ -2907,8 +2911,9 @@ internal fun CommunityTopicItem(
                             modifier = Modifier.weight(1f).testTag("topic_title_${topic.id}")
                         )
                     } else {
-                        Text(
-                            text = topic.title,
+                        TopicTitleText(
+                            title = topic.title,
+                            fancyTitle = topic.fancyTitle,
                             fontSize = LinDoTokens.Headline,
                             fontWeight = FontWeight.SemiBold,
                             lineHeight = 24.sp,

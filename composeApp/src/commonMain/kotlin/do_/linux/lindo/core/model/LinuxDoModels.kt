@@ -533,7 +533,8 @@ data class TopicDetailModel(
     val lastPosterUsername: String? = null,
     val replyCost: Int = 0,
     val viewerParticipated: Boolean = false,
-    val topicMap: TopicMapInfo? = null
+    val topicMap: TopicMapInfo? = null,
+    val fancyTitle: String = ""
 )
 
 /**
@@ -660,7 +661,8 @@ data class UserActivityItem(
     val bookmarkName: String? = null,
     val bookmarkReminderAt: String? = null,
     val bookmarkableId: Int? = null,
-    val bookmarkableType: String? = null
+    val bookmarkableType: String? = null,
+    val fancyTitle: String = ""
 ) {
     val actionLabel: String
         get() = DiscourseUserActionKind.fromCode(actionType).copy.text

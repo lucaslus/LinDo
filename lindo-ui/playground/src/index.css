@@ -1,3 +1,4 @@
 @import "tailwindcss";
 @source "../../packages/web-react/src";
 @import "@lindo/ui-react/styles.css";
+@import "@lindo/ui-react/rich-content.css";

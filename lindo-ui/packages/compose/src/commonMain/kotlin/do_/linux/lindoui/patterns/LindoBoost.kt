@@ -31,6 +31,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -70,10 +71,14 @@ fun LindoBoostPill(
     onToggleExpand: () -> Unit = {},
     onInspectUser: ((String) -> Unit)? = null,
     onDelete: ((String) -> Unit)? = null,
+    avatarContent: (@Composable (Modifier) -> Unit)? = null,
+    testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
     Box(
-        modifier = modifier.heightIn(min = LindoTokens.MobileMinHitTarget),
+        modifier = modifier
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
+            .heightIn(min = LindoTokens.MobileMinHitTarget),
         contentAlignment = Alignment.Center,
     ) {
         Row(
@@ -88,7 +93,7 @@ fun LindoBoostPill(
         ) {
             Row(
                 modifier = Modifier
-                    .heightIn(min = LindoTokens.MobileMinHitTarget)
+                    .sizeIn(minWidth = LindoTokens.MobileMinHitTarget, minHeight = LindoTokens.MobileMinHitTarget)
                     .clickable(role = Role.Button, onClick = onToggleExpand),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -98,6 +103,7 @@ fun LindoBoostPill(
                     username = item.username,
                     size = 16.dp,
                     autoSiteRules = false,
+                    imageContent = avatarContent,
                 )
                 Text(
                     text = item.content,
@@ -153,13 +159,15 @@ fun LindoBoostStrip(
     onDelete: ((String) -> Unit)? = null,
     onAddBoost: (() -> Unit)? = null,
     addLabel: String = "发短评",
+    avatarContent: (@Composable (LindoBoostItem, Modifier) -> Unit)? = null,
+    testTag: String? = null,
 ) {
     if (items.isEmpty() && onAddBoost == null) return
     val palette = LindoTheme.palette
     var expandedId by remember { mutableStateOf<String?>(null) }
 
     FlowRow(
-        modifier = modifier,
+        modifier = modifier.then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
         itemVerticalAlignment = Alignment.CenterVertically,
@@ -171,12 +179,13 @@ fun LindoBoostStrip(
                 onToggleExpand = { expandedId = if (expandedId == item.id) null else item.id },
                 onInspectUser = onInspectUser,
                 onDelete = onDelete,
+                avatarContent = avatarContent?.let { renderer -> { mod -> renderer(item, mod) } },
             )
         }
         if (onAddBoost != null) {
             Row(
                 modifier = Modifier
-                    .heightIn(min = LindoTokens.MobileMinHitTarget)
+                    .sizeIn(minWidth = LindoTokens.MobileMinHitTarget, minHeight = LindoTokens.MobileMinHitTarget)
                     .clip(CircleShape)
                     .border(LindoTokens.HairlineWidth, palette.surface.hairline, CircleShape)
                     .clickable(role = Role.Button, onClick = onAddBoost)
@@ -208,6 +217,7 @@ fun LindoBoostComposer(
     placeholder: String = "发一条短评（最多 16 字）…",
     quickEmojis: List<String> = LindoCommunityTokens.boostQuickEmojis,
     quickPhrases: List<String> = LindoCommunityTokens.boostQuickPhrases,
+    testTag: String? = null,
 ) {
     val palette = LindoTheme.palette
     var innerText by remember { mutableStateOf("") }
@@ -232,7 +242,12 @@ fun LindoBoostComposer(
         }
     }
 
-    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(
+        modifier = modifier
+            .then(if (!testTag.isNullOrBlank()) Modifier.testTag(testTag) else Modifier)
+            .fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
         if (overLimit) {
             Text(
                 text = if (stats.exceedsEmojiLimit) "最多添加 ${stats.maxEmojiCount} 个表情" else "最多输入 ${stats.maxVisibleLength} 个字符",

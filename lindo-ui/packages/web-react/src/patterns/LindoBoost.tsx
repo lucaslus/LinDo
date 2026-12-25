@@ -20,6 +20,8 @@ export interface LindoBoostItem {
 
 export interface LindoBoostPillProps {
   item: LindoBoostItem;
+  /** Optional custom avatar slot overriding the default `LindoAvatar`. */
+  avatarSlot?: React.ReactNode;
   expanded?: boolean;
   onToggleExpand?: () => void;
   onInspectUser?: (username: string) => void;
@@ -35,6 +37,7 @@ export interface LindoBoostPillProps {
  */
 export function LindoBoostPill({
   item,
+  avatarSlot,
   expanded: controlledExpanded,
   onToggleExpand,
   onInspectUser,
@@ -69,16 +72,18 @@ export function LindoBoostPill({
         type="button"
         aria-expanded={expanded}
         onClick={toggle}
-        className="inline-flex items-center gap-1.5 border-0 bg-transparent px-0.5 py-0.5 text-inherit leading-snug cursor-pointer lindo-interactive lindo-focus-ring"
+        className="inline-flex items-center gap-1.5 border-0 bg-transparent px-0.5 py-0.5 text-inherit leading-snug cursor-pointer lindo-interactive lindo-focus-ring lindo-touch-target"
         style={{ borderRadius: "var(--lindo-radius-pill)" }}
       >
-        <LindoAvatar
-          name={item.username}
-          username={item.username}
-          src={item.avatarSrc}
-          size={16}
-          autoSiteRules={false}
-        />
+        {avatarSlot ?? (
+          <LindoAvatar
+            name={item.username}
+            username={item.username}
+            src={item.avatarSrc}
+            size={16}
+            autoSiteRules={false}
+          />
+        )}
         <span className="leading-snug">{item.content}</span>
       </button>
 
@@ -86,7 +91,7 @@ export function LindoBoostPill({
         <button
           type="button"
           onClick={() => onInspectUser(item.username)}
-          className="ml-0.5 border-0 bg-transparent px-1 py-0.5 text-[11px] font-medium hover:underline cursor-pointer lindo-focus-ring"
+          className="ml-0.5 border-0 bg-transparent px-1 py-0.5 text-[11px] font-medium hover:underline cursor-pointer lindo-focus-ring lindo-touch-target"
           style={{ color: "var(--lindo-ink-secondary)", borderRadius: "var(--lindo-radius-xs)" }}
         >
           @{item.username}
@@ -99,7 +104,7 @@ export function LindoBoostPill({
           title="删除短评"
           aria-label="删除短评"
           onClick={() => onDelete(item.id)}
-          className="ml-0.5 inline-flex items-center gap-0.5 border-0 bg-transparent px-1 py-0.5 text-[11px] opacity-80 hover:opacity-100 cursor-pointer lindo-focus-ring"
+          className="ml-0.5 inline-flex items-center gap-0.5 border-0 bg-transparent px-1 py-0.5 text-[11px] opacity-80 hover:opacity-100 cursor-pointer lindo-focus-ring lindo-touch-target"
           style={{ color: "var(--lindo-danger)", borderRadius: "var(--lindo-radius-pill)" }}
         >
           <LindoIconSvg spec={TrashIcon} size={11.5} />

@@ -732,20 +732,31 @@ describe("我的页面", () => {
     expect(el.querySelector('[title="Lv.3 活跃用户"]')?.textContent).toBe("Lv.3");
     expect(findButtonByText(el, "账号与偏好")).toBeUndefined();
     expect(findButtonByText(el, "网络加速")).toBeUndefined();
-    // LD-193: All 5 canonical top-level groups start collapsed with trailing summaries
+    // LD-193: All 5 canonical top-level groups render as navigation entries pushing dedicated secondary views
     for (const key of ["appearance", "reading", "navigation", "account", "network"]) {
-      const toggle = el.querySelector<HTMLButtonElement>(`[data-testid="settings-group-toggle-${key}"]`);
-      expect(toggle).toBeTruthy();
-      expect(toggle!.getAttribute("aria-expanded")).toBe("false");
+      const entry = el.querySelector<HTMLButtonElement>(`[data-testid="settings-group-toggle-${key}"]`);
+      expect(entry).toBeTruthy();
     }
-    act(() => {
-      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click();
-      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click();
-    });
-    expect(findButtonByText(el, "账号管理")).toBeDefined();
     const shortcuts = el.querySelector('[role="group"][aria-label="快捷入口"]');
     expect(Array.from(shortcuts!.querySelectorAll("button"), b => b.textContent))
       .toEqual(["我的帖子", "收藏", "历史", "草稿", "活动"]);
+
+    // Navigate into 账号与社区 secondary page -> hides top-level group entries, shows 账号管理
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click();
+    });
+    expect(el.querySelector('[data-settings-subpage="account"]')).toBeTruthy();
+    expect(el.querySelector('[data-testid="settings-group-toggle-network"]')).toBeNull();
+    expect(findButtonByText(el, "账号管理")).toBeDefined();
+
+    // Return to Profile root via back button, then navigate into 网络与系统 secondary page
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')!.click();
+    });
+    act(() => {
+      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-network"]')!.click();
+    });
+    expect(el.querySelector('[data-settings-subpage="network"]')).toBeTruthy();
     const rows = ["问题与建议反馈", "导出诊断日志", "检查更新", "Beta 版本", "关于 Lindo"]
       .map(label => findButtonByText(el, label)!);
     const buttons = Array.from(el.querySelectorAll("button"));

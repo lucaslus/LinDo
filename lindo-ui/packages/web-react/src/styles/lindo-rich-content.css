@@ -1,0 +1,351 @@
+/* Lindo UI — Shared Rich-Content Reading CSS Contract
+ * Ported & token-normalized from desktop-tauri/src/styles/app.css (lines 1538-2311).
+ * Scoped under `.lindo-rich-content` and `.lindo-cooked` using ONLY `--lindo-*` design tokens.
+ */
+
+/* =========================================================================
+ * 1. Quote Expand Control
+ * ========================================================================= */
+:is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: var(--lindo-radius-xs);
+  border: none;
+  background: transparent;
+  color: var(--lindo-ink-tertiary);
+  cursor: pointer;
+  transition: color var(--lindo-motion-fast) var(--lindo-ease),
+    background-color var(--lindo-motion-fast) var(--lindo-ease);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-btn:hover {
+  color: var(--lindo-ink-primary);
+  background: var(--lindo-hover-overlay);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-icon {
+  transition: transform 160ms var(--lindo-ease);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-btn[aria-expanded="true"] .lindo-quote-expand-icon {
+  transform: rotate(180deg);
+}
+
+/* =========================================================================
+ * 2. Callout Cards (6 Semantic Tones: note / tip / success / warning / danger / example)
+ * ========================================================================= */
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout,
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-note {
+  --lindo-callout-accent: var(--lindo-info);
+  --lindo-callout-bg: var(--lindo-info-bg);
+  --lindo-callout-border: color-mix(in srgb, var(--lindo-info) 28%, transparent);
+  margin: 0.72em 0;
+  padding: 0;
+  border-radius: var(--lindo-radius-sm);
+  border: var(--lindo-hairline-width) solid var(--lindo-callout-border);
+  background: var(--lindo-callout-bg);
+  overflow: hidden;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-tip {
+  --lindo-callout-accent: var(--lindo-success);
+  --lindo-callout-bg: var(--lindo-success-bg);
+  --lindo-callout-border: color-mix(in srgb, var(--lindo-success) 26%, transparent);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-success {
+  --lindo-callout-accent: var(--lindo-success);
+  --lindo-callout-bg: var(--lindo-success-bg);
+  --lindo-callout-border: color-mix(in srgb, var(--lindo-success) 28%, transparent);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-warning {
+  --lindo-callout-accent: var(--lindo-warning);
+  --lindo-callout-bg: var(--lindo-warning-bg);
+  --lindo-callout-border: var(--lindo-warning-border);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-danger {
+  --lindo-callout-accent: var(--lindo-danger);
+  --lindo-callout-bg: var(--lindo-danger-bg);
+  --lindo-callout-border: var(--lindo-danger-border);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-example {
+  --lindo-callout-accent: var(--lindo-accent);
+  --lindo-callout-bg: color-mix(in srgb, var(--lindo-accent) 9%, var(--lindo-subtle-surface));
+  --lindo-callout-border: color-mix(in srgb, var(--lindo-accent) 26%, transparent);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout > .lindo-callout-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0.58em 0.88em;
+  font-size: 0.93em;
+  font-weight: 600;
+  color: var(--lindo-callout-accent);
+  list-style: none;
+  user-select: none;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) details.lindo-callout > summary.lindo-callout-title {
+  cursor: pointer;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) details.lindo-callout > summary.lindo-callout-title::-webkit-details-marker {
+  display: none;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-title-text {
+  min-width: 0;
+  flex: 1;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-title-text code {
+  color: inherit;
+  background: color-mix(in srgb, var(--lindo-callout-accent) 12%, transparent);
+  border: var(--lindo-hairline-width) solid color-mix(in srgb, var(--lindo-callout-accent) 24%, transparent);
+  border-radius: var(--lindo-radius-xs);
+  padding: 0 4px;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-icon {
+  flex-shrink: 0;
+  color: var(--lindo-callout-accent);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-chevron {
+  flex-shrink: 0;
+  margin-left: auto;
+  color: var(--lindo-callout-accent);
+  opacity: 0.82;
+  transition: transform 160ms var(--lindo-ease);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) details.lindo-callout:not([open]) > summary .lindo-callout-chevron {
+  transform: rotate(-90deg);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-body {
+  padding: 0 0.88em 0.72em;
+  color: var(--lindo-ink-body);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-body > :first-child {
+  margin-top: 0;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-callout-body pre {
+  background: color-mix(in srgb, var(--lindo-canvas) 76%, var(--lindo-subtle-surface));
+}
+
+/* =========================================================================
+ * 3. Horizontal Scrollable Tables (0.5px Fine Grid)
+ * ========================================================================= */
+:is(.lindo-rich-content, .lindo-cooked) .lindo-table-wrap,
+:is(.lindo-rich-content, .lindo-cooked) .md-table {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0.85em 0;
+  border-radius: var(--lindo-radius-sm);
+  border: var(--lindo-hairline-width) solid var(--lindo-hairline);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) table {
+  width: 100%;
+  min-width: max-content;
+  border-collapse: collapse;
+  margin: 0;
+  font-size: 0.92em;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) th,
+:is(.lindo-rich-content, .lindo-cooked) td {
+  padding: 0.52em 0.78em;
+  border-bottom: var(--lindo-hairline-width) solid var(--lindo-hairline);
+  border-right: var(--lindo-hairline-width) solid var(--lindo-hairline);
+  text-align: left;
+  vertical-align: top;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) tr:last-child td {
+  border-bottom: none;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) th:last-child,
+:is(.lindo-rich-content, .lindo-cooked) td:last-child {
+  border-right: none;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) th {
+  background: var(--lindo-subtle-surface);
+  font-weight: 600;
+  color: var(--lindo-ink-primary);
+}
+
+/* =========================================================================
+ * 4. In-Topic Find Highlights
+ * ========================================================================= */
+:is(.lindo-rich-content, .lindo-cooked) mark.lindo-find-hit {
+  background: color-mix(in srgb, var(--lindo-warning) 28%, transparent);
+  color: var(--lindo-ink-primary);
+  padding: 0;
+  border-radius: 2px;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) mark.lindo-find-hit.is-active {
+  background: var(--lindo-publish-bg);
+  color: var(--lindo-publish-fg);
+}
+
+/* =========================================================================
+ * 5. Post Revision HTML Diff Styling
+ * ========================================================================= */
+.lindo-diff-body ins {
+  background: var(--lindo-success-bg);
+  color: var(--lindo-success);
+  text-decoration: none;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+.lindo-diff-body del {
+  background: var(--lindo-danger-bg);
+  color: var(--lindo-danger);
+  text-decoration: line-through;
+  padding: 0 2px;
+  border-radius: 3px;
+}
+
+/* =========================================================================
+ * 6. Task Lists
+ * ========================================================================= */
+:is(.lindo-rich-content, .lindo-cooked) ul.lindo-task-list {
+  list-style: none;
+  padding-left: 0.25em;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) li.lindo-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.48em;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-task-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  margin-top: 0.26em;
+  border-radius: var(--lindo-radius-xs);
+  border: 1px solid var(--lindo-hairline);
+  background: var(--lindo-subtle-surface);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--lindo-publish-fg);
+  flex-shrink: 0;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-task-box.is-checked {
+  border-color: transparent;
+  background: var(--lindo-accent);
+  color: var(--lindo-canvas);
+}
+
+/* =========================================================================
+ * 7. Preview Poll Cards
+ * ========================================================================= */
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll {
+  margin: 0.7em 0;
+  padding: 0.75em 0.9em;
+  border-radius: var(--lindo-radius-sm);
+  border: var(--lindo-hairline-width) solid var(--lindo-hairline);
+  background: color-mix(in srgb, var(--lindo-subtle-surface) 75%, transparent);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--lindo-ink-primary);
+  margin-bottom: 0.55em;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 7px;
+  border-radius: var(--lindo-radius-pill);
+  background: var(--lindo-tonal-pill);
+  color: var(--lindo-ink-secondary);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: var(--lindo-radius-xs);
+  background: var(--lindo-card-surface);
+  border: var(--lindo-hairline-width) solid var(--lindo-hairline-soft);
+  font-size: 13px;
+  color: var(--lindo-ink-body);
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-mark {
+  width: 13px;
+  height: 13px;
+  border-radius: var(--lindo-radius-pill);
+  border: 1.5px solid var(--lindo-ink-tertiary);
+  flex-shrink: 0;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-mark.is-multi {
+  border-radius: 3px;
+}
+
+:is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-empty {
+  font-size: 12px;
+  color: var(--lindo-ink-tertiary);
+}
+
+/* =========================================================================
+ * 8. Reduce-Motion & Lightweight Density Overrides
+ * ========================================================================= */
+[data-lindo-reduce-motion="true"] :is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-btn,
+[data-lindo-reduce-motion="true"] :is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-icon,
+[data-lindo-reduce-motion="true"] :is(.lindo-rich-content, .lindo-cooked) .lindo-callout-chevron {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-btn,
+  :is(.lindo-rich-content, .lindo-cooked) .lindo-quote-expand-icon,
+  :is(.lindo-rich-content, .lindo-cooked) .lindo-callout-chevron {
+    transition: none !important;
+  }
+}
+
+[data-lindo-density="lightweight"] :is(.lindo-rich-content, .lindo-cooked) .lindo-preview-poll-badge {
+  border-radius: var(--lindo-radius-xs);
+}
