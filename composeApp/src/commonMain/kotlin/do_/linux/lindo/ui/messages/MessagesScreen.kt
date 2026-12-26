@@ -41,6 +41,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -88,6 +89,7 @@ internal fun CommunityMessagesScreen(
     selectedCategoryFilter: NotificationCategoryFilter? = null,
     onSelectCategoryFilter: ((NotificationCategoryFilter) -> Unit)? = null,
     lists: MessageLists = remember(isAuthorized, username) { MessageLists(username.takeIf { isAuthorized }) },
+    community: CommunityPanelState? = null,
     externalRefreshNonce: Int = 0,
     onRefreshStateChanged: ((loading: Boolean, failed: Boolean) -> Unit)? = null,
     onRequestLogin: () -> Unit,
@@ -149,7 +151,19 @@ internal fun CommunityMessagesScreen(
     var loadMorePmError by remember { mutableStateOf(false) }
 
     var loadError by remember { mutableStateOf<String?>(null) }
-    var reloadToken by remember(lists, subTab) { mutableIntStateOf(0) }
+    val pmBox = lists.pmBox
+    fun updatePmBox(target: PrivateMessagesViewMode) {
+        if (lists.pmBox != target) {
+            lists.pmBox = target
+            lists.loadedPmBox = null
+            privateMessages = emptyList()
+            pmPage = 0
+            hasMorePm = false
+            loadError = null
+        }
+    }
+
+    var reloadToken by remember(lists, subTab, pmBox) { mutableIntStateOf(0) }
     var lastHandledExternalRefresh by remember { mutableIntStateOf(externalRefreshNonce) }
     var manualRecoveryRequested by remember { mutableStateOf(false) }
     var isLoading by remember { mutableStateOf(false) }
@@ -184,8 +198,10 @@ internal fun CommunityMessagesScreen(
             hasPendingNewNotifications = false
         }
     }
-    LaunchedEffect(isLoading, loadError) {
-        onRefreshStateChanged?.invoke(isLoading, loadError != null)
+    LaunchedEffect(subTab, isLoading, loadError) {
+        if (subTab != MessagesSubTab.CHAT) {
+            onRefreshStateChanged?.invoke(isLoading, loadError != null)
+        }
     }
     var filterAutoFetches by remember(categoryFilter, reloadToken) { mutableIntStateOf(0) }
 
@@ -234,8 +250,10 @@ internal fun CommunityMessagesScreen(
                     hasMorePm = false
                     return@launch
                 }
+                val requestedBox = lists.pmBox
                 val nextPage = pmPage + 1
-                val nextBatch = LinuxDoRepository.fetchPrivateMessages(effectiveUsername, sent = false, page = nextPage)
+                val nextBatch = LinuxDoRepository.fetchPrivateMessages(effectiveUsername, box = requestedBox, page = nextPage)
+                if (lists.pmBox != requestedBox) return@launch
                 val merged = (privateMessages + nextBatch).distinctBy { it.id }
                 val addedCount = merged.size - privateMessages.size
                 privateMessages = merged
@@ -251,7 +269,7 @@ internal fun CommunityMessagesScreen(
         }
     }
 
-    LaunchedEffect(lists, isAuthorized, subTab, username, reloadToken) {
+    LaunchedEffect(lists, isAuthorized, subTab, pmBox, username, reloadToken) {
         loadMoreNotifJob?.cancel()
         loadMorePmJob?.cancel()
         isLoadingMoreNotifications = false
@@ -273,8 +291,9 @@ internal fun CommunityMessagesScreen(
                         fromCrossTab = fromCrossTab,
                         crossTabStale = crossTabStale
                     )
-            MessagesSubTab.PRIVATE_MESSAGES -> lists.inbox.canResumeMessages(crossTabStale = crossTabStale) &&
-                ((!fromCrossTab && !pmListState.isAtStart()) || pmUnreadCount <= visibleUnreadPm)
+            MessagesSubTab.PRIVATE_MESSAGES -> lists.loadedPmBox == pmBox &&
+                lists.inbox.canResumeMessages(crossTabStale = crossTabStale) &&
+                ((!fromCrossTab && !pmListState.isAtStart()) || pmBox != PrivateMessagesViewMode.INBOX || pmUnreadCount <= visibleUnreadPm)
             MessagesSubTab.CHAT -> return@LaunchedEffect
         }
         if (!manualRecoveryRequested && reloadToken == 0 && canResume) {
@@ -318,13 +337,17 @@ internal fun CommunityMessagesScreen(
                     LinuxDoRepository.fetchCurrentUserProfile()?.username.orEmpty()
                 }
                 if (effectiveUsername.isNotBlank()) {
-                    val loadedPm = LinuxDoRepository.fetchPrivateMessages(effectiveUsername, sent = false, page = 0)
-                    lists.inbox.loaded = true
-                    privateMessages = loadedPm
-                    pmPage = 0
-                    hasMorePm = loadedPm.size >= 20
-                    if (!pmListState.isAtStart()) {
-                        pmListState.scrollToItem(0)
+                    val requestedBox = pmBox
+                    val loadedPm = LinuxDoRepository.fetchPrivateMessages(effectiveUsername, box = requestedBox, page = 0)
+                    if (lists.pmBox == requestedBox) {
+                        lists.inbox.loaded = true
+                        lists.loadedPmBox = requestedBox
+                        privateMessages = loadedPm
+                        pmPage = 0
+                        hasMorePm = loadedPm.size >= 20
+                        if (!pmListState.isAtStart()) {
+                            pmListState.scrollToItem(0)
+                        }
                     }
                 }
             }
@@ -435,10 +458,8 @@ internal fun CommunityMessagesScreen(
     val messagesStatusTopInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val messagesTopClearance = if (messagesHeaderHeightPx > 0) {
         with(messagesDensity) { messagesHeaderHeightPx.toDp() }
-    } else if (isAuthorized && subTab == MessagesSubTab.NOTIFICATIONS) {
-        messagesStatusTopInset + 124.dp
     } else if (isAuthorized) {
-        messagesStatusTopInset + 86.dp
+        messagesStatusTopInset + 124.dp
     } else {
         messagesStatusTopInset + LinDoTokens.PageHeaderHeight
     }
@@ -485,21 +506,32 @@ internal fun CommunityMessagesScreen(
                             onMarkAll = { showMarkAllConfirm = true },
                             onRefresh = triggerRefreshCurrentSubTab
                         )
-                        else -> PrivateMessageActions(
+                        subTab == MessagesSubTab.PRIVATE_MESSAGES -> PrivateMessageActions(
                             onWrite = { onManagePrivateMessages(PrivateMailboxStart(username, mode = PrivateMessagesViewMode.COMPOSER)) },
-                            manageEnabled = !isLoading && !isLoadingMorePm,
-                            onManage = {
-                                val canReuse = loadError == null && username.isNotBlank() && lists.inbox.loaded
-                                onManagePrivateMessages(PrivateMailboxStart(
-                                    owner = username, inbox = privateMessages.takeIf { canReuse },
-                                    page = pmPage, hasMore = hasMorePm,
-                                    onMoved = { message, archived ->
-                                        val others = privateMessages.filterNot { it.id == message.id }
-                                        privateMessages = if (archived) others else (others + message).sortedByDescending { it.lastPostedAtIso }
-                                    }
-                                ))
-                            }
+                            onRefresh = triggerRefreshCurrentSubTab,
+                            isRefreshing = isLoading,
+                            failed = loadError != null
                         )
+                        else -> IconButton(
+                            onClick = {
+                                val retry = community?.retryList
+                                if (retry != null) {
+                                    scope.launch { retry() }
+                                } else {
+                                    community?.nudgePoll()
+                                }
+                            },
+                            enabled = community?.lookingUp != true
+                        ) {
+                            LinDoRefreshActionIcon(
+                                isRefreshing = community?.lookingUp == true,
+                                contentDescription = "刷新聊天",
+                                size = 18.dp,
+                                tint = if (community?.lookingUp != true) palette.inkSecondary else palette.inkTertiary,
+                                refreshingTint = palette.brandGold,
+                                failed = community?.listFailed == true
+                            )
+                        }
                     }
                 }
                 if (isAuthorized) {
@@ -521,7 +553,7 @@ internal fun CommunityMessagesScreen(
                         }
                     ) { idx ->
                         val target = subTabs.getOrElse(idx) { MessagesSubTab.NOTIFICATIONS }
-                        if (target == MessagesSubTab.CHAT) {
+                        if (target == MessagesSubTab.CHAT && community == null) {
                             onOpenWebUrl("https://linux.do/chat")
                         } else {
                             updateSubTab(target)
@@ -530,23 +562,65 @@ internal fun CommunityMessagesScreen(
                 }
             }
 
-            if (subTab == MessagesSubTab.NOTIFICATIONS && isAuthorized) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(lists.filters)
-                        .padding(horizontal = 12.dp)
-                        .selectableGroup(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    NotificationCategoryFilter.entries.forEach { filter ->
-                        GoogleM3FilterPill(
-                            label = filter.labelCopy.text,
-                            dotColor = null,
-                            selected = categoryFilter == filter,
-                            modifier = Modifier.widthIn(min = 48.dp).testTag("messages_filter_pill_${filter.name.lowercase()}")
+            if (isAuthorized) {
+                when (subTab) {
+                    MessagesSubTab.NOTIFICATIONS -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(lists.filters)
+                            .padding(horizontal = 12.dp)
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        NotificationCategoryFilter.entries.forEach { filter ->
+                            GoogleM3FilterPill(
+                                label = filter.labelCopy.text,
+                                dotColor = null,
+                                selected = categoryFilter == filter,
+                                modifier = Modifier.widthIn(min = 48.dp).testTag("messages_filter_pill_${filter.name.lowercase()}")
+                            ) {
+                                updateCategoryFilter(filter)
+                            }
+                        }
+                    }
+                    MessagesSubTab.PRIVATE_MESSAGES -> Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(lists.pmFilters)
+                            .padding(horizontal = 12.dp)
+                            .selectableGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        PrivateMessagesViewMode.mailboxTabs.forEach { box ->
+                            GoogleM3FilterPill(
+                                label = box.tabLabel?.text.orEmpty(),
+                                dotColor = null,
+                                selected = pmBox == box,
+                                modifier = Modifier.widthIn(min = 48.dp).testTag("messages_pm_filter_${box.name.lowercase()}")
+                            ) {
+                                updatePmBox(box)
+                            }
+                        }
+                    }
+                    MessagesSubTab.CHAT -> if (community != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(lists.chatFilters)
+                                .padding(horizontal = 12.dp)
+                                .selectableGroup(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            updateCategoryFilter(filter)
+                            CHAT_DIRECTORY_FILTERS.forEach { filterLabel ->
+                                GoogleM3FilterPill(
+                                    label = filterLabel,
+                                    dotColor = null,
+                                    selected = community.filter == filterLabel,
+                                    modifier = Modifier.widthIn(min = 48.dp).testTag("messages_chat_filter_$filterLabel")
+                                ) {
+                                    community.filter = filterLabel
+                                }
+                            }
                         }
                     }
                 }
@@ -584,83 +658,34 @@ internal fun CommunityMessagesScreen(
                     onAction = onRequestLogin
                 )
             }
+        } else if (subTab == MessagesSubTab.CHAT && community != null) {
+            MessagesChatTabContent(
+                community = community,
+                messagesTopClearance = messagesTopClearance,
+                externalRefreshNonce = externalRefreshNonce,
+                reselectNonce = lists.reselectNonce,
+                onRefreshStateChanged = onRefreshStateChanged,
+                onOpenWebUrl = onOpenWebUrl
+            )
         } else if (subTab == MessagesSubTab.PRIVATE_MESSAGES) {
-            // Freeze the rows and branch conditions before creating the lazy item provider.
-            // A refresh can start between composition and measure while the old list is still mounted.
-            val rows = privateMessages
-            val error = loadError
-            if (isLoading && rows.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(top = messagesTopClearance)) {
-                    LinearShimmerTopicSkeletonList()
+            MessagesPmTabContent(
+                username = username,
+                pmBox = pmBox,
+                rows = privateMessages,
+                listState = pmListState,
+                isLoading = isLoading,
+                isLoadingMore = isLoadingMorePm,
+                hasMore = hasMorePm,
+                loadError = loadError,
+                loadMoreError = loadMorePmError,
+                topClearance = messagesTopClearance,
+                onRefresh = triggerRefreshCurrentSubTab,
+                onLoadMore = { loadMorePrivateMessages(isManualRetry = loadMorePmError) },
+                onSelectMessageTopic = onSelectMessageTopic,
+                onPmRemoved = { removedId ->
+                    privateMessages = privateMessages.filterNot { it.id == removedId }
                 }
-            } else {
-                MessagesPullRefreshBox(
-                    listState = pmListState,
-                    isEmpty = rows.isEmpty(),
-                    isRefreshing = isLoading,
-                    topClearance = messagesTopClearance,
-                    onRefresh = triggerRefreshCurrentSubTab
-                ) {
-                LazyColumn(
-                    state = pmListState,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(palette.cardSurface),
-                    contentPadding = PaddingValues(top = messagesTopClearance + 2.dp, bottom = 128.dp)
-                ) {
-                    if (error != null && rows.isEmpty()) {
-                        item(key = "pm_error") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 24.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                LinDoStatePanel(
-                                    state = LinDoMascotState.NetworkError,
-                                    detail = error,
-                                    onRetry = {
-                                        manualRecoveryRequested = true
-                                        reloadToken++
-                                    }
-                                )
-                            }
-                        }
-                    } else if (rows.isEmpty()) {
-                        item(key = "pm_empty") {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 48.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                LinDoEmptyState(message = LinDoMessagesCopy.EMPTY_PRIVATE_MESSAGES.text, showMascot = true)
-                            }
-                        }
-                    } else {
-                        itemsIndexed(rows, key = { _, m -> m.id }, contentType = { _, _ -> "topic" }) { idx, msg ->
-                            PrivateMessageRow(message = msg, owner = username, onOpen = { onSelectMessageTopic(msg) })
-                            if (idx < rows.lastIndex) {
-                                HorizontalDivider(
-                                    modifier = Modifier.padding(horizontal = 14.dp),
-                                    thickness = 0.5.dp,
-                                    color = palette.hairline
-                                )
-                            }
-                        }
-                        item(key = "pm_end_footer") {
-                            LinearPulseLoadingFooter(
-                                isLoadingMore = isLoadingMorePm,
-                                hasMore = hasMorePm,
-                                loadedCount = rows.size,
-                                isError = loadMorePmError,
-                                onLoadMore = { loadMorePrivateMessages(isManualRetry = loadMorePmError) }
-                            )
-                        }
-                    }
-                }
-                }
-            }
+            )
         } else {
             // Keep the skeleton outside LazyColumn. Its previous provider must not drop
             // all intervals when the loading flag flips before the next composition.
@@ -799,7 +824,7 @@ internal fun CommunityMessagesScreen(
                                             onOpenWebUrl(url)
                                         }
                                         kind.routesToPrivateMessages(item.topicId) -> {
-                                            onManagePrivateMessages(null)
+                                            updateSubTab(MessagesSubTab.PRIVATE_MESSAGES)
                                         }
                                         actor != null -> onInspectUser(actor)
                                     }
@@ -863,6 +888,222 @@ internal fun CommunityMessagesScreen(
             }
         })
 
+}
+
+@Composable
+private fun MessagesChatTabContent(
+    community: CommunityPanelState,
+    messagesTopClearance: androidx.compose.ui.unit.Dp,
+    externalRefreshNonce: Int,
+    reselectNonce: Int,
+    onRefreshStateChanged: ((loading: Boolean, failed: Boolean) -> Unit)?,
+    onOpenWebUrl: (String) -> Unit
+) {
+    val animationsEnabled = LocalLinDoAnimations.current
+    val chatListState = remember(community, community.search.trim(), community.filter) {
+        androidx.compose.foundation.lazy.LazyListState()
+    }
+    var lastHandledExternalRefresh by remember(community) { mutableIntStateOf(externalRefreshNonce) }
+    var lastHandledReselect by remember(community) { mutableIntStateOf(reselectNonce) }
+
+    LaunchedEffect(community.lookingUp, community.listFailed) {
+        onRefreshStateChanged?.invoke(community.lookingUp, community.listFailed)
+    }
+    LaunchedEffect(externalRefreshNonce) {
+        if (externalRefreshNonce != lastHandledExternalRefresh) {
+            lastHandledExternalRefresh = externalRefreshNonce
+            val retry = community.retryList
+            if (retry != null) retry() else community.nudgePoll()
+        }
+    }
+    LaunchedEffect(reselectNonce) {
+        if (reselectNonce != lastHandledReselect) {
+            lastHandledReselect = reselectNonce
+            if (!chatListState.isAtStart()) {
+                if (animationsEnabled) {
+                    runCatching { chatListState.animateScrollToItem(0) }
+                } else {
+                    chatListState.scrollToItem(0)
+                }
+            } else {
+                val retry = community.retryList
+                if (retry != null) retry() else community.nudgePoll()
+            }
+        }
+    }
+
+    ChatDirectoryEmbedded(
+        state = community,
+        topClearance = messagesTopClearance,
+        bottomPadding = 128.dp,
+        web = onOpenWebUrl,
+        onOpenChannel = { channelId -> community.openRoomFromMessagesTab(channelId) },
+        list = chatListState
+    )
+}
+
+@Composable
+private fun MessagesPmTabContent(
+    username: String,
+    pmBox: PrivateMessagesViewMode,
+    rows: List<TopicSummary>,
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    isLoading: Boolean,
+    isLoadingMore: Boolean,
+    hasMore: Boolean,
+    loadError: String?,
+    loadMoreError: Boolean,
+    topClearance: androidx.compose.ui.unit.Dp,
+    onRefresh: () -> Unit,
+    onLoadMore: () -> Unit,
+    onSelectMessageTopic: (TopicSummary) -> Unit,
+    onPmRemoved: (Int) -> Unit
+) {
+    val palette = LocalPalette.current
+    val scope = rememberCoroutineScope()
+    var pendingArchive by remember { mutableStateOf<TopicSummary?>(null) }
+    var archiving by remember { mutableStateOf(false) }
+    var archiveError by remember { mutableStateOf<String?>(null) }
+
+    if (isLoading && rows.isEmpty()) {
+        Box(Modifier.fillMaxSize().padding(top = topClearance)) {
+            LinearShimmerTopicSkeletonList()
+        }
+    } else {
+        MessagesPullRefreshBox(
+            listState = listState,
+            isEmpty = rows.isEmpty(),
+            isRefreshing = isLoading,
+            topClearance = topClearance,
+            onRefresh = onRefresh
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(palette.cardSurface),
+                contentPadding = PaddingValues(top = topClearance + 2.dp, bottom = 128.dp)
+            ) {
+                if (loadError != null && rows.isEmpty()) {
+                    item(key = "pm_error") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 24.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LinDoStatePanel(
+                                state = LinDoMascotState.NetworkError,
+                                detail = loadError,
+                                onRetry = onRefresh
+                            )
+                        }
+                    }
+                } else if (rows.isEmpty()) {
+                    item(key = "pm_empty") {
+                        val emptyMessage = when (pmBox) {
+                            PrivateMessagesViewMode.ARCHIVE -> LinDoMessagesCopy.PM_EMPTY_ARCHIVED.text
+                            PrivateMessagesViewMode.NEW -> "暂无新私信"
+                            PrivateMessagesViewMode.UNREAD -> "暂无未读私信"
+                            PrivateMessagesViewMode.SENT -> "暂无已发送私信"
+                            else -> LinDoMessagesCopy.EMPTY_PRIVATE_MESSAGES.text
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            LinDoEmptyState(
+                                message = emptyMessage,
+                                showMascot = pmBox == PrivateMessagesViewMode.INBOX
+                            )
+                        }
+                    }
+                } else {
+                    val isArchiveBox = pmBox == PrivateMessagesViewMode.ARCHIVE
+                    val canMove = isArchiveBox || pmBox == PrivateMessagesViewMode.INBOX
+                    itemsIndexed(rows, key = { _, m -> m.id }, contentType = { _, _ -> "topic" }) { idx, msg ->
+                        PrivateMessageRow(
+                            message = msg,
+                            owner = username,
+                            archived = isArchiveBox,
+                            onOpen = { onSelectMessageTopic(msg) },
+                            onMove = if (canMove) {
+                                {
+                                    pendingArchive = msg
+                                    archiveError = null
+                                }
+                            } else null
+                        )
+                        if (idx < rows.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 14.dp),
+                                thickness = 0.5.dp,
+                                color = palette.hairline
+                            )
+                        }
+                    }
+                    item(key = "pm_end_footer") {
+                        LinearPulseLoadingFooter(
+                            isLoadingMore = isLoadingMore,
+                            hasMore = hasMore,
+                            loadedCount = rows.size,
+                            isError = loadMoreError,
+                            onLoadMore = onLoadMore
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    pendingArchive?.let { message ->
+        val movingToInbox = pmBox == PrivateMessagesViewMode.ARCHIVE
+        LinDoConfirmDialog(
+            title = if (movingToInbox) {
+                LinDoMessagesCopy.CONFIRM_MOVE_PM_TO_INBOX.text
+            } else {
+                LinDoMessagesCopy.CONFIRM_ARCHIVE_PM.text
+            },
+            confirmLabel = if (movingToInbox) {
+                LinDoMessagesCopy.PM_MOVE_TO_INBOX.text
+            } else {
+                LinDoMessagesCopy.PM_ARCHIVE_ACTION.text
+            },
+            busy = archiving,
+            error = archiveError,
+            onDismiss = {
+                if (!archiving) {
+                    pendingArchive = null
+                    archiveError = null
+                }
+            },
+            onConfirm = {
+                if (!archiving) {
+                    archiving = true
+                    archiveError = null
+                    scope.launch {
+                        try {
+                            LinuxDoRepository.archivePrivateMessage(message.id, archived = !movingToInbox)
+                            onPmRemoved(message.id)
+                            pendingArchive = null
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            archiveError = error.message ?: if (movingToInbox) {
+                                LinDoMessagesCopy.PM_MOVE_BACK_FAILED.text
+                            } else {
+                                LinDoMessagesCopy.PM_ARCHIVE_FAILED.text
+                            }
+                        } finally {
+                            archiving = false
+                        }
+                    }
+                }
+            }
+        )
+    }
 }
 
 internal fun formatReadDuration(seconds: Int): String {

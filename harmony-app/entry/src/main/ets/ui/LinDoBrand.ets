@@ -13,7 +13,7 @@ export struct LinDoBrandWordmark {
   @Prop showIcon: boolean = true;
   @Prop iconSizeVp: number = 35;
   @Prop showMotto: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
 
   private mottoColorHex(): string {
     return this.palette.isDark ? '#9CA3AF' : '#4F5665';
@@ -24,7 +24,8 @@ export struct LinDoBrandWordmark {
       if (this.showIcon) {
         LinDoIconArtworkView({
           artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
-          sizeVp: this.iconSizeVp
+          sizeVp: this.iconSizeVp,
+          isDark: this.palette.isDark
         })
         Column().width(9)
       }

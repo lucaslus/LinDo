@@ -18,7 +18,8 @@ export struct LinDoMascot {
   @Prop @Watch('onMotionPropsChanged') compact: boolean = false;
   @Prop @Watch('onMotionPropsChanged') animate: boolean = true;
   @Prop @Watch('onMotionPropsChanged') enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
+  @Prop isDark: boolean = false;
   @Prop spinnerColorHex: string = '';
 
   @State private orbitAngle: number = 0;
@@ -161,7 +162,8 @@ export struct LinDoMascot {
           Row() {
             LinDoIconArtworkView({
               artwork: this.appIconArtwork,
-              sizeVp: this.resolvedLogoSize()
+              sizeVp: this.resolvedLogoSize(),
+              isDark: this.isDark
             })
           }
           .opacity(this.shouldAnimate() ? (this.pulseHigh ? 1.0 : 0.88) : 1.0)
@@ -175,7 +177,8 @@ export struct LinDoMascot {
       } else {
         LinDoIconArtworkView({
           artwork: this.lightweight ? 'official' : this.appIconArtwork,
-          sizeVp: this.sizeVp
+          sizeVp: this.sizeVp,
+          isDark: this.isDark
         })
       }
     }
@@ -360,7 +363,7 @@ export struct LinDoLoadingIndicator {
   @Prop enableAnimations: boolean = true;
   @Prop compact: boolean = false;
   @Prop state: LinDoMascotState = 'loading';
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop spinnerColorHex: string = '';
 
   private cleanLabel(): string {
@@ -389,6 +392,7 @@ export struct LinDoLoadingIndicator {
           animate: true,
           enableAnimations: this.enableAnimations,
           appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark,
           spinnerColorHex: this.palette.brandGold
         })
         Column().width(7)
@@ -418,6 +422,7 @@ export struct LinDoLoadingIndicator {
           animate: true,
           enableAnimations: this.enableAnimations,
           appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark,
           spinnerColorHex: this.palette.brandGold
         })
         Row({ space: 5 }) {
@@ -598,7 +603,8 @@ export struct LinDoEmptyState {
           sizeVp: 48,
           compact: false,
           animate: false,
-          enableAnimations: false
+          enableAnimations: false,
+          isDark: this.palette.isDark
         })
         Text(this.message)
           .fontSize(14)
@@ -807,7 +813,8 @@ export struct LinDoLoadFailure {
           sizeVp: 20,
           compact: true,
           animate: false,
-          enableAnimations: false
+          enableAnimations: false,
+          isDark: this.palette.isDark
         })
       }
       Text(this.message)
@@ -923,7 +930,7 @@ export struct LinearPulseLoadingFooter {
   @Prop endStatusText: string = '';
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop @Watch('onTailRefreshChanged') enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop spinnerColorHex: string = '';
   onLoadMore: () => void = () => {};
   onVerify: () => void = () => {};
@@ -1009,7 +1016,8 @@ export struct LinearPulseLoadingFooter {
           compact: true,
           animate: true,
           enableAnimations: this.enableAnimations,
-          appIconArtwork: this.appIconArtwork
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
         })
         Column().width(6)
         Text(this.loadingText)
@@ -1036,7 +1044,8 @@ export struct LinearPulseLoadingFooter {
           compact: true,
           animate: false,
           enableAnimations: false,
-          appIconArtwork: this.appIconArtwork
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
         })
         Text(this.resolvedErrorText())
           .fontSize(12)
@@ -1090,7 +1099,8 @@ export struct LinearPulseLoadingFooter {
             compact: true,
             animate: this.isRefreshingAtEnd,
             enableAnimations: this.enableAnimations,
-            appIconArtwork: this.appIconArtwork
+            appIconArtwork: this.appIconArtwork,
+            isDark: this.palette.isDark
           })
           Text(this.resolvedDoneText())
             .fontSize(12)
@@ -1152,7 +1162,8 @@ export struct LinearPulseLoadingFooter {
           compact: true,
           animate: false,
           enableAnimations: false,
-          appIconArtwork: this.appIconArtwork
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
         })
         Text(this.moreText)
           .fontSize(12)

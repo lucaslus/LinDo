@@ -47,7 +47,6 @@ type Props = {
   verifyNeeded?: boolean;
   lastVerifiedAtMs?: number | null;
 };
-const base = "https://linux.do/chat";
 const filters = ["全部", "私聊", "频道", "未读"] as const;
 
 function localTime(iso: string | undefined, kind: "day" | "time" | "summary") {
@@ -128,13 +127,13 @@ export function ChatWorkspace({
   const paneClass = "lindo-chat" + (mode.lightweight ? " lite" : "");
   const list = active && (
     <aside aria-label="社区聊天" className={paneClass + " chat-directory lindo-feed-centered-track"}>
+      <div className="chat-filters">
+        {filters.map(f => <button key={f} aria-pressed={filter === f} onClick={() => pick(f)}>{f}</button>)}
+      </div>
       <div className="chat-search">
         <I.Search size={16}/>
         <input aria-label="搜索会话" placeholder="搜索私聊或频道" value={query} onChange={e => search(e.target.value)}/>
         {query && <button aria-label="清空搜索" onClick={() => search("")}><I.Close size={14}/></button>}
-      </div>
-      <div className="chat-filters">
-        {filters.map(f => <button key={f} aria-pressed={filter === f} onClick={() => pick(f)}>{f}</button>)}
       </div>
       <div className="chat-channels lindo-scroll" ref={directory}>
         {pending && chatList?.paused ? <Empty title="正在等待站点连接" hint="连接恢复后会自动更新会话"/> :
@@ -143,9 +142,7 @@ export function ChatWorkspace({
             {verifyNeeded && onVerify && <button onClick={onVerify}>去验证</button>}
             {!chatList.paused && !chatList.deferred && <button onClick={chatList.retry}>重新加载</button>}
           </Empty> : !channels.length ?
-          <Empty title="暂时没有会话" hint="可在网页版发起私聊或加入频道">
-            <button onClick={() => onWeb(base)}>打开网页版</button>
-          </Empty> : !rows.length ?
+          <Empty title="暂时没有会话" hint="有新私聊或加入频道后会显示在这里"/> : !rows.length ?
           <Empty title={query.trim() ? "没有匹配的会话" : filter === "未读" ? "没有未读消息" : "还没有" + filter}/> :
           <>
             {chatList?.failed && <p className="chat-stale">会话暂未更新，显示上次的内容</p>}
@@ -157,7 +154,7 @@ export function ChatWorkspace({
                 <span className="chat-overview">
                   <span><strong>{c.title}</strong><time>{localTime(c.date, "summary")}</time></span>
                   <span><span className={draft ? "chat-draft" : ""}>
-                    {draft ? "草稿 · " + draft : unread(c) > 0 && unread(c) === c.threadUnread ? "子讨论有新消息 · 网页版查看" : chatEmojiText(c.preview || "") || (c.muted ? "消息已静音" : c.direct ? "私聊" : "公开频道")}
+                    {draft ? "草稿 · " + draft : unread(c) > 0 && unread(c) === c.threadUnread ? "子讨论有新消息" : chatEmojiText(c.preview || "") || (c.muted ? "消息已静音" : c.direct ? "私聊" : "公开频道")}
                   </span>{unread(c) > 0 && <b aria-label={unread(c) + " 条未读"}>{unread(c) > 99 ? "99+" : unread(c)}</b>}</span>
                 </span>
               </button>;

@@ -657,7 +657,9 @@ async function verifyDesktopIconChanges() {
   const {LinDoAppIconPage:IconControls}=load('ui/LinDoAppIcon')
   const manifest=JSON.parse(fs.readFileSync(path.join(root,'../../../../AppScope/app.json5'),'utf8')).app
   const names=manifest.alternateIcons.map(icon=>icon.name)
-  assert.equal(new Set(names).size,18)
+  assert.equal(new Set(names).size,23)
+  assert.deepEqual(names.slice(0,4),['lin_amber','lin_ceramic','lin_sunset','lin_champagne'])
+  assert.ok(names.includes('happy_system'))
   for (const icon of manifest.alternateIcons) {
     const dir=path.join(root,'../../../../AppScope/resources/base/media')
     const layer=JSON.parse(fs.readFileSync(path.join(dir,icon.icon.replace('$media:','')+'.json'),'utf8'))['layered-image']
@@ -684,33 +686,36 @@ async function verifyDesktopIconChanges() {
     assert.ok(name==='' || names.includes(name))
     active=name
   }
-  const page=Object.assign(new IconControls(),{supportsDesktopIcons:true,currentArtwork:'happy',currentBg:'system',
-    draftArtwork:'wink',draftBg:'black',onToast:noop,onApplyIcon:(art,bg)=>{
+  const page=Object.assign(new IconControls(),{supportsDesktopIcons:true,currentArtwork:'lin_auto',currentBg:'system',
+    draftArtwork:'lin_ceramic',draftBg:'system',onToast:noop,onApplyIcon:(art,bg)=>{
       applied.push(art+'_'+bg)
       page.currentArtwork=art
       page.currentBg=bg
     }})
   await page.loadDesktopIcon()
   await Promise.all([page.handleApply(),page.handleApply()])
-  assert.deepEqual(calls,['wink_black'])
+  assert.deepEqual(calls,['lin_ceramic'])
+  assert.equal(page.desktopIconName,'lin_ceramic')
+  assert.deepEqual(applied,['lin_ceramic_system'])
+  page.draftArtwork='wink';page.draftBg='black'
+  await page.handleApply()
   assert.equal(page.desktopIconName,'wink_black')
-  assert.deepEqual(applied,['wink_black'])
   fail=true
   page.draftArtwork='classic';page.draftBg='amber'
   await page.handleApply()
   assert.equal(page.desktopIconName,'wink_black')
-  assert.equal(applied.length,1)
+  assert.equal(applied.length,2)
   fail=false
-  page.draftArtwork='happy';page.draftBg='system'
+  page.draftArtwork='lin_auto';page.draftBg='system'
   await page.handleApply()
   assert.equal(page.desktopIconName,'')
-  assert.equal(applied.at(-1),'happy_system')
+  assert.equal(applied.at(-1),'lin_auto_system')
   supported=false
   page.supportsDesktopIcons=false
   page.draftArtwork='classic';page.draftBg='amber'
   await page.handleApply()
   assert.equal(applied.at(-1),'classic_amber')
-  assert.deepEqual(calls,['wink_black','classic_amber',''])
+  assert.deepEqual(calls,['lin_ceramic','wink_black','classic_amber',''])
   Report('desktop_icons',{alternates:names.length,selection:true,restore:true,inFlight:true,failure:true,legacy:true})
 }
 
@@ -3521,6 +3526,90 @@ async function verifySessionStabilityAndCoreGovernance() {
         assert.equal(cookieWrites.some((w) => w.spec.startsWith('_t=')), false)
         assert.ok(cookieJar.includes('_t=keep_harmony_t'))
         assert.equal(cookieJar.includes('cf_clearance='), false)
+      }
+
+      // Brand v4 one-time PreferencesStore app icon migration (3 paths: legacy default, post-migration revert, custom icon)
+      {
+        const { PreferenceBackend } = load('core/storage/PreferenceBackend')
+        const { PreferencesStore } = load('core/storage/PreferencesStore')
+        const prevPref = PreferenceBackend.pref
+        const makeMockPref = (initial) => {
+          const kv = new Map(Object.entries(initial))
+          return {
+            kv,
+            getSync: (k, def) => (kv.has(k) ? kv.get(k) : def),
+            putSync: (k, v) => { kv.set(k, v) },
+            flushSync: () => {},
+          }
+        }
+        try {
+          // Path 1: Untouched legacy default ('happy' + 'system', unmigrated) -> migrates to 'lin_auto'
+          const pref1 = makeMockPref({ app_icon_artwork_v1: 'happy', app_icon_bg_v1: 'system' })
+          PreferenceBackend.pref = pref1
+          const snap1 = PreferencesStore.loadPreferences()
+          assert.equal(snap1.appIconArtwork, 'lin_auto')
+          assert.equal(snap1.appIconBg, 'system')
+          assert.equal(pref1.kv.get('app_icon_v4_migrated_v1'), true)
+
+          // Path 2: After migration, user explicitly picks back 'happy' + 'system' -> must NOT bounce back
+          pref1.kv.set('app_icon_artwork_v1', 'happy')
+          pref1.kv.set('app_icon_bg_v1', 'system')
+          const snap2 = PreferencesStore.loadPreferences()
+          assert.equal(snap2.appIconArtwork, 'happy')
+          assert.equal(snap2.appIconBg, 'system')
+
+          // Path 3: User with custom icon ('wink' + 'amber', unmigrated) -> preserved untouched
+          const pref3 = makeMockPref({ app_icon_artwork_v1: 'wink', app_icon_bg_v1: 'amber' })
+          PreferenceBackend.pref = pref3
+          const snap3 = PreferencesStore.loadPreferences()
+          assert.equal(snap3.appIconArtwork, 'wink')
+          assert.equal(snap3.appIconBg, 'amber')
+          assert.equal(pref3.kv.get('app_icon_v4_migrated_v1'), true)
+        } finally {
+          PreferenceBackend.pref = prevPref
+        }
+      }
+
+      // ProfileTabView 2-row badge strip budget respects earnedCount > 1 and floor scale >= 1.0
+      {
+        const { ProfileTabView } = load('pages/ProfileTabView')
+        const badges = Array.from({ length: 12 }, (_, idx) => ({
+          id: idx + 1,
+          name: idx % 2 === 0 ? ('社区长期活跃勋章' + String(idx + 1)) : ('Badge ' + String(idx + 1)),
+          earnedCount: idx === 0 ? 15 : 1,
+        }))
+        const pv = Object.assign(new ProfileTabView(), {
+          windowWidthVp: 320,
+          fontScale: 0.85,
+          userBadges: badges,
+        })
+        const picked = pv.badgePreviewStrip()
+        assert.ok(picked.length >= 1 && picked.length < badges.length, `expected 2-row truncation, got ${picked.length}`)
+        assert.ok(
+          pv.estimateBadgeChipWidthVp('测试', 15) > pv.estimateBadgeChipWidthVp('测试', 1),
+          'earnedCount > 1 must add width budget'
+        )
+      }
+
+      // MessagesTabView inline chat state reset & PM notification routes directly to inline PM tab
+      {
+        const { MessagesTabView } = load('pages/MessagesTabView')
+        const switchedTabs = []
+        const mv = Object.assign(new MessagesTabView(), {
+          isLoggedIn: true,
+          subTab: 'chat',
+          pmInitialized: true,
+          chatDirectoryLoading: true,
+          chatDirectoryFailed: true,
+          onSelectSubTab: (t) => switchedTabs.push(t),
+          onMarkNotificationRead: () => {},
+        })
+        mv.switchToSubTab('notifications')
+        assert.equal(mv.chatDirectoryLoading, false)
+        assert.equal(mv.chatDirectoryFailed, false)
+        mv.handleNotificationTap({ id: 9, read: true, notificationType: 16, topicId: 0, badgeId: 0, chatChannelId: 0, actorUsername: '' })
+        assert.equal(mv.subTab, 'pm')
+        assert.deepEqual(switchedTabs, ['notifications', 'pm'])
       }
     }
 

@@ -3,6 +3,7 @@ import {
   DESKTOP_ICON_ARTWORKS,
   DESKTOP_ICON_BACKGROUNDS,
   parseDesktopAppIcon,
+  resolveDesktopArtworkBaseUrl,
   resolveDesktopIconBackgroundHex,
   resolveDisplayedDesktopArtwork,
   type DesktopIconArtworkSpec,
@@ -16,6 +17,7 @@ export const AppIconArtworkImg: React.FC<{
   className?: string;
   style?: React.CSSProperties;
   respectHideMascot?: boolean;
+  isDark?: boolean;
 }> = ({
   artwork,
   sizePx,
@@ -23,17 +25,25 @@ export const AppIconArtworkImg: React.FC<{
   className = "",
   style,
   respectHideMascot = true,
+  isDark,
 }) => {
-  const { hideMascot } = useUiVisualMode();
+  const { hideMascot, isDark: contextDark } = useUiVisualMode();
   const effective = respectHideMascot
     ? resolveDisplayedDesktopArtwork(artwork, hideMascot)
     : artwork;
+  const resolvedDark =
+    isDark ??
+    contextDark ??
+    (typeof document !== "undefined"
+      ? document.documentElement.classList.contains("dark")
+      : true);
+  const resolvedBaseUrl = resolveDesktopArtworkBaseUrl(effective, resolvedDark);
   const label = alt ?? effective.description;
 
   if (!effective.expressionUrl) {
     return (
       <img
-        src={effective.baseUrl}
+        src={resolvedBaseUrl}
         width={sizePx}
         height={sizePx}
         alt={label}
@@ -50,7 +60,7 @@ export const AppIconArtworkImg: React.FC<{
       style={{ width: sizePx, height: sizePx, ...style }}
     >
       <img
-        src={effective.baseUrl}
+        src={resolvedBaseUrl}
         width={sizePx}
         height={sizePx}
         alt={label}
@@ -87,6 +97,22 @@ export const AppIconTile: React.FC<{
   const effective = respectHideMascot
     ? resolveDisplayedDesktopArtwork(parsed.artwork, hideMascot)
     : parsed.artwork;
+  if (effective.fullBleed && !lightweight) {
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[22.5%] ${className}`}
+        style={{ width: sizePx, height: sizePx }}
+      >
+        <AppIconArtworkImg
+          artwork={effective}
+          sizePx={sizePx}
+          alt={effective.description}
+          respectHideMascot={respectHideMascot}
+          isDark={systemDark}
+        />
+      </span>
+    );
+  }
   const bg = lightweight
     ? "var(--subtle-surface)"
     : resolveDesktopIconBackgroundHex(parsed.background, systemDark);
@@ -116,6 +142,7 @@ export const AppIconTile: React.FC<{
         sizePx={innerSize}
         alt={effective.description}
         respectHideMascot={respectHideMascot}
+        isDark={systemDark}
       />
     </span>
   );
@@ -153,7 +180,7 @@ export const AppIconPickerPanel: React.FC<{
                 : artwork.backgrounds.includes(parsed.background)
                   ? parsed.background
                   : artwork.preferredBackground;
-            const choiceKey = `${artwork.id}_${targetBg}`;
+            const choiceKey = artwork.fixedKey ?? `${artwork.id}_${targetBg}`;
 
             return (
               <button
@@ -198,54 +225,56 @@ export const AppIconPickerPanel: React.FC<{
         </div>
       </div>
 
-      <div>
-        <div
-          className="mb-2 text-[12px] font-semibold"
-          style={{ color: "var(--ink-secondary)" }}
-        >
-          底色
-        </div>
-        <div
-          role="radiogroup"
-          aria-label="选择应用图标底色"
-          className="flex flex-wrap items-center gap-2"
-        >
-          {parsed.artwork.backgrounds.map((bgId) => {
-            const bgSpec = DESKTOP_ICON_BACKGROUNDS[bgId];
-            const isSelected = parsed.background === bgId;
-            const swatchHex = resolveDesktopIconBackgroundHex(bgId, systemDark);
-            return (
-              <button
-                key={bgId}
-                type="button"
-                role="radio"
-                aria-checked={isSelected}
-                onClick={() => onSelect(`${parsed.artwork.id}_${bgId}`)}
-                className="lindo-interactive flex items-center gap-2 rounded-full px-2.5 py-1.5 text-[12px] transition-colors"
-                style={{
-                  backgroundColor: isSelected
-                    ? "var(--tonal-pill)"
-                    : "var(--subtle-surface)",
-                  color: isSelected ? "var(--ink-primary)" : "var(--ink-secondary)",
-                  fontWeight: isSelected ? 600 : 400,
-                  border: isSelected
-                    ? "1px solid var(--accent)"
-                    : "0.5px solid var(--hairline)",
-                }}
-              >
-                <span
-                  className="h-[16px] w-[16px] shrink-0 rounded-full"
+      {parsed.artwork.backgrounds.length > 0 && (
+        <div>
+          <div
+            className="mb-2 text-[12px] font-semibold"
+            style={{ color: "var(--ink-secondary)" }}
+          >
+            底色
+          </div>
+          <div
+            role="radiogroup"
+            aria-label="选择应用图标底色"
+            className="flex flex-wrap items-center gap-2"
+          >
+            {parsed.artwork.backgrounds.map((bgId) => {
+              const bgSpec = DESKTOP_ICON_BACKGROUNDS[bgId];
+              const isSelected = parsed.background === bgId;
+              const swatchHex = resolveDesktopIconBackgroundHex(bgId, systemDark);
+              return (
+                <button
+                  key={bgId}
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
+                  onClick={() => onSelect(`${parsed.artwork.id}_${bgId}`)}
+                  className="lindo-interactive flex items-center gap-2 rounded-full px-2.5 py-1.5 text-[12px] transition-colors"
                   style={{
-                    backgroundColor: swatchHex,
-                    border: "1px solid rgba(128, 128, 128, 0.38)",
+                    backgroundColor: isSelected
+                      ? "var(--tonal-pill)"
+                      : "var(--subtle-surface)",
+                    color: isSelected ? "var(--ink-primary)" : "var(--ink-secondary)",
+                    fontWeight: isSelected ? 600 : 400,
+                    border: isSelected
+                      ? "1px solid var(--accent)"
+                      : "0.5px solid var(--hairline)",
                   }}
-                />
-                <span>{bgSpec.label}</span>
-              </button>
-            );
-          })}
+                >
+                  <span
+                    className="h-[16px] w-[16px] shrink-0 rounded-full"
+                    style={{
+                      backgroundColor: swatchHex,
+                      border: "1px solid rgba(128, 128, 128, 0.38)",
+                    }}
+                  />
+                  <span>{bgSpec.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
 
       {errorMessage ? (
         <div className="text-[12px]" style={{ color: "var(--danger, #e5484d)" }}>

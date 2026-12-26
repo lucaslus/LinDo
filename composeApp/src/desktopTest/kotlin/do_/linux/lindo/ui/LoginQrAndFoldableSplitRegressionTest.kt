@@ -292,8 +292,9 @@ class LoginQrAndFoldableSplitRegressionTest {
             edt { onNodeWithText("登录").performClick() }
             assertGuideSheetWithThreeOptionsAndDismiss()
 
-            // 5. Profile "账号管理" with 0 saved accounts -> opens GuideSheet
-            edt { onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(1) }
+            // 5. Profile -> 「账号与社区」 -> "账号管理" with 0 saved accounts -> opens GuideSheet
+            waitForText("账号与社区")
+            edt { onNodeWithText("账号与社区").performClick() }
             waitForText("账号管理")
             edt { onNodeWithText("账号管理").performScrollTo().performClick() }
             assertGuideSheetWithThreeOptionsAndDismiss()
@@ -307,7 +308,7 @@ class LoginQrAndFoldableSplitRegressionTest {
                 onAllNodesWithText("生成登录码").assertCountEquals(0)
             }
             assertTrue(openedWebUrls.isEmpty())
-            edt { onNodeWithContentDescription("返回").performClick() }
+            edt { onAllNodesWithContentDescription("返回").onLast().performClick() }
             waitForTextGone("确认登录")
         }
 
@@ -340,10 +341,11 @@ class LoginQrAndFoldableSplitRegressionTest {
             setContent { LinDoApp(systemAnimationsEnabled = false) }
             waitForText("折叠屏沉浸阅读测试主帖")
 
-            // Entry 1: Profile -> 登录二维码
+            // Entry 1: Profile -> 账号与社区 -> 登录二维码
             edt { onNodeWithText("我的").performClick() }
             waitForText("@lucas")
-            edt { onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(1) }
+            waitForText("账号与社区")
+            edt { onNodeWithText("账号与社区").performClick() }
             waitForText("登录二维码")
             edt { onNodeWithText("登录二维码").performScrollTo().performClick() }
 
@@ -357,7 +359,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             }
             waitForText("已复制口令")
 
-            edt { onNodeWithContentDescription("返回").performClick() }
+            edt { onAllNodesWithContentDescription("返回").onLast().performClick() }
             waitForTextGone("重新生成")
 
             // Entry 2: Account Management -> 登录二维码
@@ -369,7 +371,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             edt {
                 onNodeWithText("复制登录口令").assertIsDisplayed()
                 onAllNodesWithText("确认登录").assertCountEquals(0)
-                onNodeWithContentDescription("返回").performClick()
+                onAllNodesWithContentDescription("返回").onLast().performClick()
             }
             waitForTextGone("重新生成")
 
@@ -413,7 +415,8 @@ class LoginQrAndFoldableSplitRegressionTest {
             waitForText("折叠屏沉浸阅读测试主帖")
             edt { onNodeWithText("我的").performClick() }
             waitForText("@lucas")
-            edt { onAllNodes(hasScrollToIndexAction()).onFirst().performScrollToIndex(1) }
+            waitForText("账号与社区")
+            edt { onNodeWithText("账号与社区").performClick() }
             waitForText("登录二维码")
             edt { onNodeWithText("登录二维码").performScrollTo().performClick() }
             waitForText("需要先完成站点安全确认后才能生成登录二维码")
@@ -862,7 +865,7 @@ class LoginQrAndFoldableSplitRegressionTest {
         waitForText("折叠屏沉浸阅读测试主帖")
         edt { onNodeWithText("我的").performClick() }
         waitForText("收藏")
-        val marker = do_.linux.lindo.core.copy.LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text
+        val marker = do_.linux.lindo.core.copy.LinDoAuthCopy.LOGOUT_CURRENT_ACCOUNT.text
         edt { onAllNodes(hasScrollToNodeAction()).onFirst().performScrollToNode(hasText(marker)) }
         waitForText(marker)
         waitForIdle()
@@ -983,9 +986,7 @@ class LoginQrAndFoldableSplitRegressionTest {
                     tap("消息")
                     tap("私信")
                     waitForText("私信测试会话主题")
-                    edt { onNodeWithContentDescription("管理私信").performClick() }
-                    waitForContentDescription("已归档")
-                    edt { onNodeWithContentDescription("已归档").performClick() }
+                    edt { onNodeWithTag("messages_pm_filter_archive").performClick() }
                 }
                 else -> {
                     tap("我的")
@@ -998,7 +999,7 @@ class LoginQrAndFoldableSplitRegressionTest {
                             waitUntil(timeoutMillis = 5_000L) { "/search.json" in reads }
                         }
                         ReturnList.ACTIVITY -> { tap("活动"); tap("我的回复") }
-                        ReturnList.FOLLOW -> { tap("关注与粉丝"); tap("同好动态") }
+                        ReturnList.FOLLOW -> { tap("账号与社区"); tap("关注与粉丝"); tap("同好动态") }
                         ReturnList.DRAFT -> tap("草稿")
                         else -> error("Unexpected profile entry")
                     }
@@ -1034,10 +1035,7 @@ class LoginQrAndFoldableSplitRegressionTest {
             savePreview("$name-detail")
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
             if (screen == ReturnList.DRAFT) {
-                waitForText("保存草稿？")
-                savePreview("draft-save")
-                tap("保存")
-                waitForTextGone("保存草稿？")
+                // Silent instant auto-save on close (no blocking "保存草稿？" modal)
                 waitForIdle()
                 if (edt { onAllNodesWithText("草稿箱").fetchSemanticsNodes().isEmpty() }) {
                     assertTrue(edt { BackNavigationBridge.dispatchBack() })
@@ -1310,9 +1308,10 @@ class LoginQrAndFoldableSplitRegressionTest {
             waitForText("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
             edt { onNodeWithContentDescription("返回").performClick() }
             waitForText("私信测试会话主题")
-            waitForContentDescription("管理私信")
             waitForContentDescription("写私信")
-            edt { onAllNodesWithText("管理私信").assertCountEquals(0) }
+            waitForContentDescription("刷新私信")
+            waitForContentDescription("归档私信")
+            edt { onAllNodesWithContentDescription("管理私信").assertCountEquals(0) }
             savePreview("private-inbox")
 
             val inboxReads = reads.size
@@ -1323,52 +1322,41 @@ class LoginQrAndFoldableSplitRegressionTest {
             waitForTextGone("写私信")
             assertEquals(inboxReads, reads.size, "Opening the writer must not refresh the inbox")
 
-            // 3. Open 「管理私信」 sheet -> open PM topic -> Back restores sheet -> Back returns to Messages
-            edt { onNodeWithContentDescription("管理私信").performClick() }
-            waitForText(do_.linux.lindo.core.copy.LinDoMessagesCopy.PM_SHEET_TITLE.text)
-            waitUntil(timeoutMillis = 5_000L) {
-                edt { onAllNodesWithText("私信测试会话主题").fetchSemanticsNodes().size >= 2 }
-            }
-            waitForContentDescription("归档私信")
-            savePreview("private-manage")
-            assertEquals(inboxReads, reads.size, "Management should reuse the signed-in inbox")
-            for ((box, suffix) in listOf("新消息" to "-new", "未读" to "-unread", "归档" to "-archive")) {
+            // 3. Inline PM filter pills (新消息 / 未读 / 已归档) work directly inside 私信 tab without a separate management sheet
+            for ((tag, suffix) in listOf(
+                "messages_pm_filter_new" to "-new",
+                "messages_pm_filter_unread" to "-unread",
+                "messages_pm_filter_archive" to "-archive"
+            )) {
                 val before = reads.size
-                edt {
-                    if (box == "归档") onNodeWithContentDescription("已归档").performClick()
-                    else onNodeWithText(box).performClick()
-                }
+                edt { onNodeWithTag(tag).performClick() }
                 waitUntil(timeoutMillis = 5_000L) {
-                    edt { onAllNodesWithText("私信测试会话主题").fetchSemanticsNodes().size >= 2 }
+                    reads.drop(before).contains("/topics/private-messages$suffix/lucas.json")
                 }
+                waitForText("私信测试会话主题")
                 assertEquals(listOf("/topics/private-messages$suffix/lucas.json"), reads.drop(before))
             }
             waitForContentDescription("移回收件箱")
             val beforeWrite = reads.size
-            edt { onAllNodesWithContentDescription("写私信").onLast().performClick() }
+            edt { onNodeWithContentDescription("写私信").performClick() }
             waitForText("写私信")
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
             waitForContentDescription("移回收件箱")
             assertEquals(beforeWrite, reads.size, "Cancel should preserve the archive without a second GET")
-            edt { onAllNodesWithText("私信测试会话主题").onLast().performClick() }
+            edt { onNodeWithText("私信测试会话主题").performClick() }
             waitForText("这是用于验证宽屏分栏与沉浸阅读收折控制的正文内容。", substring = true)
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
             waitForContentDescription("移回收件箱")
             assertEquals(beforeWrite, reads.size, "Returning from the reader should reuse the archive")
-            assertTrue(edt { BackNavigationBridge.dispatchBack() })
-            waitForTextGone("已归档")
-            waitForText("私信测试会话主题")
 
             // 4. Back from Messages tab returns to Home
             assertTrue(edt { BackNavigationBridge.dispatchBack() })
             waitForText("折叠屏沉浸阅读测试主帖")
 
-            // 5. Profile Settings must NOT show the removed browser-environment reset rows
+            // 5. Profile -> 「网络与系统」 must show Diagnostics and NOT show removed browser-environment reset rows
             edt { onNodeWithText("我的").performClick() }
-            edt {
-                onAllNodes(hasScrollToNodeAction()).onFirst()
-                    .performScrollToNode(hasText(do_.linux.lindo.core.copy.LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text))
-            }
+            waitForText("网络与系统")
+            edt { onNodeWithText("网络与系统").performClick() }
             waitForText(do_.linux.lindo.core.copy.LinDoMessagesCopy.DIAGNOSTICS_SHEET_TITLE.text)
             edt {
                 onAllNodesWithText("重置网页环境（保留登录）").assertCountEquals(0)

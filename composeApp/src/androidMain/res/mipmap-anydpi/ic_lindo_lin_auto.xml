@@ -1,0 +1,4 @@
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/ic_lindo_lin_auto_bg"/>
+    <item android:drawable="@drawable/ic_lindo_lin_auto_fg"/>
+</layer-list>

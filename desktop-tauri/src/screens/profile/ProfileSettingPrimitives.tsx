@@ -35,10 +35,10 @@ export const SettingsGroupEntryRow: React.FC<{
   groupKey: string;
   icon: React.ReactNode;
   title: string;
-  summary: string;
+  summary?: string;
   hideDivider?: boolean;
   onClick: () => void;
-}> = ({ groupKey, icon, title, summary, hideDivider = false, onClick }) => (
+}> = ({ groupKey, icon, title, summary = "", hideDivider = false, onClick }) => (
   <div data-settings-group={groupKey}>
     <button
       type="button"
@@ -47,15 +47,12 @@ export const SettingsGroupEntryRow: React.FC<{
       className="lindo-interactive lindo-menu-entry-row flex min-h-[54px] w-full items-center justify-between gap-3 px-5 py-3 text-left cursor-pointer"
     >
       <span
-        className="flex min-w-0 flex-1 items-center gap-3 text-[15px] font-semibold"
+        className="flex min-w-0 flex-1 items-center gap-3.5 text-[15px] font-semibold"
         style={{ color: "var(--ink-primary)" }}
       >
         <span
-          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[8px]"
-          style={{
-            backgroundColor: "var(--subtle-surface)",
-            color: "var(--ink-secondary)",
-          }}
+          className="inline-flex shrink-0 items-center justify-center"
+          style={{ color: "var(--ink-secondary)" }}
         >
           {icon}
         </span>
@@ -70,7 +67,7 @@ export const SettingsGroupEntryRow: React.FC<{
       </span>
     </button>
     {!hideDivider && (
-      <div className="ml-[64px] mr-5 h-[0.5px]" style={{ backgroundColor: "var(--hairline)" }} />
+      <div className="ml-[52px] mr-5 h-[0.5px]" style={{ backgroundColor: "var(--hairline)" }} />
     )}
   </div>
 );
@@ -186,13 +183,12 @@ export const ExpandableSetting: React.FC<{
                 e.stopPropagation();
                 setInfoOpen((v) => !v);
               }}
-              className="lindo-interactive inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full cursor-pointer"
+              className="lindo-interactive inline-flex h-6 w-6 shrink-0 items-center justify-center cursor-pointer"
               style={{
                 color: infoOpen ? "var(--active-chip-text)" : "var(--ink-tertiary)",
-                backgroundColor: infoOpen ? "var(--active-chip-bg)" : "transparent",
               }}
             >
-              <LinDoIcons.InfoCircle size={13.5} />
+              <LinDoIcons.InfoCircle size={14.5} />
             </button>
           </div>
           {trailing}

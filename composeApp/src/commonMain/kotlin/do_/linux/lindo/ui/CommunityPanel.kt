@@ -264,12 +264,29 @@ internal class CommunityPanelState(val owner: String) {
         }
     }
     var writing by mutableStateOf(false)
+    private var returnToMessagesOnClose by mutableStateOf(false)
     fun back() {
         if (writing) return
-        if (channel != null) channel = null else page = null
+        if (channel != null) {
+            channel = null
+            if (returnToMessagesOnClose) {
+                returnToMessagesOnClose = false
+                page = null
+            }
+        } else {
+            returnToMessagesOnClose = false
+            page = null
+        }
+    }
+
+    fun openRoomFromMessagesTab(channelId: Int) {
+        returnToMessagesOnClose = true
+        channel = channelId
+        page = CommunityPage.CHAT
     }
 
     fun openDirectChannel(row: ChatChannel) {
+        returnToMessagesOnClose = true
         val existing = channels.orEmpty()
         channels = listOf(row) + existing.filterNot { it.id == row.id }
         channel = row.id
@@ -284,6 +301,7 @@ internal class CommunityPanelState(val owner: String) {
             url == CommunityPage.WIKI.web -> CommunityPage.WIKI
             else -> return false
         }
+        returnToMessagesOnClose = false
         channel = chat?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it > 0 }
         page = target
         return true

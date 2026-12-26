@@ -38,6 +38,7 @@ import { channelRows } from "../lib/communityTools";
 import { publishForumBadges, subscribeForumBadges } from "../lib/notifications/forumBadges";
 import { fetchUserBadges } from "../lib/topics/api";
 import { ProfileSettingsView } from "../screens/ProfileScreen";
+import { ProfileBadgesTwoRow, pickTwoRowBadges } from "../screens/profile/ProfileBadgesTwoRow";
 import { PublicUserCardModal } from "../screens/UserAndMediaModals";
 import { SiteBadgesModal } from "../screens/UpdateNotice";
 import { classifyNotificationCategory, notificationFallbackVerb, resolveNotificationCornerIcon } from "../screens/sharedUi";
@@ -832,5 +833,77 @@ describe("我的页面", () => {
       unsubBad();
       unsubGood();
     }
+  });
+
+  it("ProfileBadgesTwoRow keeps 0-badge fallback, truncates to 2 rows, and fires inspect/open-all callbacks", () => {
+    const inspected: GrantedBadge[] = [];
+    let openedAll = 0;
+
+    // 1. 0 badges -> single [徽章 >] fallback pill
+    let container = mountElement(
+      React.createElement(ProfileBadgesTwoRow, {
+        badges: [],
+        onInspectBadge: (badge: GrantedBadge) => inspected.push(badge),
+        onOpenAll: () => {
+          openedAll += 1;
+        },
+      }),
+    );
+    const emptyAllBtn = container.querySelector(
+      '[data-testid="profile-badges-all-btn"]',
+    ) as HTMLButtonElement | null;
+    expect(emptyAllBtn).not.toBeNull();
+    expect(emptyAllBtn?.textContent).toContain("徽章");
+    act(() => {
+      emptyAllBtn?.click();
+    });
+    expect(openedAll).toBe(1);
+    unmountActive();
+
+    // 2. Pure 2-row budget check across narrow width & large font scale
+    const manyBadges: GrantedBadge[] = Array.from({ length: 12 }, (_, idx) => ({
+      id: idx + 1,
+      name: idx % 2 === 0 ? `社区荣誉徽章编号${idx + 1}` : `Badge ${idx + 1}`,
+      description: "",
+      icon: "award",
+      imageUrl: "",
+      badgeTypeId: (idx % 3) + 1,
+      badgeGroupingId: 1,
+      count: idx === 0 ? 3 : 1,
+      grantedAt: "2026-01-01T00:00:00Z",
+    }));
+    const narrowPicked = pickTwoRowBadges(manyBadges, 240, manyBadges.length, 1.28);
+    expect(narrowPicked.length).toBeGreaterThanOrEqual(1);
+    expect(narrowPicked.length).toBeLessThan(manyBadges.length);
+
+    // 3. Render with badges -> click badge invokes onInspectBadge, click total pill invokes onOpenAll
+    container = mountElement(
+      React.createElement(ProfileBadgesTwoRow, {
+        badges: manyBadges,
+        onInspectBadge: (badge: GrantedBadge) => inspected.push(badge),
+        onOpenAll: () => {
+          openedAll += 1;
+        },
+      }),
+    );
+    const totalBtn = container.querySelector(
+      '[data-testid="profile-badges-all-btn"]',
+    ) as HTMLButtonElement | null;
+    expect(totalBtn).not.toBeNull();
+    expect(totalBtn?.textContent).toContain("全部 12 枚");
+    expect(totalBtn?.className).toContain("whitespace-nowrap");
+
+    const badgeBtns = Array.from(container.querySelectorAll("button")).filter(
+      (btn) => btn !== totalBtn,
+    );
+    expect(badgeBtns.length).toBeGreaterThanOrEqual(1);
+    expect(badgeBtns.length).toBeLessThanOrEqual(manyBadges.length);
+
+    act(() => {
+      badgeBtns[0].click();
+      totalBtn?.click();
+    });
+    expect(inspected.map((b) => b.id)).toEqual([1]);
+    expect(openedAll).toBe(2);
   });
 });

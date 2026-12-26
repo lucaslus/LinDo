@@ -1,6 +1,7 @@
 package do_.linux.lindo.ui
 
 import do_.linux.lindo.ui.home.*
+import do_.linux.lindo.ui.navigation.LinDoRefreshActionIcon
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,7 +47,10 @@ internal data class PrivateMailboxStart(
 internal fun PrivateMessageActions(
     onWrite: () -> Unit,
     onManage: (() -> Unit)? = null,
-    manageEnabled: Boolean = true
+    manageEnabled: Boolean = true,
+    onRefresh: (() -> Unit)? = null,
+    isRefreshing: Boolean = false,
+    failed: Boolean = false
 ) {
     val palette = LocalPalette.current
     if (onManage != null) {
@@ -59,6 +63,18 @@ internal fun PrivateMessageActions(
     }
     IconButton(onClick = onWrite) {
         Icon(LinDoIcons.Edit, LinDoMessagesCopy.PM_WRITE_ACTION.text, Modifier.size(20.dp), palette.activeChipText)
+    }
+    if (onRefresh != null) {
+        IconButton(onClick = onRefresh, enabled = !isRefreshing) {
+            LinDoRefreshActionIcon(
+                isRefreshing = isRefreshing,
+                contentDescription = "刷新私信",
+                size = 18.dp,
+                tint = if (!isRefreshing) palette.inkSecondary else palette.inkTertiary,
+                refreshingTint = palette.brandGold,
+                failed = failed
+            )
+        }
     }
 }
 

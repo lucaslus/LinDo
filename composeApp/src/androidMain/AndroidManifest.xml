@@ -40,8 +40,8 @@
         android:fullBackupContent="@xml/backup_rules"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:networkSecurityConfig="@xml/network_security_config"
-        android:icon="@mipmap/ic_lindo_happy_system"
-        android:roundIcon="@mipmap/ic_lindo_happy_system"
+        android:icon="@mipmap/ic_lindo_lin_auto"
+        android:roundIcon="@mipmap/ic_lindo_lin_auto"
         android:label="${appLabel}"
         android:supportsRtl="true"
         android:usesCleartextTraffic="false"
@@ -110,6 +110,47 @@
         </activity>
 
         <!-- Only one launcher alias is enabled. Deep links continue to target MainActivity. -->
+        <activity-alias android:name=".LauncherIcon_lin_auto"
+            android:targetActivity=".MainActivity" android:enabled="true"
+            android:exported="true" android:icon="@mipmap/ic_lindo_lin_auto">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_lin_amber"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_lin_amber">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_lin_ceramic"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_lin_ceramic">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_lin_sunset"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_lin_sunset">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias android:name=".LauncherIcon_lin_champagne"
+            android:targetActivity=".MainActivity" android:enabled="false"
+            android:exported="true" android:icon="@mipmap/ic_lindo_lin_champagne">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity-alias>
+
         <activity-alias
             android:name=".LauncherIcon_happy_white"
             android:targetActivity=".MainActivity"
@@ -266,7 +307,7 @@
             </intent-filter>
         </activity-alias>
         <activity-alias android:name=".LauncherIcon_happy_system"
-            android:targetActivity=".MainActivity" android:enabled="true"
+            android:targetActivity=".MainActivity" android:enabled="false"
             android:exported="true" android:icon="@mipmap/ic_lindo_happy_system">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

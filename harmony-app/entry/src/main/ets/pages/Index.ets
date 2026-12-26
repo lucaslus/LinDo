@@ -231,7 +231,7 @@ struct Index {
   @State private parsedNavOrder: NavigationItemKey[] = parseNavOrder('HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
   @State private discoverSectionOrderCsv: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
   @State private parsedDiscoverSectionOrder: DiscoverSectionKey[] = parseDiscoverSectionOrder('HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
-  @State private appIconArtwork: AppIconArtworkKey = 'happy';
+  @State private appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @State private appIconBg: AppIconBgKey = 'system';
   @State private echRoutingMode: string = 'ech_force_direct';
   @State private echActiveRouteLabel: string = '';
@@ -1149,13 +1149,10 @@ struct Index {
       if (BackNavigationBridge.tryDispatchAtLayer(52)) {
         return true;
       }
-      if (this.nativeChatChannelId > 0) {
-        this.nativeChatChannelId = 0;
-        this.nativeChatPeerHint = '';
-        return true;
-      }
       this.showNativeChatPanel = false;
+      this.nativeChatChannelId = 0;
       this.nativeChatPeerHint = '';
+      this.chatNudgeSignal += 1;
       return true;
     }
     if (this.communityDirectoryMode !== 'none') {
@@ -2029,11 +2026,15 @@ struct Index {
         this.chatPollFailureStreak = 0;
         this.chatPollNextAllowedMs = 0;
         this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
-        if (this.showNativeChatPanel) {
+        if (this.isChatViewActive()) {
           this.chatNudgeSignal += 1;
         }
       }
     });
+  }
+
+  private isChatViewActive(): boolean {
+    return this.showNativeChatPanel || (this.activeTab === 'messages' && this.messagesSubTab === 'chat');
   }
 
   private countUnreadPmTopicsInInbox(): number {
@@ -2085,8 +2086,8 @@ struct Index {
       nextUser.allUnreadNotificationsCount = totalEffective;
       nextUser.unreadPrivateMessages = resolvedPmUnread;
       this.currentUser = nextUser;
-      if (totalEffective > prevEffective && this.showNativeChatPanel) {
-        if (this.nativeChatChannelId > 0) {
+      if (totalEffective > prevEffective && this.isChatViewActive()) {
+        if (this.showNativeChatPanel && this.nativeChatChannelId > 0) {
           this.chatNudgeSignal += 1;
         } else {
           this.refreshDirectChatUnread();
@@ -4802,9 +4803,25 @@ struct Index {
       this.promptGuestLogin('登录后使用社区聊天');
       return;
     }
+    if (channelId <= 0) {
+      if (!this.isWideSplitLayout()) {
+        this.mobileShowingDetail = false;
+      }
+      this.communityDirectoryMode = 'none';
+      this.inspectUsername = '';
+      this.showGlobalSearch = false;
+      this.showPinnedTopicsSheet = false;
+      this.visitedMessagesTab = true;
+      this.activeTab = 'messages';
+      this.messagesSubTab = 'chat';
+      this.showNativeChatPanel = false;
+      this.nativeChatChannelId = 0;
+      this.nativeChatPeerHint = '';
+      return;
+    }
     this.chatPausedForTopic = false;
     this.nativeChatPeerHint = peerHint.trim();
-    this.nativeChatChannelId = channelId > 0 ? channelId : 0;
+    this.nativeChatChannelId = channelId;
     this.showNativeChatPanel = true;
   }
 
@@ -5758,11 +5775,16 @@ struct Index {
           topAvoidVp: this.topAvoidVp,
           bottomClearanceVp: this.shouldShowFloatingBottomNav() ? Math.max(96 + this.bottomAvoidVp, this.rootDockClearanceVp() + 20) : (this.bottomAvoidVp + 16),
           isLoggedIn: this.currentUser !== null,
+          currentUserId: this.currentUser !== null ? this.currentUser.id : 0,
           currentUsername: this.currentUser !== null ? this.currentUser.username : '',
+          windowWidthVp: this.windowWidthVp,
           isWideSplit: this.isWideSplitLayout(),
           isTabActive: this.activeTab === 'messages',
+          chatRoomOpen: this.showNativeChatPanel,
           selectedTopicId: this.isWideSplitLayout() ? this.activeTopicId : 0,
           chatUnreadCount: this.chatUnreadCount,
+          chatVerifyRestoreSignal: this.chatVerifyRestoreSignal,
+          chatNudgeSignal: this.chatNudgeSignal,
           globalUnreadCount: this.currentUser !== null ? this.currentUser.effectiveUnreadCount : 0,
           unreadPmCount: this.currentUser !== null ? this.currentUser.unreadPrivateMessages : 0,
           jumpSignal: this.messagesJumpSignal,
@@ -5791,10 +5813,12 @@ struct Index {
             this.promptGuestLogin('登录后查看通知、私信与聊天');
           },
           onSelectSubTab: (tab: MessagesViewTabKey) => {
-            if (tab !== 'chat') {
-              this.messagesSubTab = tab;
-              if (tab !== 'pm' || this.pmBox === 'inbox') {
-                this.resumeMessages(Date.now());
+            this.messagesSubTab = tab;
+            if (tab === 'notifications' || (tab === 'pm' && this.pmBox === 'inbox')) {
+              this.resumeMessages(Date.now());
+            } else if (tab === 'chat' && this.currentUser !== null) {
+              if (ChatRuntimeStore.hasFreshSnapshot(this.currentUser.username, 30000)) {
+                this.chatUnreadCount = ChatRuntimeStore.directUnreadCount();
               }
             }
           },
@@ -5845,12 +5869,28 @@ struct Index {
             this.markTopicNotificationsReadByFloor(pm.id, Math.max(1, targetFloor), true);
             this.openTopic(pm.id, targetFloor, true);
           },
+          onPmMoved: (topicId: number, _archived: boolean) => {
+            this.pmTopics = this.pmTopics.filter((item: TopicSummary) => item.id !== topicId);
+            this.reconcileUnreadFromPmInbox();
+          },
           onInspectUser: (uname: string) => {
             this.userCardPausedForTopic = false;
             this.inspectUsername = uname;
           },
           onOpenChatWeb: () => {
-            this.openChatChannel(0, 0);
+            this.messagesSubTab = 'chat';
+          },
+          onTriggerVerify: () => {
+            this.openWebModal('verify', LinDoCopy.WEB_MODAL_VERIFY_TITLE, 'https://linux.do/');
+          },
+          onChatUnreadChanged: (count: number) => {
+            if (this.currentUser !== null && ChatRuntimeStore.getOwner() === this.currentUser.username.trim().toLowerCase()) {
+              this.chatUnreadCount = count;
+              this.lastChatUnreadPollMs = ChatRuntimeStore.lastSnapshotAtMs;
+            }
+          },
+          onToast: (msg: string) => {
+            this.showToast(msg);
           },
           onSubOverlayChanged: (active: boolean) => {
             this.messagesSubOverlayActive = active;
@@ -6899,16 +6939,22 @@ struct Index {
             nudgeSignal: this.chatNudgeSignal,
             enableAnimations: this.enableAnimations,
             onChangeChannel: (nextChId: number) => {
-              this.nativeChatChannelId = nextChId;
               if (nextChId <= 0) {
+                this.showNativeChatPanel = false;
+                this.nativeChatChannelId = 0;
                 this.nativeChatPeerHint = '';
+                this.chatPausedForTopic = false;
+                this.chatNudgeSignal += 1;
+                return;
               }
+              this.nativeChatChannelId = nextChId;
             },
             onClose: () => {
               this.showNativeChatPanel = false;
               this.nativeChatChannelId = 0;
               this.nativeChatPeerHint = '';
               this.chatPausedForTopic = false;
+              this.chatNudgeSignal += 1;
             },
             onOpenWebChat: (webUrl: string) => {
               this.openChatInWebModal(webUrl);

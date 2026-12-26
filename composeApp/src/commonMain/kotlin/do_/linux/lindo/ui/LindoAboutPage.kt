@@ -19,7 +19,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
-import do_.linux.lindo.core.site.AuthorFeedbackSpec
 import do_.linux.lindo.ui.components.LinDoIcons
 
 private const val LINDO_PROJECT_URL = "https://github.com/lucaslus/LinDo"
@@ -46,7 +45,7 @@ internal fun LindoAboutPage(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         val hideMascot = LocalLinDoHideMascot.current
-                        val currentIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+                        val currentIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Default
                         val displayedArtwork = currentIcon.artwork.resolveDisplayedArtwork(hideMascot)
                         val monochromeFilter = remember(palette.isLightweight) {
                             if (palette.isLightweight) {
@@ -75,15 +74,6 @@ internal fun LindoAboutPage(
                         if (debugHint != null) {
                             Text(debugHint, fontSize = 12.sp, color = palette.activeChipText)
                         }
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            text = "问题与建议反馈：请站内搜索 @${AuthorFeedbackSpec.AUTHOR_USERNAME} 进行私信，或在 GitHub 提交 Issue",
-                            fontSize = 12.5.sp,
-                            lineHeight = 19.sp,
-                            color = palette.inkSecondary,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            modifier = Modifier.widthIn(max = 360.dp)
-                        )
                     }
                 }
                 item { LinDoSettingRow(LinDoIcons.Globe, "项目主页", onClick = { onOpenLink(LINDO_PROJECT_URL) }) }

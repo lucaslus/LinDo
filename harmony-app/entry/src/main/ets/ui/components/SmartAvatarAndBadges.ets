@@ -105,6 +105,8 @@ export struct UniversalBadgeChip {
         .fontColor(this.palette.inkPrimary)
         .maxLines(1)
         .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1)
+        .constraintSize({ maxWidth: 168 })
       if (this.badge.earnedCount > 1) {
         Text('×' + this.badge.earnedCount.toString())
           .fontSize(11)

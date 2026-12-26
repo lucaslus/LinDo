@@ -48,12 +48,26 @@ internal class AndroidAppIconManager(private val activity: Activity) {
 
     fun restore(): LinDoAppIcon {
         val enabled = LinDoAppIcon.Choices.filter(::isEnabled)
-        val selected = enabled.firstOrNull { component(it) == activity.intent.component }
-            ?: enabled.firstOrNull()
-            ?: LinDoAppIcon.Default
+        val explicitlyEnabled = enabled.filter {
+            packages.getComponentEnabledSetting(component(it)) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
+        }
+        val selected = chooseRestoredLauncherIcon(
+            enabled = enabled,
+            explicitlyEnabled = explicitlyEnabled,
+            launchComponent = activity.intent.component,
+            componentOf = ::component
+        )
         if (enabled.size != 1) {
-            runCatching { selectOnly(selected) }
-                .onFailure { Log.w("LinDoIcon", "Could not reconcile launcher icons", it) }
+            if (shouldDeferLauncherIconReconcile(enabled, selected, activity.intent.component, ::component)) {
+                // Foreground disable of the active launch alias kills the task on One UI / Android 14~16;
+                // defer the reconcile to onStop() via flushPendingOnBackground.
+                pendingIcon = selected
+                persistPendingIcon(selected)
+                Log.i("LinDoIcon", "Deferred launcher icon reconcile to background: ${selected.key}")
+            } else {
+                runCatching { selectOnly(selected) }
+                    .onFailure { Log.w("LinDoIcon", "Could not reconcile launcher icons", it) }
+            }
         }
         return selected
     }
@@ -132,3 +146,35 @@ internal class AndroidAppIconManager(private val activity: Activity) {
         }
     }
 }
+
+/**
+ * Pure launcher icon selection policy for upgrade reconciliation:
+ * - Prefer an explicitly enabled user-chosen alias over a newly default-enabled manifest alias
+ *   (e.g. upgrading from v3 custom icon to v4 where `LinAuto` became `android:enabled="true"`),
+ *   so launching via the newly exposed `LinAuto` shortcut never overwrites the user's choice.
+ * - Only fall back to the launch component / default enabled alias when no explicit choice exists.
+ */
+internal fun <T> chooseRestoredLauncherIcon(
+    enabled: List<LinDoAppIcon>,
+    explicitlyEnabled: List<LinDoAppIcon>,
+    launchComponent: T?,
+    componentOf: (LinDoAppIcon) -> T
+): LinDoAppIcon =
+    explicitlyEnabled.firstOrNull { launchComponent != null && componentOf(it) == launchComponent }
+        ?: explicitlyEnabled.firstOrNull()
+        ?: enabled.firstOrNull { launchComponent != null && componentOf(it) == launchComponent }
+        ?: enabled.firstOrNull()
+        ?: LinDoAppIcon.Default
+
+/**
+ * Returns true if reconciling [enabled] down to [selected] would disable the activity-alias
+ * that launched the current foreground Activity (which can kill the task on Android 14~16).
+ */
+internal fun <T> shouldDeferLauncherIconReconcile(
+    enabled: List<LinDoAppIcon>,
+    selected: LinDoAppIcon,
+    launchComponent: T?,
+    componentOf: (LinDoAppIcon) -> T
+): Boolean =
+    launchComponent != null &&
+        enabled.any { it != selected && componentOf(it) == launchComponent }

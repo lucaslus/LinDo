@@ -1,5 +1,5 @@
 import { flushSync } from "react-dom";
-import { parseDesktopAppIcon } from "./appIcons";
+import { parseDesktopAppIcon, resolveDesktopArtworkBaseUrl } from "./appIcons";
 import { computeTieredFontScales } from "./typographyScale";
 import type { ColorSchemePreset, ThemeStylePref } from "./types";
 
@@ -624,16 +624,22 @@ export function resolveAvatarUrl(template?: string | null, size = 96): string {
   const defaultFallback = (() => {
     if (typeof document !== "undefined") {
       const hideMascot = document.documentElement.classList.contains("lindo-hide-mascot");
+      const isDarkDoc = document.documentElement.classList.contains("dark");
       const iconKey = document.documentElement.dataset.appIcon;
       if (iconKey) {
         const parsed = parseDesktopAppIcon(iconKey);
-        if (!parsed.artwork.isMascot && !(hideMascot && parsed.artwork.id === "official")) {
-          return parsed.artwork.baseUrl;
+        if (parsed.artwork.isMascot) {
+          return hideMascot ? "/brand/linuxdo-mark.svg" : parsed.artwork.baseUrl;
         }
+        if (hideMascot && !parsed.artwork.isOfficeRemix && parsed.artwork.id === "official") {
+          return "/brand/linuxdo-mark.svg";
+        }
+        return resolveDesktopArtworkBaseUrl(parsed.artwork, isDarkDoc);
       }
       if (hideMascot) return "/brand/linuxdo-mark.svg";
+      return isDarkDoc ? "/brand/lin-amber.svg" : "/brand/lin-ceramic.svg";
     }
-    return "/brand/lindo-mark.svg";
+    return "/brand/lin-amber.svg";
   })();
   if (!template) return defaultFallback;
   const trimmed = template.trim();

@@ -71,7 +71,7 @@ import {
 } from '../ui/CommunityCustomization';
 import { DebugDiagnosticsSheet } from '../ui/DebugDiagnosticsSheet';
 import { DraftsSheet } from '../ui/DraftsSheet';
-import { APP_ICON_ARTWORKS, AppIconArtworkKey, AppIconBgKey, LinDoLauncherIconTile } from '../ui/LinDoAppIcon';
+import { APP_ICON_ARTWORKS, AppIconArtworkKey, AppIconBgKey, LinDoIconArtworkView, LinDoLauncherIconTile } from '../ui/LinDoAppIcon';
 import {
   LinearPulseLoadingFooter,
   LinDoEmptyState,
@@ -328,7 +328,7 @@ export struct ProfileTabView {
   @Prop lockPhonePortrait: boolean = false;
   @Prop @Watch('onNavOrderCsvChanged') navOrderCsv: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   @Prop @Watch('onDiscoverOrderCsvChanged') discoverSectionOrderCsv: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop appIconBg: AppIconBgKey = 'system';
   @Prop isWideSplit: boolean = false;
   @Prop isTabActive: boolean = true;
@@ -1088,8 +1088,60 @@ export struct ProfileTabView {
     }
   }
 
+  private estimateBadgeChipWidthVp(label: string, earnedCount: number = 1): number {
+    const effectiveScale: number = Math.max(1.0, this.fontScale);
+    let textWidth: number = 0;
+    for (let i = 0; i < label.length; i++) {
+      const code: number = label.charCodeAt(i);
+      textWidth += code > 255 ? 12.2 : 7.0;
+    }
+    const clampedTextW: number = Math.min(168, textWidth * effectiveScale);
+    const countW: number = earnedCount > 1 ? Math.ceil((10 + earnedCount.toString().length * 7.2) * effectiveScale) : 0;
+    return Math.ceil(clampedTextW + countW + 44);
+  }
+
   private badgePreviewStrip(): GrantedBadgeItem[] {
-    return this.userBadges.slice(0, 12);
+    if (this.userBadges.length === 0) {
+      return [];
+    }
+    const effectiveScale: number = Math.max(1.0, this.fontScale);
+    const maxWidth: number = Math.max(240, Math.min(this.windowWidthVp, 768) - 32);
+    const gap: number = 6;
+    const totalLabel: string = '全部 ' + this.userBadges.length.toString() + ' 枚';
+    const totalPillW: number = Math.ceil((totalLabel.length * 10.2 * effectiveScale) + 34);
+    const picked: GrantedBadgeItem[] = [];
+    let row: number = 0;
+    let rowW: number = 0;
+
+    for (let i = 0; i < this.userBadges.length; i++) {
+      const b: GrantedBadgeItem = this.userBadges[i];
+      const chipW: number = Math.min(maxWidth, this.estimateBadgeChipWidthVp(b.name, b.earnedCount));
+      if (row === 0) {
+        const nextW: number = rowW === 0 ? chipW : rowW + gap + chipW;
+        if (rowW === 0 || nextW <= maxWidth) {
+          picked.push(b);
+          rowW = nextW;
+        } else {
+          row = 1;
+          rowW = 0;
+          if (chipW + gap + totalPillW <= maxWidth) {
+            picked.push(b);
+            rowW = chipW;
+          } else {
+            break;
+          }
+        }
+      } else {
+        const nextW: number = rowW === 0 ? chipW : rowW + gap + chipW;
+        if (nextW + gap + totalPillW <= maxWidth) {
+          picked.push(b);
+          rowW = nextW;
+        } else {
+          break;
+        }
+      }
+    }
+    return picked;
   }
 
   private currentAppearanceLabel(): string {
@@ -1538,7 +1590,6 @@ export struct ProfileTabView {
       iconName: 'Sliders',
       title: '配色预设',
       valueText: colorSchemePresetLabel(this.colorSchemePreset),
-      info: '切换整体画布与卡片的明暗层次预设，不影响品牌主题色。',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -1559,8 +1610,8 @@ export struct ProfileTabView {
       }
     })
 
-    Row({ space: 12 }) {
-      LinDoIcon({ name: 'AppsGrid', sizeVp: 18, color: this.palette.inkSecondary })
+    Row({ space: 14 }) {
+      LinDoIcon({ name: 'AppsGrid', sizeVp: 20, color: this.palette.inkSecondary })
       Text(LinDoCopy.PROFILE_APP_ICON)
         .fontSize(15)
         .fontWeight(FontWeight.Medium)
@@ -1611,7 +1662,6 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'Quote',
       title: '首页顶部标语',
-      info: '在首页话题列表顶部展示社区格言「真诚 · 友善 · 团结 · 专业」。',
       showDivider: false,
       checked: this.showHomeMotto,
       palette: this.palette,
@@ -1675,7 +1725,6 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'Bookmark',
       title: '记住上次查看楼层',
-      info: '重新进入看过的长帖时自动定位到上次停靠的楼层。',
       checked: this.rememberReadingFloor,
       palette: this.palette,
       onChange: (val: boolean) => {
@@ -1689,7 +1738,7 @@ export struct ProfileTabView {
       valueText: this.signatureModeLabel(),
       info: this.palette.isLightweight
         ? '轻量主题下自动以静态方式展示签名，减少资源占用。'
-        : '控制帖子与回复底部的个性化签名档展示与动图播放方式。',
+        : '',
       palette: this.palette,
       enableAnimations: this.enableAnimations,
       contentBuilder: () => {
@@ -1728,7 +1777,6 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'BookOpen',
       title: '启动后自动打开首帖',
-      hint: '宽屏模式下进入首页自动加载第一篇话题',
       checked: this.autoOpenFirstTopic,
       palette: this.palette,
       onChange: (val: boolean) => {
@@ -1751,7 +1799,6 @@ export struct ProfileTabView {
     SettingsToggleRow({
       iconName: 'Lock',
       title: '锁定手机竖屏浏览',
-      hint: '避免侧躺刷帖时自动横屏；平板与折叠屏展开态自动豁免',
       checked: this.lockPhonePortrait,
       palette: this.palette,
       onChange: (val: boolean) => {
@@ -1778,18 +1825,6 @@ export struct ProfileTabView {
 
   @Builder
   private renderAccountGroupBody() {
-    if (this.userBadges.length === 0) {
-      SettingsActionRow({
-        iconName: 'Trophy',
-        title: '社区徽章墙',
-        palette: this.palette,
-        onTap: () => {
-          this.activeSheet = 'badges';
-        }
-      })
-      this.rowInsetDivider()
-    }
-
     SettingsActionRow({
       iconName: 'Users',
       title: '关注与粉丝',
@@ -1814,7 +1849,6 @@ export struct ProfileTabView {
     SettingsActionRow({
       iconName: 'QrCode',
       title: '登录二维码',
-      valueText: this.currentUser !== null ? '生成登录码' : '扫码 / 口令登录',
       palette: this.palette,
       onTap: () => {
         this.onOpenQrLogin();
@@ -3785,10 +3819,11 @@ export struct ProfileTabView {
               Column({ space: 12 }) {
                 Row({ space: 12 }) {
                   Column() {
-                    Image($r('app.media.lindo_mark'))
-                      .width(34)
-                      .height(34)
-                      .objectFit(ImageFit.Contain)
+                    LinDoIconArtworkView({
+                      artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
+                      sizeVp: 40,
+                      isDark: this.palette.isDark
+                    })
                   }
                   .width(52)
                   .height(52)
@@ -3856,42 +3891,43 @@ export struct ProfileTabView {
               .padding({ left: 16, right: 16, top: 0, bottom: 10 })
             }
 
-            // 3. 个人徽章横向滚动条（有徽章时显示，点击单枚打开徽章详情）
-            if (this.userBadges.length > 0) {
-              Row({ space: 8 }) {
-                Scroll() {
-                  Row({ space: 6 }) {
-                    ForEach(this.badgePreviewStrip(), (b: GrantedBadgeItem) => {
-                      UniversalBadgeChip({
-                        badge: b,
-                        palette: this.palette,
-                        compact: true,
-                        onTap: () => {
-                          this.selectedBadgeDetail = b;
-                        }
-                      })
-                    }, (b: GrantedBadgeItem) => 'strip_b_' + b.id.toString())
+            // 3. 个人徽章（默认最多两行，第二行末尾显示总数，点击查看全部；0 枚时仍保留入口）
+            if (this.currentUser !== null) {
+              Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                ForEach(this.badgePreviewStrip(), (b: GrantedBadgeItem) => {
+                  Row() {
+                    UniversalBadgeChip({
+                      badge: b,
+                      palette: this.palette,
+                      compact: true,
+                      onTap: () => {
+                        this.selectedBadgeDetail = b;
+                      }
+                    })
                   }
-                }
-                .layoutWeight(1)
-                .scrollable(ScrollDirection.Horizontal)
-                .scrollBar(BarState.Off)
+                  .margin({ right: 6, bottom: 6 })
+                }, (b: GrantedBadgeItem) => 'strip_b_' + b.id.toString())
 
                 Row({ space: 2 }) {
-                  Text('全部 ' + this.userBadges.length.toString() + ' 枚')
+                  Text(this.userBadges.length > 0 ? ('全部 ' + this.userBadges.length.toString() + ' 枚') : '徽章')
                     .fontSize(11.5)
                     .fontWeight(600)
                     .fontColor(this.palette.inkSecondary)
                   LinDoIcon({ name: 'ChevronRight', sizeVp: 12, color: this.palette.inkTertiary })
                 }
+                .padding({ left: 8, right: 6, top: 4, bottom: 4 })
+                .margin({ bottom: 6 })
+                .borderRadius(this.palette.isLightweight ? 0 : 6)
+                .backgroundColor(this.palette.subtleSurface)
+                .border({ width: 0.5, color: this.palette.hairline })
                 .alignItems(VerticalAlign.Center)
+                .id('profile_badges_all_btn')
                 .onClick(() => {
                   this.activeSheet = 'badges';
                 })
               }
               .width('100%')
-              .padding({ left: 16, right: 16, top: 4, bottom: 12 })
-              .alignItems(VerticalAlign.Center)
+              .padding({ left: 16, right: 16, top: 4, bottom: 6 })
             }
 
             Divider().color(this.palette.hairline).strokeWidth(0.5)
@@ -3901,7 +3937,6 @@ export struct ProfileTabView {
               groupKey: 'appearance',
               iconName: 'Palette',
               title: LinDoCopy.PROFILE_GROUP_APPEARANCE,
-              summary: this.currentAppearanceLabel() + ' · ' + (this.palette.isLightweight ? '轻量' : this.currentThemeLabel()),
               palette: this.palette,
               onTap: () => {
                 this.activeSettingsGroup = 'appearance';
@@ -3912,7 +3947,6 @@ export struct ProfileTabView {
               groupKey: 'reading',
               iconName: 'BookOpen',
               title: LinDoCopy.PROFILE_GROUP_READING,
-              summary: (this.isCompactFeed ? '紧凑' : '宽松') + ' · ' + this.currentFontScaleLabel() + ' · ' + (this.flatPostStreamLayout ? '平铺' : '楼中楼'),
               palette: this.palette,
               onTap: () => {
                 this.activeSettingsGroup = 'reading';
@@ -3923,7 +3957,6 @@ export struct ProfileTabView {
               groupKey: 'navigation',
               iconName: 'Compass',
               title: LinDoCopy.PROFILE_GROUP_NAVIGATION,
-              summary: this.bookmarkModeLabel() + (this.keepOpenTopics ? ' · 多标签' : ''),
               palette: this.palette,
               onTap: () => {
                 this.activeSettingsGroup = 'navigation';
@@ -3934,7 +3967,6 @@ export struct ProfileTabView {
               groupKey: 'account',
               iconName: 'User',
               title: LinDoCopy.PROFILE_GROUP_ACCOUNT,
-              summary: this.accountSessionSummary(),
               palette: this.palette,
               onTap: () => {
                 this.activeSettingsGroup = 'account';
@@ -3945,29 +3977,35 @@ export struct ProfileTabView {
               groupKey: 'network',
               iconName: 'Sliders',
               title: LinDoCopy.PROFILE_GROUP_GENERAL,
-              summary: this.currentEchRoutingLabel(),
-              showDivider: false,
+              showDivider: this.currentUser !== null,
               palette: this.palette,
               onTap: () => {
                 this.activeSettingsGroup = 'network';
               }
             })
 
-            // 独立红色退出登录行
+            // 退出登录（柔和微红，融入一级菜单最末项）
             if (this.currentUser !== null) {
-              Divider().color(this.palette.hairline).strokeWidth(0.5)
-              Row({ space: 8 }) {
-                LinDoIcon({ name: 'LogOut', sizeVp: 17, color: '#EF4444' })
+              Row({ space: 0 }) {
+                LinDoIcon({
+                  name: 'LogOut',
+                  sizeVp: 20,
+                  color: this.palette.isDark ? '#D97979' : '#C45B5B'
+                })
+                Column().width(14)
                 Text(LinDoCopy.LOGOUT)
-                  .fontSize(15)
+                  .fontSize(15.5)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#EF4444')
+                  .fontColor(this.palette.isDark ? '#D97979' : '#C45B5B')
+                  .layoutWeight(1)
+                  .maxLines(1)
               }
+              .id('profile_logout_row')
               .width('100%')
-              .height(52)
-              .justifyContent(FlexAlign.Center)
+              .constraintSize({ minHeight: 54 })
+              .padding({ left: 16, right: 16, top: 12, bottom: 12 })
               .alignItems(VerticalAlign.Center)
-              .backgroundColor(this.logoutRowPressed ? this.palette.dangerBg : Color.Transparent)
+              .backgroundColor(this.logoutRowPressed ? this.palette.subtleSurface : this.palette.cardSurface)
               .onTouch((ev: TouchEvent) => {
                 if (ev.type === TouchType.Down) {
                   this.logoutRowPressed = true;
@@ -3979,6 +4017,7 @@ export struct ProfileTabView {
                 this.showLogoutConfirm = true;
               })
             }
+            Divider().color(this.palette.hairline).strokeWidth(0.5)
 
             Column()
               .width('100%')
@@ -4095,6 +4134,7 @@ export struct ProfileTabView {
             hasUpdate: this.hasUpdate,
             latestVersion: this.latestVersion,
             enableAnimations: this.enableAnimations,
+            appIconArtwork: this.appIconArtwork,
             onCheckUpdate: () => {
               this.onCheckUpdate();
             },

@@ -192,7 +192,7 @@ export struct TopicDetailView {
   @Prop keepOpenTopics: boolean = false;
   @Prop openTopics: OpenTopicTabEntry[] = [];
   @Prop @Watch('syncPostDataSource') enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop @Watch('onAuthOwnerChanged') isLoggedIn: boolean = false;
   @Prop @Watch('syncPostDataSource') isStaffUser: boolean = false;
   @Prop @Watch('syncPostDataSource') currentUserId: number = 0;
@@ -3678,7 +3678,9 @@ export struct TopicDetailView {
             compact: true,
             sizeVp: 22,
             animate: true,
-            enableAnimations: this.enableAnimations
+            enableAnimations: this.enableAnimations,
+            appIconArtwork: this.appIconArtwork,
+            isDark: this.palette.isDark
           })
           Text(this.filterSwitching ? '切换筛选…' : '加载中…')
             .fontSize(12.2)
@@ -3733,7 +3735,9 @@ export struct TopicDetailView {
               state: 'empty',
               compact: true,
               sizeVp: 20,
-              animate: false
+              animate: false,
+              appIconArtwork: this.appIconArtwork,
+              isDark: this.palette.isDark
             })
             Column().width(7)
             if (this.filterMode === 'only_op') {
@@ -3798,7 +3802,9 @@ export struct TopicDetailView {
               compact: true,
               sizeVp: 22,
               animate: this.tailRefreshing,
-              enableAnimations: this.enableAnimations
+              enableAnimations: this.enableAnimations,
+              appIconArtwork: this.appIconArtwork,
+              isDark: this.palette.isDark
             })
             Text(
               this.tailRefreshing
@@ -4844,7 +4850,9 @@ export struct TopicDetailView {
                 compact: true,
                 sizeVp: 20,
                 animate: this.isPullOverlayActive(),
-                enableAnimations: this.enableAnimations
+                enableAnimations: this.enableAnimations,
+                appIconArtwork: this.appIconArtwork,
+                isDark: this.palette.isDark
               })
               Text(this.pullOverlayLabel())
                 .fontSize(12)

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Lindo UI — Automated Design System & 8-Redline Guard
+ * Lindo UI — Automated Design System & 9-Redline Guard
  *
  * Enforces:
  *   1. Strict JSON Schema validation for all SSOT token, icon, theme-pack & manifest JSON files.
@@ -16,7 +16,8 @@
  *   4. Symmetric cross-platform redline scans (Web React, Android Compose, Harmony ArkUI, iOS SwiftUI)
  *      enforcing Redlines #1–#7 statically on source files with exact `file:line`, quote/brace-aware
  *      JSX tag scanning, and `--json` output (Redline #8 — cross-platform SSOT & registry parity —
- *      is enforced above by Schema/Token/Registry checks).
+ *      is enforced above by Schema/Token/Registry checks; Redline #9 — borderless icons &
+ *      icon buttons — is documented in AGENTS.md / README.md / 04-agent-playbook.md).
  */
 
 import fs from "node:fs";
@@ -1821,7 +1822,7 @@ export function runGuard(rootDir = ROOT) {
     }
   }
 
-  // 4. Scan hand-written sources across all 4 platforms against all 8 Lindo design redlines
+  // 4. Scan hand-written sources across all 4 platforms against the Lindo design redlines (9 redlines total)
   const webFiles = walkFiles(path.join(rootDir, "packages/web-react/src"), [".ts", ".tsx", ".css"]).filter(
     (f) => !f.includes(`${path.sep}tokens${path.sep}`) && !f.includes(`${path.sep}__tests__${path.sep}`)
   );

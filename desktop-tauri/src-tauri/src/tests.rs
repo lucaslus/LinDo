@@ -1773,11 +1773,16 @@
         assert_eq!(custom_name, "Lindo");
 
         let (def_id, def_icon, def_cmd, def_name) =
-            resolve_windows_taskbar_app_user_model_props("classic_amber", None, exe);
+            resolve_windows_taskbar_app_user_model_props("lin_amber", None, exe);
         assert_eq!(def_id, "do.linux.lindo");
         assert_eq!(def_icon, format!("{},0", exe.display()));
         assert_eq!(def_cmd, format!("\"{}\"", exe.display()));
         assert_eq!(def_name, "Lindo");
+
+        let (auto_id, auto_icon, _, _) =
+            resolve_windows_taskbar_app_user_model_props("lin_auto", None, exe);
+        assert_eq!(auto_id, "do.linux.lindo");
+        assert_eq!(auto_icon, format!("{},0", exe.display()));
     }
 
     #[test]

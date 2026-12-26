@@ -1,9 +1,12 @@
 import React, { createContext, useContext } from "react";
+import { DEFAULT_DESKTOP_APP_ICON } from "./appIcons";
 import type { ThemeStylePref } from "./types";
 
 export interface UiVisualMode {
   themeStyle: ThemeStylePref;
   lightweight: boolean;
+  /** Reactive dark-mode flag propagated from App so brand icons never read stale DOM classes during render. */
+  isDark?: boolean;
   /** User's explicit 佬友定制 toggle value (persisted independently). */
   hideMascotPref: boolean;
   /** Effective mascot suppression: true when user enabled hideMascot OR lightweight theme is active. */
@@ -19,7 +22,8 @@ export function normalizeThemeStyle(raw?: string | null): ThemeStylePref {
 export function resolveUiVisualMode(
   themeStyleRaw?: string | null,
   hideMascotPref?: boolean,
-  enableAnimationsPref = true
+  enableAnimationsPref = true,
+  isDark?: boolean
 ): UiVisualMode {
   const themeStyle = normalizeThemeStyle(themeStyleRaw);
   const lightweight = themeStyle === "lightweight";
@@ -27,6 +31,7 @@ export function resolveUiVisualMode(
   return {
     themeStyle,
     lightweight,
+    ...(typeof isDark === "boolean" ? { isDark } : {}),
     hideMascotPref: pref,
     hideMascot: pref || lightweight,
     enableAnimations: !lightweight && enableAnimationsPref !== false,
@@ -53,7 +58,7 @@ export const UiVisualModeProvider: React.FC<{
 }> = ({ value, children }) =>
   React.createElement(UiVisualModeContext.Provider, { value }, children);
 
-export const DesktopAppIconContext = createContext<string>("classic_amber");
+export const DesktopAppIconContext = createContext<string>(DEFAULT_DESKTOP_APP_ICON);
 
 export function useDesktopAppIcon(): string {
   return useContext(DesktopAppIconContext);

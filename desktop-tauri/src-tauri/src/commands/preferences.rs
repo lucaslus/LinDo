@@ -20,6 +20,7 @@ pub async fn save_preferences(
     preferences.default_feed_sort =
         normalize_default_feed_sort(&preferences.default_feed_sort);
     preferences.ech_default_direct_v71_migrated = true;
+    preferences.app_icon_v4_migrated = true;
     let appearance = preferences.appearance.clone();
     let next_ech_mode = preferences.ech_routing_mode.clone();
     let ech_changed = {

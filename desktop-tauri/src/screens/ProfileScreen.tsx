@@ -89,6 +89,7 @@ import {
   SettingsGroupEntryRow,
   compactSettingVersionLabel,
 } from "./profile/ProfileSettingPrimitives";
+import { ProfileBadgesTwoRow } from "./profile/ProfileBadgesTwoRow";
 export { AuthorFeedbackModal, buildAuthorFeedbackPayload, type FeedbackCategoryKey } from "./profile/AuthorFeedbackModal";
 export {
   AppearancePreviewVisual,
@@ -144,6 +145,7 @@ export const ProfileSettingsView: React.FC<{
   isAuthorized: boolean;
   isDark: boolean;
   currentUser: UserProfile | null;
+  profileBadges?: GrantedBadge[];
   savedAccounts: SavedAccountEntry[];
   preferences: UserPreferences;
   readFloors: Record<string, number>;
@@ -212,6 +214,7 @@ export const ProfileSettingsView: React.FC<{
   isAuthorized,
   isDark,
   currentUser,
+  profileBadges = [],
   savedAccounts,
   preferences,
   readFloors,
@@ -1010,13 +1013,23 @@ export const ProfileSettingsView: React.FC<{
                   </button>
                 ))}
             </div>
+
+            {isAuthorized && (
+              <ProfileBadgesTwoRow
+                badges={profileBadges}
+                onInspectBadge={onInspectBadge}
+                onOpenAll={() => {
+                  setBadgeTab("mine");
+                  setSubSheet("badges");
+                }}
+              />
+            )}
           </div>
           )}
 
           {/* LD-193: 5 canonical top-level setting group entries pushing dedicated secondary views */}
           {(() => {
             const isLightweight = normalizeThemeStyle(preferences.themeStyle) === "lightweight";
-            const appearanceSummary = `${appearanceLabel} · ${isLightweight ? "轻量" : currentThemeSpec.label}`;
             const replyLayoutValue: "classic_collapsed" | "classic_expanded" | "flat" =
               preferences.flatPostStreamLayout === true
                 ? "flat"
@@ -1029,8 +1042,6 @@ export const ProfileSettingsView: React.FC<{
                 : replyLayoutValue === "classic_expanded"
                   ? "楼中楼（展开）"
                   : "楼中楼（按需）";
-            const replyLayoutShort = replyLayoutValue === "flat" ? "平铺" : "楼中楼";
-            const readingSummary = `${preferences.compactFeed ? "紧凑" : "宽松"} · ${currentFontPreset.label} · ${replyLayoutShort}`;
 
             const immersiveModeValue: "menu_only" | "quick" | "default_on" =
               preferences.defaultImmersiveReader === true
@@ -1085,7 +1096,6 @@ export const ProfileSettingsView: React.FC<{
                   follow: "关注",
                 } as Record<DefaultFeedSortPref, string>
               )[preferences.defaultFeedSort ?? "latest"] ?? "动态";
-            const navSummary = `${defaultSortLabel}${preferences.keepOpenTopics ? " · 多标签" : ""}`;
 
             const accountSummary =
               isAuthorized && currentUser
@@ -1094,52 +1104,55 @@ export const ProfileSettingsView: React.FC<{
                   ? `已保存 ${savedAccounts.length} 个账号`
                   : "未登录";
 
-            const echRoutingSummary =
-              preferences.echRoutingMode === "smart_auto"
-                ? "代理优先"
-                : preferences.echRoutingMode === "system_default"
-                  ? "跟随系统"
-                  : "内部默认";
-
             if (!activeSettingsGroup) {
+              const logoutColor = isDark ? "#D97979" : "#C45B5B";
               return (
                 <div className="lindo-hairline-b">
                   <SettingsGroupEntryRow
                     groupKey="appearance"
-                    icon={<LinDoIcons.Palette size={17.5} />}
+                    icon={<LinDoIcons.Palette size={19} />}
                     title={PROFILE_SETTINGS_GROUP_TITLES.appearance}
-                    summary={appearanceSummary}
                     onClick={() => openSettingsGroup("appearance")}
                   />
                   <SettingsGroupEntryRow
                     groupKey="reading"
-                    icon={<LinDoIcons.BookOpen size={17.5} />}
+                    icon={<LinDoIcons.BookOpen size={19} />}
                     title={PROFILE_SETTINGS_GROUP_TITLES.reading}
-                    summary={readingSummary}
                     onClick={() => openSettingsGroup("reading")}
                   />
                   <SettingsGroupEntryRow
                     groupKey="navigation"
-                    icon={<LinDoIcons.Compass size={17.5} />}
+                    icon={<LinDoIcons.Compass size={19} />}
                     title={PROFILE_SETTINGS_GROUP_TITLES.navigation}
-                    summary={navSummary}
                     onClick={() => openSettingsGroup("navigation")}
                   />
                   <SettingsGroupEntryRow
                     groupKey="account"
-                    icon={<LinDoIcons.User size={17.5} />}
+                    icon={<LinDoIcons.User size={19} />}
                     title={PROFILE_SETTINGS_GROUP_TITLES.account}
-                    summary={accountSummary}
                     onClick={() => openSettingsGroup("account")}
                   />
                   <SettingsGroupEntryRow
                     groupKey="network"
-                    icon={<LinDoIcons.Sliders size={17.5} />}
+                    icon={<LinDoIcons.Sliders size={19} />}
                     title={PROFILE_SETTINGS_GROUP_TITLES.network}
-                    summary={echRoutingSummary}
-                    hideDivider
+                    hideDivider={!isAuthorized}
                     onClick={() => openSettingsGroup("network")}
                   />
+                  {isAuthorized && (
+                    <button
+                      type="button"
+                      data-testid="profile-logout-row"
+                      onClick={onRequestLogout}
+                      className="lindo-interactive flex min-h-[54px] w-full items-center gap-3.5 px-5 py-3 text-left text-[15px] font-medium cursor-pointer"
+                      style={{ color: logoutColor }}
+                    >
+                      <span className="inline-flex shrink-0 items-center justify-center">
+                        <LinDoIcons.LogOut size={19} />
+                      </span>
+                      <span className="truncate">退出当前账号</span>
+                    </button>
+                  )}
                 </div>
               );
             }
@@ -1209,7 +1222,6 @@ export const ProfileSettingsView: React.FC<{
                   icon={<LinDoIcons.Sliders size={19} />}
                   title="配色预设"
                   value={currentPresetSpec.label}
-                  info={currentPresetSpec.description}
                   valueVisual={
                     <span className="inline-flex items-center -space-x-1">
                       <span
@@ -1351,7 +1363,6 @@ export const ProfileSettingsView: React.FC<{
                     icon={<LinDoIcons.User size={19} />}
                     title="隐藏看板娘形象"
                     statusNote={visualMode.lightweight ? "轻量主题已自动联动" : undefined}
-                    info="隐藏侧边栏首页图标、空白页与状态提示中的零度娘插画，让界面保持简洁克制，适合办公等低调场景。"
                     checked={visualMode.hideMascot}
                     disabled={visualMode.lightweight}
                     onChange={(hideMascot) => onUpdatePreferences({ ...preferences, hideMascot })}
@@ -1363,7 +1374,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.Quote size={19} />}
               title="首页顶部标语"
-              info="在首页话题列表顶部展示社区格言「真诚 · 友善 · 团结 · 专业」。"
               checked={preferences.showHomeMotto === true}
               onChange={(showHomeMotto) => onUpdatePreferences({ ...preferences, showHomeMotto })}
               hideDivider
@@ -1500,7 +1510,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.Bookmark size={19} />}
               title="记住上次查看楼层"
-              info="重新进入看过的长帖时自动定位到上次停靠的楼层，并可在顶部提示条一键返回主楼。"
               checked={preferences.rememberReadingFloor !== false}
               onChange={(rememberReadingFloor) =>
                 onUpdatePreferences({ ...preferences, rememberReadingFloor })
@@ -1510,7 +1519,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.Calendar size={19} />}
               title="显示具体发帖时间"
-              info="将「3 小时前」这类相对时间改为本地具体日期与分钟（如 12-17 03:20），方便对照精确时间线。"
               checked={preferences.showExactPostTime === true}
               onChange={(showExactPostTime) => onUpdatePreferences({ ...preferences, showExactPostTime })}
             />
@@ -1522,7 +1530,7 @@ export const ProfileSettingsView: React.FC<{
               info={
                 isLightweight
                   ? "轻量主题下自动以静态方式展示签名，减少资源占用。"
-                  : "控制帖子与回复底部的个性化签名档展示与动图播放方式。"
+                  : undefined
               }
               expanded={expandedRow === "signatureMode"}
               onToggle={() =>
@@ -1603,7 +1611,6 @@ export const ProfileSettingsView: React.FC<{
               icon={<LinDoIcons.Flame size={19} />}
               title="启动默认首页页签"
               value={defaultSortLabel}
-              info="设置每次启动应用进入首页时默认打开的列表页签；未登录时选择需登录页签会自动回退到「动态」。"
               expanded={expandedRow === "defaultFeedSort"}
               onToggle={() =>
                 setExpandedRow(expandedRow === "defaultFeedSort" ? null : "defaultFeedSort")
@@ -1626,7 +1633,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.BookOpen size={19} />}
               title="启动后自动打开首帖"
-              info="在双栏宽屏模式下进入首页时，自动在右侧阅读区加载列表第一篇话题，免去空白等待。"
               checked={preferences.autoOpenFirstTopic === true}
               onChange={(autoOpenFirstTopic) => onUpdatePreferences({ ...preferences, autoOpenFirstTopic })}
             />
@@ -1657,7 +1663,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.Refresh size={19} />}
               title="悬浮刷新按钮"
-              info="在界面边缘提供一个可自由上下拖动吸附的快捷刷新圆钮，长帖阅读或单手操作时刷新更顺手。"
               checked={preferences.floatingRefreshButton === true}
               onChange={(floatingRefreshButton) =>
                 onUpdatePreferences({ ...preferences, floatingRefreshButton })
@@ -1666,7 +1671,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.Layers size={19} />}
               title="右侧纵向楼层滑块"
-              info="在长帖阅读页右侧边缘提供纵向快速拖动滑块，松手即可直达目标楼层；已预留边缘安全边距。"
               checked={preferences.verticalFloorScrubber === true}
               onChange={(verticalFloorScrubber) =>
                 onUpdatePreferences({ ...preferences, verticalFloorScrubber })
@@ -1675,7 +1679,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.ArrowLeft size={19} />}
               title="鼠标侧键收起列表栏"
-              info="双栏阅读时按一下鼠标侧边的返回键，即可快速收起或展开左侧话题列表，留出更宽的阅读视野。"
               checked={preferences.mouseSideButtonToggleFeed === true}
               onChange={(mouseSideButtonToggleFeed) =>
                 onUpdatePreferences({ ...preferences, mouseSideButtonToggleFeed })
@@ -1684,7 +1687,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<PanelRightToggleIcon size={19} />}
               title="显示侧边栏收起按钮"
-              info="在窗口左上角显示收起/展开最左侧主导航栏的按钮，适合小窗口或专注阅读时腾出横向空间。"
               checked={preferences.showSidebarToggleButton === true}
               onChange={(showSidebarToggleButton) =>
                 onUpdatePreferences({ ...preferences, showSidebarToggleButton })
@@ -1693,7 +1695,6 @@ export const ProfileSettingsView: React.FC<{
             <ToggleSettingRow
               icon={<LinDoIcons.Sliders size={19} />}
               title="显示首页顶栏收起按钮"
-              info="在首页右上角提供收起品牌顶栏的按钮，把操作收纳进排序栏，给话题列表留出更多纵向空间。"
               checked={preferences.showTopHeaderToggleButton === true}
               onChange={(showTopHeaderToggleButton) =>
                 onUpdatePreferences({ ...preferences, showTopHeaderToggleButton })
@@ -1717,14 +1718,6 @@ export const ProfileSettingsView: React.FC<{
             if (activeSettingsGroup === "account") {
               return (
                 <section data-settings-subpage="account">
-            <SettingRow
-              icon={<LinDoIcons.Trophy size={19} />}
-              title="社区徽章墙"
-              onClick={() => {
-                setBadgeTab(isAuthorized ? "mine" : "site");
-                setSubSheet("badges");
-              }}
-            />
             <SettingRow
               icon={<LinDoIcons.Users size={19} />}
               title="关注与粉丝"
@@ -1754,7 +1747,6 @@ export const ProfileSettingsView: React.FC<{
             <SettingRow
               icon={<LinDoIcons.QrCode size={19} />}
               title="登录二维码"
-              value={isAuthorized && currentUser ? "生成登录码" : "扫码 / 口令"}
               hideDivider
               onClick={onOpenQrLoginSheet}
             />
@@ -1907,19 +1899,6 @@ export const ProfileSettingsView: React.FC<{
               </section>
             );
           })()}
-
-          {/* 6. 退出当前账号（仅一级主页显示） */}
-          {!activeSettingsGroup && isAuthorized && (
-            <button
-              type="button"
-              onClick={onRequestLogout}
-              className="lindo-interactive lindo-hairline-b flex h-[48px] w-full items-center justify-center gap-2 text-[14.5px] font-medium"
-              style={{ color: "#EF4444" }}
-            >
-              <LinDoIcons.LogOut size={16.5} />
-              <span>退出当前账号</span>
-            </button>
-          )}
         </div>
       </div>
 
@@ -3851,7 +3830,7 @@ export const ProfileSettingsView: React.FC<{
                     </div>
                   </div>
                   <p className="mt-3.5 text-[12.8px] leading-relaxed" style={{ color: "var(--ink-secondary)" }}>
-                    真诚 · 友善 · 团结 · 专业。遇到问题或有改进建议，欢迎在站内联系 @{LINDO_AUTHOR_USERNAME} 或前往 GitHub 交流。
+                    真诚 · 友善 · 团结 · 专业 · 理想型社区原生客户端
                   </p>
                   <div className="mt-4 flex items-center justify-end gap-2 pt-3" style={{ borderTop: "0.5px solid var(--hairline-soft)" }}>
                     <button

@@ -1331,9 +1331,7 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     expect(el.querySelector('button[aria-label="归档私信"] svg')).toBeTruthy();
     for (const [name, segment] of [["已发送", "sent"], ["新消息", "new"], ["未读", "unread"], ["已归档", "archive"]]) {
       const count = mailboxReads.length;
-      const tab = name === "已归档"
-        ? el.querySelector<HTMLButtonElement>('button[aria-label="已归档"]')
-        : findButtonByText(el, name);
+      const tab = findButtonByText(el, name);
       expect(tab).toBeTruthy();
       act(() => tab!.click());
       await flushPromises();
@@ -1542,13 +1540,9 @@ describe("P1-7 & P1-8: PM composer/pagination + filtered Notifications, Bookmark
     expect(deletedLocalKeys).toContain("reply_555");
     expect(deletedCloudKeys.length).toBeGreaterThanOrEqual(2);
 
-    // 3) Profile Badges tier filter pills (`P1-9`)
+    // 3) Profile Badges tier filter pills (`P1-9`) — opened via the two-row badge summary pill
     await act(async () => {
-      el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click();
-      await Promise.resolve();
-    });
-    await act(async () => {
-      findButtonByText(el, "社区徽章墙")!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="profile-badges-all-btn"]')!.click();
       await Promise.resolve();
     });
     await flushPromises();

@@ -1,6 +1,6 @@
 {
   "layered-image": {
-    "background": "$media:background",
+    "background": "$media:icon_bg_system",
     "foreground": "$media:icon_fg_official"
   }
 }

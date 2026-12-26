@@ -829,7 +829,7 @@ export const MessagesView: React.FC<{
             className="text-[19px] font-bold tracking-tight"
             style={{ color: "var(--ink-primary)" }}
           >
-            {isAuthorized && subTab === "PM" && pmBox === "archive" ? "已归档" : "消息"}
+            消息
           </h2>
           {isAuthorized && subTab !== "COMPOSE_PM" && subTab !== "CHAT" && !loading && !loadError && (scrolled || unreadIndex > 0) && (
             <button
@@ -853,14 +853,6 @@ export const MessagesView: React.FC<{
               </button>
             ) : chat ? (
               <>
-                <button
-                  type="button"
-                  onClick={chat.onWeb}
-                  className="lindo-interactive flex h-8 items-center gap-1.5 rounded-lg px-2 text-[12px]"
-                  style={{ color: "var(--ink-secondary)" }}
-                >
-                  网页版聊天<LinDoIcons.ExternalLink size={14} />
-                </button>
                 {chat.onRefresh && (
                   <button
                     type="button"
@@ -908,32 +900,49 @@ export const MessagesView: React.FC<{
                 </button>
               </>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  const switchSub = () => {
-                    setPmAttempted(false);
-                    setPmFeedback(null);
-                    setPmPreviewMode(false);
-                    setPmEmojiOpen(false);
-                    if (subTab === "PM" && currentUser?.username && !loading && !loadError) {
-                      pmResume.current = {
-                        owner: currentUser.username, box: pmBox, nonce: pmRefreshNonce,
-                        top: msgScrollRef.current?.scrollTop ?? 0,
-                      };
-                    }
-                    setSubTab(subTab === "COMPOSE_PM" ? "PM" : "COMPOSE_PM");
-                  };
-                  if (subTab === "COMPOSE_PM") guardPmExit(switchSub);
-                  else switchSub();
-                }}
-                title={subTab === "COMPOSE_PM" ? "返回私信箱" : "写私信"}
-                aria-label={subTab === "COMPOSE_PM" ? "返回私信箱" : "写私信"}
-                className="lindo-interactive flex h-8 w-8 items-center justify-center rounded-full"
-                style={{ color: "var(--active-chip-text)" }}
-              >
-                {subTab === "COMPOSE_PM" ? <LinDoIcons.ArrowLeft size={19} /> : <LinDoIcons.Edit size={18} />}
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const switchSub = () => {
+                      setPmAttempted(false);
+                      setPmFeedback(null);
+                      setPmPreviewMode(false);
+                      setPmEmojiOpen(false);
+                      if (subTab === "PM" && currentUser?.username && !loading && !loadError) {
+                        pmResume.current = {
+                          owner: currentUser.username, box: pmBox, nonce: pmRefreshNonce,
+                          top: msgScrollRef.current?.scrollTop ?? 0,
+                        };
+                      }
+                      setSubTab(subTab === "COMPOSE_PM" ? "PM" : "COMPOSE_PM");
+                    };
+                    if (subTab === "COMPOSE_PM") guardPmExit(switchSub);
+                    else switchSub();
+                  }}
+                  title={subTab === "COMPOSE_PM" ? "返回私信箱" : "写私信"}
+                  aria-label={subTab === "COMPOSE_PM" ? "返回私信箱" : "写私信"}
+                  className="lindo-interactive flex h-8 w-8 items-center justify-center rounded-full"
+                  style={{ color: "var(--active-chip-text)" }}
+                >
+                  {subTab === "COMPOSE_PM" ? <LinDoIcons.ArrowLeft size={19} /> : <LinDoIcons.Edit size={18} />}
+                </button>
+                {subTab === "PM" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      markManualRetryIntent();
+                      void loadPms(pmBox);
+                    }}
+                    title="刷新私信"
+                    aria-label="刷新私信"
+                    className="lindo-interactive flex h-7 w-7 items-center justify-center rounded-full"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    <SmoothRefreshIcon spinning={loading} failed={Boolean(loadError)} size={15} />
+                  </button>
+                )}
+              </>
             )}
             {onToggleReaderCollapse && (() => {
               const isNonMacPlatform =
@@ -1068,49 +1077,34 @@ export const MessagesView: React.FC<{
         </div>
       )}
 
-      {/* 私信箱切换 */}
+      {/* 私信箱切换（与通知/聊天二级筛选栏 1:1 统一外观） */}
       {isAuthorized && subTab === "PM" && (
         <div className="lindo-hairline-b shrink-0">
-          <div className="lindo-feed-centered-track flex items-center gap-2 px-3.5 py-1.5" style={centeredTrackStyle}>
-            <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
-              {([
-                { key: "inbox", label: "收件箱" },
-                { key: "sent", label: "已发送" },
-                { key: "new", label: "新消息" },
-                { key: "unread", label: "未读" },
-              ] as const).map((b) => {
-                const selected = pmBox === b.key;
-                return (
-                  <button
-                    key={b.key}
-                    type="button"
-                    aria-pressed={selected}
-                    onClick={() => selectMailbox(b.key)}
-                    className="shrink-0 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors cursor-pointer"
-                    style={{
-                      backgroundColor: selected ? "var(--active-chip-bg)" : "var(--subtle-surface)",
-                      color: selected ? "var(--active-chip-text)" : "var(--ink-secondary)",
-                    }}
-                  >
-                    {b.label}
-                  </button>
-                );
-              })}
-            </div>
-            <button
-              type="button"
-              aria-label="已归档"
-              title="已归档"
-              aria-pressed={pmBox === "archive"}
-              onClick={() => selectMailbox("archive")}
-              className="lindo-interactive flex h-8 w-8 shrink-0 items-center justify-center rounded-full"
-              style={{
-                backgroundColor: pmBox === "archive" ? "var(--active-chip-bg)" : undefined,
-                color: pmBox === "archive" ? "var(--active-chip-text)" : "var(--ink-secondary)",
-              }}
-            >
-              <LinDoIcons.Archive size={18} />
-            </button>
+          <div className="lindo-feed-centered-track no-scrollbar flex items-center gap-1.5 overflow-x-auto px-3.5 py-2" style={centeredTrackStyle}>
+            {([
+              { key: "inbox", label: "收件箱" },
+              { key: "sent", label: "已发送" },
+              { key: "new", label: "新消息" },
+              { key: "unread", label: "未读" },
+              { key: "archive", label: "已归档" },
+            ] as const).map((b) => {
+              const selected = pmBox === b.key;
+              return (
+                <button
+                  key={b.key}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => selectMailbox(b.key)}
+                  className="shrink-0 rounded-full px-3 py-1 text-[12px] font-medium transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: selected ? "var(--active-chip-bg)" : "var(--subtle-surface)",
+                    color: selected ? "var(--active-chip-text)" : "var(--ink-secondary)",
+                  }}
+                >
+                  {b.label}
+                </button>
+              );
+            })}
           </div>
         </div>
       )}

@@ -1,4 +1,8 @@
-import { parseDesktopAppIcon, resolveDisplayedDesktopArtwork } from "../lib/appIcons";
+import {
+  parseDesktopAppIcon,
+  resolveDesktopArtworkBaseUrl,
+  resolveDisplayedDesktopArtwork,
+} from "../lib/appIcons";
 import { useDesktopAppIcon, useUiVisualMode } from "../lib/uiVisualMode";
 import { AppIconArtworkImg } from "./AppIconControls";
 import { LinDoIcons } from "./LinDoIcons";
@@ -14,16 +18,22 @@ export function BrandMarkIcon({
   alt?: string;
   className?: string;
 }) {
-  const { hideMascot } = useUiVisualMode();
+  const { hideMascot, isDark: contextDark } = useUiVisualMode();
   const appIconKey = useDesktopAppIcon();
   const parsed = parseDesktopAppIcon(appIconKey);
   const effectiveArtwork = resolveDisplayedDesktopArtwork(parsed.artwork, hideMascot);
   const markKind = effectiveArtwork.isMascot ? "mascot" : "standard";
+  const isDark =
+    contextDark ??
+    (typeof document !== "undefined"
+      ? document.documentElement.classList.contains("dark")
+      : true);
+  const resolvedBaseUrl = resolveDesktopArtworkBaseUrl(effectiveArtwork, isDark);
 
   if (!effectiveArtwork.expressionUrl) {
     return (
       <img
-        src={effectiveArtwork.baseUrl}
+        src={resolvedBaseUrl}
         width={sizePx}
         height={sizePx}
         alt={alt}
@@ -48,7 +58,7 @@ export function BrandMarkIcon({
       }}
     >
       <img
-        src={effectiveArtwork.baseUrl}
+        src={resolvedBaseUrl}
         width={sizePx}
         height={sizePx}
         alt={alt}
@@ -81,8 +91,7 @@ export function MascotIllustration({
   const { hideMascot } = useUiVisualMode();
   const appIconKey = useDesktopAppIcon();
   const selectedArtwork = parseDesktopAppIcon(appIconKey).artwork;
-  const useOfficeIconForState =
-    !selectedArtwork.isMascot && !(hideMascot && selectedArtwork.id === "official");
+  const useOfficeIconForState = Boolean(selectedArtwork.isOfficeRemix);
 
   if (hideMascot && !useOfficeIconForState) {
     const cleanAlt = alt.replace(/零度娘/g, "").trim();
@@ -215,7 +224,7 @@ export function MascotIllustration({
 
   const effectiveArtwork = resolveDisplayedDesktopArtwork(selectedArtwork, false);
   const markKind = effectiveArtwork.isMascot ? "mascot" : "standard";
-  const officeAttrs = !selectedArtwork.isMascot
+  const officeAttrs = selectedArtwork.isOfficeRemix
     ? { "data-office-mascot": selectedArtwork.id, "data-office-mascot-pose": pose }
     : {};
   const cleanClass = className.trim();

@@ -78,12 +78,11 @@ internal fun SettingsGroupEntryRow(
     groupKey: String,
     icon: ImageVector,
     title: String,
-    summary: String,
+    summary: String = "",
     showDivider: Boolean = true,
     onClick: () -> Unit
 ) {
     val palette = LocalPalette.current
-    val iconShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(8.dp)
     Column(
         Modifier
             .fillMaxWidth()
@@ -99,16 +98,8 @@ internal fun SettingsGroupEntryRow(
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(32.dp)
-                    .clip(iconShape)
-                    .background(palette.subtleSurface),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(icon, null, Modifier.size(18.dp), tint = palette.inkSecondary)
-            }
-            Spacer(Modifier.width(12.dp))
+            Icon(icon, null, Modifier.size(20.dp), tint = palette.inkSecondary)
+            Spacer(Modifier.width(14.dp))
             Text(
                 text = title,
                 modifier = Modifier.weight(1f),
@@ -139,7 +130,7 @@ internal fun SettingsGroupEntryRow(
         }
         if (showDivider) {
             HorizontalDivider(
-                modifier = Modifier.padding(start = 60.dp, end = LinDoTokens.PageHorizontalPadding),
+                modifier = Modifier.padding(start = 50.dp, end = LinDoTokens.PageHorizontalPadding),
                 thickness = 0.5.dp,
                 color = palette.hairline
             )
@@ -198,9 +189,7 @@ internal fun ExpandableSetting(
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(if (infoOpen) palette.activeChipBg else Color.Transparent)
+                        .size(28.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(
                             role = Role.Button,
@@ -212,7 +201,7 @@ internal fun ExpandableSetting(
                     Icon(
                         imageVector = LinDoIcons.InfoCircle,
                         contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(15.dp),
                         tint = if (infoOpen) palette.activeChipText else palette.inkTertiary
                     )
                 }
@@ -425,9 +414,7 @@ internal fun SettingsToggleRow(
                 Spacer(Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
-                        .clip(CircleShape)
-                        .background(if (infoOpen) palette.activeChipBg else Color.Transparent)
+                        .size(28.dp)
                         .pointerHoverIcon(PointerIcon.Hand)
                         .clickable(
                             role = Role.Button,
@@ -439,7 +426,7 @@ internal fun SettingsToggleRow(
                     Icon(
                         imageVector = LinDoIcons.InfoCircle,
                         contentDescription = null,
-                        modifier = Modifier.size(14.dp),
+                        modifier = Modifier.size(15.dp),
                         tint = if (infoOpen) palette.activeChipText else palette.inkTertiary
                     )
                 }

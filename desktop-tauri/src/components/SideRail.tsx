@@ -272,12 +272,13 @@ export const SideRail: React.FC<SideRailProps> = ({
 
   const items: Record<NavItem, React.ReactNode> = {
     HOME: renderTab("HOME", "首页", (selected) =>
-      hideMascot && effectiveHomeArtwork.id === "official" ? (
+      lightweight || (hideMascot && effectiveHomeArtwork.id === "official") ? (
         selected ? <LinDoIcons.HomeSelected size={19.5} /> : <LinDoIcons.Home size={19.5} />
       ) : (
         <AppIconArtworkImg
           artwork={effectiveHomeArtwork}
           respectHideMascot={false}
+          isDark={isDark}
           sizePx={29}
           alt="首页"
           style={{ opacity: selected ? 1 : 0.85 }}

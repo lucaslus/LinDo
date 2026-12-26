@@ -404,9 +404,10 @@ internal fun GoogleM3NavigationBar(
                                 modifier = Modifier.size(width = 34.dp, height = 26.dp),
                                 contentAlignment = Alignment.Center
                             ) {
-                                val currentAppIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+                                val currentAppIcon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Default
                                 val effectiveHomeArtwork = currentAppIcon.artwork.resolveDisplayedArtwork(hideMascot)
                                 val isHomeCustomIcon = tab == MainTab.HOME &&
+                                    !palette.isLightweight &&
                                     !(hideMascot && effectiveHomeArtwork == LinDoIconArtwork.Official)
                                 if (isHomeCustomIcon) {
                                     LinDoIconArtworkImage(

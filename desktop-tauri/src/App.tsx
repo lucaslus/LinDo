@@ -42,7 +42,6 @@ import {
   UiVisualModeProvider,
 } from "./lib/uiVisualMode";
 import {
-  DEFAULT_DESKTOP_APP_ICON,
   normalizeDesktopAppIcon,
   renderDesktopAppIconPngBase64,
 } from "./lib/appIcons";
@@ -89,7 +88,7 @@ import { bootstrapApp, checkBetaAppUpdateInRust, deleteLocalDraftInRust, downloa
 import { deleteCloudDraft } from "./lib/drafts/api";
 import { desktopScreenTrack, flushTopicTimingsNow, pauseAndDropPendingTimings, resumeTimingsAfterVerify } from "./lib/timings/api";
 import { resetNotificationReadState, drainPendingMarkReads, getShortCachedUnreadCount, invalidateNotificationShortCache, recordConfirmedTopicFloorForNotifications } from "./lib/notifications/api";
-import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
+import { fetchCustomRangeTopTopics, fetchPostsByIds, fetchTopicDetail, fetchTopicFeed, fetchUserBadges, refreshCurrentUserSession, seedForumBadges } from "./lib/topics/api";
 import { hasViewerParticipatedInTopic, isLotteryTopicTags } from "./lib/mappers/discourseMappers";
 import { openOrCreateDirectMessageChannel } from "./lib/posts/api";
 import { subscribeForumBadges, getForumBadges } from "./lib/notifications/forumBadges";
@@ -432,6 +431,51 @@ export const App: React.FC = () => {
   msgTargetFloorRef.current = msgTargetFloor;
   const [inspectedUsername, setInspectedUsername] = useState<string | null>(null);
   const [inspectedBadge, setInspectedBadge] = useState<GrantedBadge | null>(null);
+  const [profileBadges, setProfileBadges] = useState<GrantedBadge[]>([]);
+  const profileBadgesOwnerRef = useRef<string>("");
+  const profileBadgesInFlightOwnerRef = useRef<string>("");
+  useEffect(() => {
+    const owner = isAuthorized ? (currentUser?.username?.trim() || "") : "";
+    if (!owner) {
+      profileBadgesOwnerRef.current = "";
+      profileBadgesInFlightOwnerRef.current = "";
+      setProfileBadges([]);
+      return;
+    }
+    if (profileBadgesOwnerRef.current && profileBadgesOwnerRef.current !== owner) {
+      profileBadgesOwnerRef.current = "";
+      profileBadgesInFlightOwnerRef.current = "";
+      setProfileBadges([]);
+    }
+    if (
+      currentTab !== "PROFILE" ||
+      profileBadgesOwnerRef.current === owner ||
+      profileBadgesInFlightOwnerRef.current === owner
+    ) {
+      return;
+    }
+    let cancelled = false;
+    profileBadgesInFlightOwnerRef.current = owner;
+    fetchUserBadges(owner, true)
+      .then((list) => {
+        if (!cancelled && profileBadgesInFlightOwnerRef.current === owner) {
+          profileBadgesOwnerRef.current = owner;
+          setProfileBadges(list);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (profileBadgesInFlightOwnerRef.current === owner) {
+          profileBadgesInFlightOwnerRef.current = "";
+        }
+      });
+    return () => {
+      cancelled = true;
+      if (profileBadgesInFlightOwnerRef.current === owner) {
+        profileBadgesInFlightOwnerRef.current = "";
+      }
+    };
+  }, [currentTab, isAuthorized, currentUser?.username]);
   const [lightboxState, setLightboxState] = useState<{
     src: string;
     images?: string[];
@@ -776,9 +820,10 @@ export const App: React.FC = () => {
       resolveUiVisualMode(
         preferences.themeStyle,
         preferences.hideMascot,
-        preferences.enableAnimations
+        preferences.enableAnimations,
+        isDark
       ),
-    [preferences.themeStyle, preferences.hideMascot, preferences.enableAnimations]
+    [preferences.themeStyle, preferences.hideMascot, preferences.enableAnimations, isDark]
   );
   const effectiveAnimations = uiVisualMode.enableAnimations;
   enableAnimationsRef.current = effectiveAnimations;
@@ -831,7 +876,9 @@ export const App: React.FC = () => {
       targetPlatform: "macos" | "windows" | "linux"
     ) => {
       const normalized = normalizeDesktopAppIcon(iconKey);
-      if (normalized === DEFAULT_DESKTOP_APP_ICON) {
+      const isBundledNative =
+        normalized === "lin_amber" || (normalized === "lin_auto" && systemDarkNow);
+      if (isBundledNative) {
         return setDesktopAppIcon(normalized, "");
       }
       const probeCanvas =
@@ -851,15 +898,23 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (!hasBootstrapped) return;
     const activeIcon = normalizeDesktopAppIcon(preferences.appIcon);
-    if (activeIcon === DEFAULT_DESKTOP_APP_ICON) {
-      lastSyncedNativeIconRef.current = `${activeIcon}|${systemPrefersDark}|${platform}`;
+    const isBundledNative =
+      activeIcon === "lin_amber" || (activeIcon === "lin_auto" && systemPrefersDark);
+    const stamp = `${activeIcon}|${systemPrefersDark}|${platform}`;
+    if (lastSyncedNativeIconRef.current === stamp) return;
+    if (isBundledNative) {
+      const hadPriorNativeSync = lastSyncedNativeIconRef.current.length > 0;
+      lastSyncedNativeIconRef.current = stamp;
+      if (hadPriorNativeSync) {
+        void applyDesktopIconAsset(activeIcon, systemPrefersDark, platform).catch(
+          () => {}
+        );
+      }
       return;
     }
     const probeCanvas =
       typeof document !== "undefined" ? document.createElement("canvas") : null;
     if (!probeCanvas?.getContext?.("2d")) return;
-    const stamp = `${activeIcon}|${systemPrefersDark}|${platform}`;
-    if (lastSyncedNativeIconRef.current === stamp) return;
     lastSyncedNativeIconRef.current = stamp;
     void applyDesktopIconAsset(activeIcon, systemPrefersDark, platform).catch(
       () => {}
@@ -4785,6 +4840,7 @@ export const App: React.FC = () => {
                 isAuthorized={isAuthorized}
                 isDark={isDark}
                 currentUser={currentUser}
+                profileBadges={profileBadges}
                 savedAccounts={savedAccounts}
                 preferences={preferences}
                 readFloors={readFloors}

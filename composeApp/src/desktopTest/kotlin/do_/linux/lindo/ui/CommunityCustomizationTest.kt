@@ -47,10 +47,11 @@ class CommunityCustomizationTest {
                     }
                 }
                 waitForIdle()
-                // Clicking ⓘ info icon expands humanized explanation without flipping switch
-                edt { onNodeWithContentDescription("查看「首页顶部标语」说明").performClick() }
+                // Self-explanatory switches no longer render redundant (i) info icons, while non-obvious settings retain them
+                onAllNodesWithContentDescription("查看「首页顶部标语」说明").assertCountEquals(0)
+                edt { onNodeWithContentDescription("查看「启动默认首页页签」说明").performClick() }
                 waitForIdle()
-                onNodeWithText("真诚 · 友善 · 团结 · 专业", substring = true).assertExists()
+                onNodeWithText("设置启动应用进入首页时默认打开的页签", substring = true).assertExists()
                 assertFalse(CommunityCustomization.preferences.showHomeMotto)
                 edt {
                     onNodeWithText("启动后自动打开首帖").assertIsOff().performClick()

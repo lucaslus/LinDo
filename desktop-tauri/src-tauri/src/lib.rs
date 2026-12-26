@@ -31,7 +31,7 @@ use futures_util::StreamExt;
 use legacy::{
     load_or_migrate_state, normalize_app_icon, normalize_default_feed_sort,
     normalize_discover_section_order, normalize_pinned_topics, normalize_theme_style,
-    prune_read_floors_map, read_desktop_app_icon_cache, save_desktop_app_icon_cache, save_state,
+    prune_read_floors_map, read_desktop_app_icon_cache, remove_desktop_app_icon_cache, save_desktop_app_icon_cache, save_state,
     snapshot_active_account_state, LocalDraftRecord, PersistedState, PinnedTopicRecord,
     UserPreferences, UserProfile, MAX_PERSISTED_READ_FLOORS,
 };
@@ -397,7 +397,7 @@ pub fn run() {
                     }
                     #[cfg(not(target_os = "macos"))]
                     let _ = ech_mode_pref;
-                    if saved_icon != "classic_amber" {
+                    if saved_icon != "lin_amber" && saved_icon != "lin_auto" {
                         if let Some(cached_png) = read_desktop_app_icon_cache(&saved_icon) {
                             let _ = apply_native_desktop_icon(&handle, &saved_icon, Some(&cached_png));
                         }

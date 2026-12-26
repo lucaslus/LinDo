@@ -123,12 +123,17 @@ it("applies customization immediately, drops background tabs on disable, and rel
       expect(el.querySelector(`[data-testid="settings-group-toggle-${key}"]`)).toBeTruthy();
     }
     await openGroup("appearance");
-    // Clicking info icon expands explanation without toggling switch
-    const mottoInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
-      .find(b => b.getAttribute("aria-label")?.includes("首页顶部标语"))!;
-    expect(mottoInfoBtn).toBeTruthy();
-    await click(mottoInfoBtn);
-    expect(el.querySelector("[data-setting-info-panel]")?.textContent).toContain("真诚 · 友善 · 团结 · 专业");
+    // Clicking info icon on a non-obvious toggle expands explanation without toggling switch
+    const motionInfoBtn = Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
+      .find(b => b.getAttribute("aria-label")?.includes("动态头像与高耗能特效"))!;
+    expect(motionInfoBtn).toBeTruthy();
+    await click(motionInfoBtn);
+    expect(el.querySelector("[data-setting-info-panel]")?.textContent).toContain("基础界面过渡与加载动画默认保持开启");
+    expect(button("动态头像与高耗能特效").getAttribute("aria-checked")).toBe("false");
+    expect(
+      Array.from(el.querySelectorAll<HTMLButtonElement>("button[data-setting-info-btn]"))
+        .find(b => b.getAttribute("aria-label")?.includes("首页顶部标语"))
+    ).toBeUndefined();
     expect(button("首页顶部标语").getAttribute("aria-checked")).toBe("false");
     await click(button("首页顶部标语"));
     await selectMultiTabOption("新标签打开");

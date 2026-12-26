@@ -12,7 +12,7 @@ import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
 @Component
 export struct ReaderEmptyState {
   @Prop @Watch('onPaletteChange') palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
 
   private bgSettings: RenderingContextSettings = new RenderingContextSettings(true);
   private bgCtx: CanvasRenderingContext2D = new CanvasRenderingContext2D(this.bgSettings, LengthMetricsUnit.PX);
@@ -226,7 +226,8 @@ export struct ReaderEmptyState {
 
           LinDoIconArtworkView({
             artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
-            sizeVp: 92
+            sizeVp: 92,
+            isDark: this.palette.isDark
           })
         }
         .width(220)

@@ -52,6 +52,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.Placeable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
@@ -289,7 +291,6 @@ internal fun CommunityProfileScreen(
                 onToggleCompactFeed = onToggleCompactFeed,
                 onChangeFontScale = onChangeFontScale,
                 onToggleAnimations = onToggleAnimations,
-                onOpenBadgesCenter = onOpenBadgesCenter,
                 onOpenFollowSheet = onOpenFollowSheet,
                 onOpenAuthSheet = onOpenAuthSheet,
                 onGenerateQrLogin = onGenerateQrLogin,
@@ -574,47 +575,15 @@ internal fun CommunityProfileScreen(
                         )
                     }
 
-                    if (isAuthorized && fullProfile != null && fullProfile.badges.isNotEmpty()) {
+                    if (isAuthorized && fullProfile != null) {
                         Spacer(modifier = Modifier.height(12.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            fullProfile.badges.forEach { badge ->
-                                UniversalBadgeChip(
-                                    badge = badge,
-                                    compact = true,
-                                    onClick = onInspectBadge
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onOpenBadgesCenter() }
-                                    .padding(horizontal = 4.dp, vertical = 3.5.dp)
-                            ) {
-                                Text(
-                                    text = LinDoMessagesCopy.ALL_BADGES_COUNT.format(
-                                        fullProfile.badgeCount.coerceAtLeast(fullProfile.badges.distinctBy { it.id }.size)
-                                    ),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = palette.inkSecondary,
-                                    maxLines = 1
-                                )
-                                Spacer(modifier = Modifier.width(2.dp))
-                                Icon(
-                                    imageVector = LinDoIcons.ChevronRight,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(12.dp),
-                                    tint = palette.inkTertiary
-                                )
-                            }
-                        }
+                        val totalBadges = fullProfile.badgeCount.coerceAtLeast(fullProfile.badges.distinctBy { it.id }.size)
+                        ProfileBadgesTwoRowWall(
+                            badges = fullProfile.badges,
+                            totalCount = totalBadges,
+                            onInspectBadge = onInspectBadge,
+                            onOpenBadgesCenter = onOpenBadgesCenter
+                        )
                     }
                 }
                 HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -622,98 +591,71 @@ internal fun CommunityProfileScreen(
 
             // LD-193: 5 canonical top-level setting group entries pushing dedicated secondary pages
             item(key = "settings_group_entries") {
-                val customPrefs = CommunityCustomization.preferences
-                val fontScalePreset = ReaderFontScalePreset.fromScale(fontScale)
-
-                val appearanceSummary = "${appearanceLabel(AppAppearance.appearance)} · ${
-                    if (themeStyle == LinDoVisualStyle.LIGHTWEIGHT) "轻量" else themeOption.label
-                }"
-                val readingSummary = "${FeedDensityMode.entries.first { it.isCompact == isCompactFeed }.labelCopy.text} · ${fontScalePreset.labelCopy.text} · ${
-                    if (customPrefs.flatPostStreamLayout) "平铺" else "楼中楼"
-                }"
-                val defaultSortSummary = when (customPrefs.defaultFeedSort) {
-                    "hot" -> "热门"
-                    "new" -> "新帖"
-                    "unread" -> "未读"
-                    "follow" -> "关注"
-                    else -> "动态"
-                }
-                val accountSummary = if (isAuthorized) {
-                    currentUser?.username?.let { "@$it" }.orEmpty()
-                } else if (SavedAccounts.accounts.isNotEmpty()) {
-                    "已保存 ${SavedAccounts.accounts.size} 个账号"
-                } else {
-                    "未登录"
-                }
-                val networkSummary = do_.linux.lindo.core.network.EchRoutingPolicy.mode.labelZh
+                val logoutTint = if (palette.isDark) Color(0xFFD97979) else Color(0xFFC45B5B)
 
                 Column(Modifier.fillMaxWidth().background(palette.cardSurface)) {
                     SettingsGroupEntryRow(
                         groupKey = ProfileSettingsGroup.APPEARANCE.key,
                         icon = LinDoIcons.Palette,
                         title = ProfileSettingsGroup.APPEARANCE.title,
-                        summary = appearanceSummary,
                         onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.APPEARANCE.key) }
                     )
                     SettingsGroupEntryRow(
                         groupKey = ProfileSettingsGroup.READING.key,
                         icon = LinDoIcons.BookOpen,
                         title = ProfileSettingsGroup.READING.title,
-                        summary = readingSummary,
                         onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.READING.key) }
                     )
                     SettingsGroupEntryRow(
                         groupKey = ProfileSettingsGroup.NAVIGATION.key,
                         icon = LinDoIcons.Compass,
                         title = ProfileSettingsGroup.NAVIGATION.title,
-                        summary = defaultSortSummary,
                         onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.NAVIGATION.key) }
                     )
                     SettingsGroupEntryRow(
                         groupKey = ProfileSettingsGroup.ACCOUNT.key,
                         icon = LinDoIcons.User,
                         title = ProfileSettingsGroup.ACCOUNT.title,
-                        summary = accountSummary,
                         onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.ACCOUNT.key) }
                     )
                     SettingsGroupEntryRow(
                         groupKey = ProfileSettingsGroup.NETWORK.key,
                         icon = LinDoIcons.Sliders,
                         title = ProfileSettingsGroup.NETWORK.title,
-                        summary = networkSummary,
                         showDivider = isAuthorized,
                         onClick = { setSelectedSettingsGroupKey(ProfileSettingsGroup.NETWORK.key) }
                     )
-                }
-            }
-
-            // 4. 列表最底部：退出登录（全宽平铺轻分割线风格）
-            if (isAuthorized) {
-                item {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(LinDoTokens.SettingRowHeight)
-                            .background(palette.cardSurface)
-                            .pointerHoverIcon(PointerIcon.Hand)
-                            .rowClickable { onLogout() }
-                            .padding(horizontal = LinDoTokens.PageHorizontalPadding),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = LinDoIcons.LogOut,
-                            contentDescription = LinDoAuthCopy.LOGOUT.text,
-                            modifier = Modifier.size(LinDoTokens.IconS),
-                            tint = Color(0xFFEF4444)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = LinDoAuthCopy.LOGOUT_CURRENT_ACCOUNT.text,
-                            fontSize = LinDoTokens.Body,
-                            fontWeight = FontWeight.Medium,
-                            color = Color(0xFFEF4444)
-                        )
+                    if (isAuthorized) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 54.dp)
+                                .testTag("profile_logout_row")
+                                .background(palette.cardSurface)
+                                .pointerHoverIcon(PointerIcon.Hand)
+                                .rowClickable(role = Role.Button, onClickLabel = LinDoAuthCopy.LOGOUT_CURRENT_ACCOUNT.text) {
+                                    onLogout()
+                                }
+                                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = LinDoIcons.LogOut,
+                                contentDescription = LinDoAuthCopy.LOGOUT.text,
+                                modifier = Modifier.size(20.dp),
+                                tint = logoutTint
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = LinDoAuthCopy.LOGOUT_CURRENT_ACCOUNT.text,
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = logoutTint,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
                     }
                     HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
                 }
@@ -733,6 +675,132 @@ internal fun CommunityProfileScreen(
         ) {
             renderProfileHeader(transparentBackground = true)
         }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProfileBadgesTwoRowWall(
+    badges: List<GrantedBadge>,
+    totalCount: Int,
+    onInspectBadge: (GrantedBadge) -> Unit,
+    onOpenBadgesCenter: () -> Unit
+) {
+    val palette = LocalPalette.current
+    val pillShape = if (palette.isLightweight) androidx.compose.ui.graphics.RectangleShape else RoundedCornerShape(6.dp)
+    Layout(
+        modifier = Modifier.fillMaxWidth().testTag("profile_badges_two_row"),
+        content = {
+            badges.forEach { badge ->
+                UniversalBadgeChip(
+                    badge = badge,
+                    compact = true,
+                    onClick = onInspectBadge
+                )
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .testTag("profile_badges_all_btn")
+                    .clip(pillShape)
+                    .background(palette.subtleSurface)
+                    .border(0.5.dp, palette.hairline, pillShape)
+                    .pointerHoverIcon(PointerIcon.Hand)
+                    .clickable(role = Role.Button, onClickLabel = "查看全部徽章") { onOpenBadgesCenter() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (totalCount > 0) LinDoMessagesCopy.ALL_BADGES_COUNT.format(totalCount) else "徽章",
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkSecondary,
+                    maxLines = 1
+                )
+                Spacer(modifier = Modifier.width(2.dp))
+                Icon(
+                    imageVector = LinDoIcons.ChevronRight,
+                    contentDescription = null,
+                    modifier = Modifier.size(12.dp),
+                    tint = palette.inkTertiary
+                )
+            }
+        }
+    ) { measurables, constraints ->
+        if (measurables.isEmpty()) {
+            return@Layout layout(0, 0) {}
+        }
+        val maxWidth = constraints.maxWidth
+        val hGap = 6.dp.roundToPx()
+        val vGap = 6.dp.roundToPx()
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val totalPlaceable = measurables.last().measure(childConstraints)
+        val badgeMeasurables = measurables.dropLast(1)
+
+        val row0 = mutableListOf<Placeable>()
+        val row1 = mutableListOf<Placeable>()
+        var row0Width = 0
+        var row1Width = 0
+        var carryOver: Placeable? = null
+        var idx = 0
+
+        while (idx < badgeMeasurables.size) {
+            val placeable = badgeMeasurables[idx].measure(childConstraints)
+            val needed = if (row0.isEmpty()) placeable.width else row0Width + hGap + placeable.width
+            if (row0.isEmpty() || needed <= maxWidth) {
+                row0.add(placeable)
+                row0Width = needed
+                idx++
+            } else {
+                carryOver = placeable
+                idx++
+                break
+            }
+        }
+
+        if (carryOver == null && idx >= badgeMeasurables.size) {
+            val neededWithTotal = if (row0.isEmpty()) totalPlaceable.width else row0Width + hGap + totalPlaceable.width
+            if (neededWithTotal <= maxWidth) {
+                row0.add(totalPlaceable)
+            } else {
+                row1.add(totalPlaceable)
+            }
+        } else {
+            var nextPlaceable: Placeable? = carryOver
+            while (nextPlaceable != null) {
+                val widthIfAdded = if (row1.isEmpty()) nextPlaceable.width else row1Width + hGap + nextPlaceable.width
+                if (widthIfAdded + hGap + totalPlaceable.width <= maxWidth) {
+                    row1.add(nextPlaceable)
+                    row1Width = widthIfAdded
+                    nextPlaceable = if (idx < badgeMeasurables.size) {
+                        badgeMeasurables[idx++].measure(childConstraints)
+                    } else {
+                        null
+                    }
+                } else {
+                    break
+                }
+            }
+            row1.add(totalPlaceable)
+        }
+
+        val row0Height = row0.maxOfOrNull { it.height } ?: 0
+        val row1Height = row1.maxOfOrNull { it.height } ?: 0
+        val totalHeight = if (row1.isEmpty()) row0Height else row0Height + vGap + row1Height
+
+        layout(maxWidth, totalHeight) {
+            var x = 0
+            row0.forEach { p ->
+                p.placeRelative(x, (row0Height - p.height) / 2)
+                x += p.width + hGap
+            }
+            if (row1.isNotEmpty()) {
+                var x1 = 0
+                val y1 = row0Height + vGap
+                row1.forEach { p ->
+                    p.placeRelative(x1, y1 + (row1Height - p.height) / 2)
+                    x1 += p.width + hGap
+                }
             }
         }
     }

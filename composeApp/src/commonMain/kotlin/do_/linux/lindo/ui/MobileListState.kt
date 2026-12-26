@@ -104,7 +104,11 @@ internal class MessageLists(
     val notifications = NotificationList(LinuxDoRepository.getCachedRecentNotificationsPage(owner), clock)
     val inbox = MobilePage<TopicSummary>(clock = clock)
     val filters = ScrollState(0)
+    val pmFilters = ScrollState(0)
+    val chatFilters = ScrollState(0)
     var filter = NotificationCategoryFilter.ALL
+    var pmBox by mutableStateOf(PrivateMessagesViewMode.INBOX)
+    var loadedPmBox by mutableStateOf<PrivateMessagesViewMode?>(null)
 
     private var leftNotificationsAt: TimeMark? = null
     private var leftInboxAt: TimeMark? = null

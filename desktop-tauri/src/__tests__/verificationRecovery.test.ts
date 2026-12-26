@@ -985,10 +985,11 @@ it("ProfileSettingsView keeps activityError and bookmarksError visible with veri
     expect(buttonContaining("去验证")).toBeDefined();
     expect(buttonContaining("重试")).toBeDefined();
 
-    // Close 关注 and open 徽章 -> loads 1 bronze badge, filter by 金质 (filteredBadges.length === 0),
+    // Close 关注, return to L1 profile, and open 徽章 via the two-row badge summary pill -> loads 1 bronze badge, filter by 金质 (filteredBadges.length === 0),
     // switch to 全站徽章 -> fails with 403 -> badgesError banner with verify/retry must STILL render!
     await act(async () => closeSubSheetBtn()!.click());
-    await act(async () => buttonContaining("徽章")!.click());
+    await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="settings-subpage-back"]')!.click());
+    await act(async () => node.querySelector<HTMLButtonElement>('[data-testid="profile-badges-all-btn"]')!.click());
     expect(node.textContent).toContain("铜质初见徽章");
     const goldTierBtn = [...node.querySelectorAll("button")].find(
       (el) => el.textContent?.trim() === "金"

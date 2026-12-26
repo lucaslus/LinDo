@@ -29,6 +29,7 @@ MAIN_LINDO_DRAWABLES = MAIN_LINDO_ROOT / "composeApp/src/commonMain/composeResou
 COMPOSE_DRAWABLES = ROOT / "composeApp/src/commonMain/composeResources/drawable"
 ICONS_JSON = MAIN_LINDO_ROOT / "shared/icons/lindo-icons.json"
 BRAND_DIR = MAIN_LINDO_ROOT / "design/brand-v3"
+BRAND_V4_DIR = MAIN_LINDO_ROOT / "design/brand-v4"
 CORE_ASSETS = MAIN_LINDO_ROOT / "crates/lindo-core/assets"
 ANDROID_ASSETS = MAIN_LINDO_ROOT / "composeApp/src/androidMain/assets"
 
@@ -45,7 +46,33 @@ EXTRA_ICONS: dict[str, dict] = {
                 "strokeLinejoin": "round",
             }
         ],
-    }
+    },
+    "PanelRightClose": {
+        "viewBox": "0 0 24 24",
+        "paths": [
+            {
+                "d": "M5 4 H19 C20.1 4 21 4.9 21 6 V18 C21 19.1 20.1 20 19 20 H5 C3.9 20 3 19.1 3 18 V6 C3 4.9 3.9 4 5 4 Z M15 4 V20 M8 9 L11 12 L8 15",
+                "fill": "none",
+                "stroke": "currentColor",
+                "strokeWidth": 1.85,
+                "strokeLinecap": "round",
+                "strokeLinejoin": "round",
+            }
+        ],
+    },
+    "PanelRightOpen": {
+        "viewBox": "0 0 24 24",
+        "paths": [
+            {
+                "d": "M5 4 H19 C20.1 4 21 4.9 21 6 V18 C21 19.1 20.1 20 19 20 H5 C3.9 20 3 19.1 3 18 V6 C3 4.9 3.9 4 5 4 Z M15 4 V20 M10 15 L7 12 L10 9",
+                "fill": "none",
+                "stroke": "currentColor",
+                "strokeWidth": 1.85,
+                "strokeLinecap": "round",
+                "strokeLinejoin": "round",
+            }
+        ],
+    },
 }
 
 APP_SCOPE_MEDIA = ROOT / "harmony-app/AppScope/resources/base/media"
@@ -398,33 +425,63 @@ def generate_launcher_icons() -> None:
     # The launcher applies its own mask. Keep enough room for the mask without
     # adding the large inset from the old Android adaptive-icon canvas.
     canvas_size, artwork_size = 1024, 752
-    ARTWORKS = ("happy", "classic", "wink", "surprised", "sleepy", "official")
-    BACKGROUNDS = {
-        "system": "background",
+    LEGACY_ARTWORKS = ("happy", "classic", "wink", "surprised", "sleepy", "official")
+    LEGACY_BACKGROUNDS = {
+        "system": "icon_bg_system",
         "white": "icon_bg_white",
         "black": "icon_bg_black",
         "amber": "icon_bg_amber",
     }
+    BRAND_V4_VARIANTS = ("amber", "ceramic", "sunset", "champagne")
+
+    # Default launcher icon (`app_layered_image` / `layered_image`):
+    # Brand v4 `Lin · 双叶 Pro` adaptive auto (`lin-ceramic` light / `lin-amber` dark).
+    v4_light_dir = BRAND_V4_DIR / "harmonyos/lin-ceramic"
+    v4_dark_dir = BRAND_V4_DIR / "harmonyos/lin-amber"
     for target in (APP_SCOPE_MEDIA, ENTRY_MEDIA):
         target.mkdir(parents=True, exist_ok=True)
         dark_media = target.parent.parent / "dark/media"
         dark_media.mkdir(parents=True, exist_ok=True)
-        write_solid_png(target / "background.png", canvas_size, canvas_size, (250, 251, 253, 255))
-        write_solid_png(dark_media / "background.png", canvas_size, canvas_size, (18, 18, 18, 255))
+        shutil.copyfile(v4_light_dir / "background.png", target / "background.png")
+        shutil.copyfile(v4_light_dir / "foreground.png", target / "foreground.png")
+        shutil.copyfile(v4_dark_dir / "background.png", dark_media / "background.png")
+        shutil.copyfile(v4_dark_dir / "foreground.png", dark_media / "foreground.png")
 
+    # Legacy solid backgrounds for optional classic/mascot alternate icons.
+    app_dark_media = APP_SCOPE_MEDIA.parent.parent / "dark/media"
+    app_dark_media.mkdir(parents=True, exist_ok=True)
+    write_solid_png(APP_SCOPE_MEDIA / "icon_bg_system.png", canvas_size, canvas_size, (250, 251, 253, 255))
+    write_solid_png(app_dark_media / "icon_bg_system.png", canvas_size, canvas_size, (18, 18, 18, 255))
     colors = {"white": (255, 255, 255, 255), "black": (18, 18, 18, 255), "amber": (246, 183, 60, 255)}
     for name, color in colors.items():
-        write_solid_png(APP_SCOPE_MEDIA / (BACKGROUNDS[name] + ".png"), canvas_size, canvas_size, color)
+        write_solid_png(APP_SCOPE_MEDIA / (LEGACY_BACKGROUNDS[name] + ".png"), canvas_size, canvas_size, color)
 
     alternate_icons = []
-    for artwork in ARTWORKS:
+    # Brand v4 fixed variants placed first in alternateIcons (default `""` is `lin_auto`).
+    for variant in BRAND_V4_VARIANTS:
+        v_dir = BRAND_V4_DIR / "harmonyos" / f"lin-{variant}"
+        bg_res = f"icon_bg_lin_{variant}"
+        fg_res = f"icon_fg_lin_{variant}"
+        shutil.copyfile(v_dir / "background.png", APP_SCOPE_MEDIA / f"{bg_res}.png")
+        shutil.copyfile(v_dir / "foreground.png", APP_SCOPE_MEDIA / f"{fg_res}.png")
+        name = f"lin_{variant}"
+        resource = f"launcher_{name}"
+        layer = {"layered-image": {
+            "background": "$media:" + bg_res,
+            "foreground": "$media:" + fg_res,
+        }}
+        (APP_SCOPE_MEDIA / f"{resource}.json").write_text(json.dumps(layer, indent=2) + "\n", encoding="utf-8")
+        alternate_icons.append({"name": name, "icon": "$media:" + resource})
+
+    # Keep all legacy mascot & LINUX DO alternate icons available incrementally.
+    for artwork in LEGACY_ARTWORKS:
         expression = BRAND_DIR / "expressions" / (artwork + ".svg")
         source = BRAND_DIR / "linuxdo-mark.svg" if artwork == "official" else mark
-        foreground = "foreground" if artwork == "happy" else "icon_fg_" + artwork
+        foreground = "icon_fg_" + artwork
         render_launcher_foreground(source, expression if expression.is_file() else None,
                                    APP_SCOPE_MEDIA / (foreground + ".png"), canvas_size, artwork_size)
-        for background, background_resource in BACKGROUNDS.items():
-            if (artwork == "happy" and background == "system") or (background == "amber" and artwork != "classic"):
+        for background, background_resource in LEGACY_BACKGROUNDS.items():
+            if background == "amber" and artwork != "classic":
                 continue
             name = artwork + "_" + background
             resource = "launcher_" + name
@@ -432,10 +489,9 @@ def generate_launcher_icons() -> None:
                 "background": "$media:" + background_resource,
                 "foreground": "$media:" + foreground,
             }}
-            (APP_SCOPE_MEDIA / (resource + ".json")).write_text(json.dumps(layer, indent=2) + "\n")
+            (APP_SCOPE_MEDIA / (resource + ".json")).write_text(json.dumps(layer, indent=2) + "\n", encoding="utf-8")
             alternate_icons.append({"name": name, "icon": "$media:" + resource})
 
-    shutil.copyfile(APP_SCOPE_MEDIA / "foreground.png", ENTRY_MEDIA / "foreground.png")
     manifest = APP_SCOPE_MEDIA.parents[2] / "app.json5"
     config = json.loads(manifest.read_text(encoding="utf-8"))
     config["app"]["alternateIcons"] = alternate_icons
@@ -470,10 +526,14 @@ def main() -> int:
         if src.exists():
             copy_svg_ensuring_viewbox(src, dst)
 
-    # 3. Export HD brand transparent PNG
+    # 3. Export HD brand transparent PNG (legacy mascot choices) + Brand v4 Lin in-app icons
     mark_src = BRAND_DIR / "sources/mark-transparent.png"
     resize_png(mark_src, ENTRY_MEDIA / "lindo_mark.png", 256)
-    happy_expr_svg = ENTRY_MEDIA / "mascot_expr_happy.svg"
+    for variant in ("amber", "ceramic", "sunset", "champagne"):
+        shutil.copyfile(
+            BRAND_V4_DIR / "harmonyos" / f"lin-{variant}/preview-256.png",
+            ENTRY_MEDIA / f"lindo_lin_{variant}.png",
+        )
 
     # 4. Sync rawfile WebView probe scripts from canonical crates/lindo-core/assets (and Android login-frame-layout.js)
     for script_name in ("visible-forum-page.js", "visible-login-session.js", "login-frame-layout.js"):
@@ -483,13 +543,16 @@ def main() -> int:
         if core_src.exists() and ANDROID_ASSETS.is_dir():
             shutil.copyfile(core_src, ANDROID_ASSETS / script_name)
 
-    # 5. Generate the launcher and start-window resources.
+    # 5. Generate the launcher and start-window resources (Brand v4 Lin default: ceramic light / amber dark).
     generate_launcher_icons()
-    render_launcher_foreground(mark_src, happy_expr_svg, ENTRY_MEDIA / "startIcon.png", 512, 448)
+    entry_dark_media = ENTRY_MEDIA.parent.parent / "dark/media"
+    entry_dark_media.mkdir(parents=True, exist_ok=True)
+    resize_png(BRAND_V4_DIR / "desktop/macos/lin-ceramic-1024.png", ENTRY_MEDIA / "startIcon.png", 512)
+    resize_png(BRAND_V4_DIR / "desktop/macos/lin-amber-1024.png", entry_dark_media / "startIcon.png", 512)
 
     print(
         f"Generated LinDoIconCatalog.ets ({len(icons)} icons: {len(base_icons)}+{len(EXTRA_ICONS)} base + {len(badge_icons)} badges), "
-        f"HD brand PNG, and Happy-composited HarmonyOS launcher/start icons."
+        f"Brand v4 Lin default/alternate HarmonyOS launcher & start icons (legacy icons preserved)."
     )
     return 0
 

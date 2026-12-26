@@ -8,6 +8,26 @@
     "label": "$string:app_name",
     "alternateIcons": [
       {
+        "name": "lin_amber",
+        "icon": "$media:launcher_lin_amber"
+      },
+      {
+        "name": "lin_ceramic",
+        "icon": "$media:launcher_lin_ceramic"
+      },
+      {
+        "name": "lin_sunset",
+        "icon": "$media:launcher_lin_sunset"
+      },
+      {
+        "name": "lin_champagne",
+        "icon": "$media:launcher_lin_champagne"
+      },
+      {
+        "name": "happy_system",
+        "icon": "$media:launcher_happy_system"
+      },
+      {
         "name": "happy_white",
         "icon": "$media:launcher_happy_white"
       },

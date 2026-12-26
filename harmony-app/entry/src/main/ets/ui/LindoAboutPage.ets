@@ -6,6 +6,7 @@ import {
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
 } from './layout/LayoutMetrics';
+import { AppIconArtworkKey, LinDoIconArtworkView } from './LinDoAppIcon';
 import { LinDoIcon } from '../components/LinDoIcon';
 
 class OpenSourceLibSpec {
@@ -46,6 +47,7 @@ export struct LindoAboutPage {
   @Prop hasUpdate: boolean = false;
   @Prop latestVersion: string = '';
   @Prop enableAnimations: boolean = true;
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
 
   onCheckUpdate: () => void = () => {};
   onOpenWebUrl: (url: string, title: string) => void = () => {};
@@ -234,13 +236,16 @@ export struct LindoAboutPage {
         Scroll() {
           Column({ space: 0 }) {
             Column({ space: 10 }) {
-              Image($r('app.media.lindo_mark'))
-                .width(76)
-                .height(76)
-                .objectFit(ImageFit.Contain)
-                .onClick(() => {
-                  this.handleVersionTap();
+              Row() {
+                LinDoIconArtworkView({
+                  artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
+                  sizeVp: 76,
+                  isDark: this.palette.isDark
                 })
+              }
+              .onClick(() => {
+                this.handleVersionTap();
+              })
 
               Text(LinDoCopy.APP_NAME)
                 .fontSize(24)
@@ -274,14 +279,6 @@ export struct LindoAboutPage {
                 .lineHeight(19)
                 .fontColor(this.palette.inkSecondary)
                 .textAlign(TextAlign.Center)
-                .padding({ left: 24, right: 24 })
-
-              Text('问题与建议反馈：请站内搜索 @jedilus 进行私信，或在 GitHub 提交 Issue')
-                .fontSize(12.5)
-                .lineHeight(19)
-                .fontColor(this.palette.inkSecondary)
-                .textAlign(TextAlign.Center)
-                .constraintSize({ maxWidth: 360 })
                 .padding({ left: 24, right: 24 })
 
               Row({ space: 4 }) {
@@ -366,7 +363,7 @@ export struct LindoAboutPage {
             .width('100%')
             .padding({ left: 16, right: 16, top: 14, bottom: 14 })
             .onClick(() => {
-              this.onOpenWebUrl('https://github.com/lucaslus/LinDo/issues', '问题与建议反馈');
+              this.onOpenWebUrl('https://github.com/lucaslus/LinDo/issues', 'GitHub Issues');
             })
 
             Divider().color(this.palette.hairline).strokeWidth(0.5).margin({ left: 50, right: 16 })

@@ -271,7 +271,7 @@ pub(crate) fn resolve_windows_taskbar_app_user_model_props(
     let clean_key = normalized_key.trim().to_ascii_lowercase();
     let exe_str = exe_path.display().to_string();
     let relaunch_cmd = format!("\"{exe_str}\"");
-    if clean_key.is_empty() || clean_key == "classic_amber" {
+    if clean_key.is_empty() || clean_key == "lin_amber" || (clean_key == "lin_auto" && ico_path.is_none()) {
         return (
             "do.linux.lindo".to_string(),
             format!("{exe_str},0"),
@@ -499,7 +499,8 @@ pub(crate) fn sync_windows_taskbar_and_small_icon(w: &tauri::WebviewWindow, img:
 
 pub(crate) fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: Option<&[u8]>) -> Result<(), String> {
     let normalized = normalize_app_icon(key);
-    if normalized == "classic_amber" {
+    let use_bundled_default = normalized == "lin_amber" || (normalized == "lin_auto" && png_bytes.is_none());
+    if use_bundled_default {
         #[cfg(target_os = "macos")]
         {
             let _ = png_bytes;
@@ -514,7 +515,7 @@ pub(crate) fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: O
                     #[cfg(target_os = "windows")]
                     {
                         sync_windows_taskbar_and_small_icon(&w, &default_icon);
-                        sync_windows_app_user_model_properties(&w, "classic_amber", None);
+                        sync_windows_app_user_model_properties(&w, "lin_amber", None);
                     }
                 }
                 if let Some(tray) = app.tray_by_id("main_tray") {
@@ -572,6 +573,7 @@ pub async fn set_desktop_app_icon(
     let normalized = normalize_app_icon(&key);
     let trimmed = png_base64.trim();
     let decoded = if trimmed.is_empty() {
+        remove_desktop_app_icon_cache(&normalized);
         None
     } else {
         let b64 = trimmed
@@ -587,6 +589,7 @@ pub async fn set_desktop_app_icon(
     {
         let mut st = engine.state.lock().unwrap();
         st.preferences.app_icon = normalized.clone();
+        st.preferences.app_icon_v4_migrated = true;
         save_state(&st);
     }
     Ok(normalized)

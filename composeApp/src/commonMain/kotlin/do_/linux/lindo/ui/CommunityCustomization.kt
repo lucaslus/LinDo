@@ -309,7 +309,6 @@ internal fun PostTimeSetting(showDivider: Boolean = true) {
         icon = LinDoIcons.Calendar,
         title = "显示具体发帖时间",
         checked = CommunityCustomization.preferences.showExactPostTime,
-        info = "将「3 小时前」这类相对时间改为本地具体日期与分钟（如 12-17 03:20），方便核对精确时间线。",
         showDivider = showDivider
     ) { enabled ->
         CommunityCustomization.update(CommunityCustomization.preferences.copy(showExactPostTime = enabled))
@@ -341,7 +340,6 @@ internal fun AppearanceMotionSwitchesSection(
         title = "隐藏看板娘形象",
         checked = prefs.hideMascot || palette.isLightweight,
         statusNote = if (palette.isLightweight) "轻量主题已联动" else null,
-        info = "隐藏导航栏、空白页与加载提示中的零度娘插画，让界面保持简洁素净，适合办公等低调场景。",
         enabled = !palette.isLightweight
     ) {
         CommunityCustomization.update(prefs.copy(hideMascot = it))
@@ -351,7 +349,6 @@ internal fun AppearanceMotionSwitchesSection(
         icon = LinDoIcons.Quote,
         title = "首页顶部标语",
         checked = prefs.showHomeMotto,
-        info = "在首页话题列表顶部展示社区格言「真诚 · 友善 · 团结 · 专业」。",
         showDivider = showBottomDivider
     ) {
         CommunityCustomization.update(prefs.copy(showHomeMotto = it))
@@ -442,8 +439,7 @@ internal fun ReadingPreferencesSwitchesSection() {
     SettingsToggleRow(
         icon = LinDoIcons.Bookmark,
         title = "记住上次查看楼层",
-        checked = prefs.rememberReadingFloor,
-        info = "重新进入看过的长帖时自动定位到上次停靠的楼层，并可在顶部提示条一键返回主楼。"
+        checked = prefs.rememberReadingFloor
     ) {
         CommunityCustomization.update(prefs.copy(rememberReadingFloor = it))
     }
@@ -468,7 +464,7 @@ internal fun ReadingPreferencesSwitchesSection() {
         info = if (forceStaticSig) {
             "轻量主题下自动以静态方式展示签名，减少电量与资源占用。"
         } else {
-            "控制帖子与回复底部的个性化签名档展示与动图播放方式。"
+            null
         }
     ) {
         SettingsChoices(
@@ -512,8 +508,7 @@ internal fun NavigationInteractionSettingsSection() {
     SettingsToggleRow(
         icon = LinDoIcons.BookOpen,
         title = "启动后自动打开首帖",
-        checked = prefs.autoOpenFirstTopic,
-        info = "在平板或桌面宽屏双栏模式下进入首页时，自动在右侧阅读区加载列表第一篇话题，免去空白等待。"
+        checked = prefs.autoOpenFirstTopic
     ) {
         CommunityCustomization.update(prefs.copy(autoOpenFirstTopic = it))
     }
@@ -539,8 +534,7 @@ internal fun NavigationInteractionSettingsSection() {
     SettingsToggleRow(
         icon = LinDoIcons.Refresh,
         title = "悬浮刷新按钮",
-        checked = prefs.floatingRefreshButton,
-        info = "在屏幕边缘提供一个可自由上下拖动吸附的快捷刷新圆钮，单手浏览或长帖阅读时刷新更顺手。"
+        checked = prefs.floatingRefreshButton
     ) {
         CommunityCustomization.update(prefs.copy(floatingRefreshButton = it))
     }
@@ -548,8 +542,7 @@ internal fun NavigationInteractionSettingsSection() {
     SettingsToggleRow(
         icon = LinDoIcons.Layers,
         title = "右侧纵向楼层滑块",
-        checked = prefs.verticalFloorScrubber,
-        info = "在长帖阅读页右侧边缘提供纵向快速拖动滑块，松手即可直达目标楼层；已预留侧滑返回安全边距。"
+        checked = prefs.verticalFloorScrubber
     ) {
         CommunityCustomization.update(prefs.copy(verticalFloorScrubber = it))
     }
@@ -557,16 +550,14 @@ internal fun NavigationInteractionSettingsSection() {
     SettingsToggleRow(
         icon = LinDoIcons.Globe,
         title = "内置浏览器打开外链",
-        checked = prefs.openExternalLinksInAppTab,
-        info = "点击外部网页链接时使用系统安全内置标签页打开，无需跳出应用，也不会共享客户端登录凭据。"
+        checked = prefs.openExternalLinksInAppTab
     ) {
         CommunityCustomization.update(prefs.copy(openExternalLinksInAppTab = it))
     }
     SettingsToggleRow(
         icon = LinDoIcons.Lock,
         title = "锁定手机竖屏浏览",
-        checked = prefs.lockPhonePortrait,
-        info = "侧躺刷帖时保持竖屏显示不自动旋转；平板与折叠屏展开状态下自动豁免。"
+        checked = prefs.lockPhonePortrait
     ) {
         CommunityCustomization.update(prefs.copy(lockPhonePortrait = it))
     }
@@ -596,9 +587,7 @@ internal fun NavigationInteractionSettingsSection() {
                     Spacer(Modifier.width(4.dp))
                     Box(
                         modifier = Modifier
-                            .size(26.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(if (appLinkInfoOpen) palette.activeChipBg else Color.Transparent)
+                            .size(28.dp)
                             .clickable(role = Role.Button) { appLinkInfoOpen = !appLinkInfoOpen }
                             .semantics { contentDescription = "查看「默认打开站内链接」说明" },
                         contentAlignment = Alignment.Center
@@ -606,7 +595,7 @@ internal fun NavigationInteractionSettingsSection() {
                         Icon(
                             LinDoIcons.InfoCircle,
                             null,
-                            Modifier.size(14.dp),
+                            Modifier.size(15.dp),
                             tint = if (appLinkInfoOpen) palette.activeChipText else palette.inkTertiary
                         )
                     }

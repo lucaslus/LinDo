@@ -97,7 +97,6 @@ internal fun ProfileSettingsSubPage(
     onToggleCompactFeed: () -> Unit,
     onChangeFontScale: (Float) -> Unit,
     onToggleAnimations: () -> Unit,
-    onOpenBadgesCenter: () -> Unit,
     onOpenFollowSheet: () -> Unit,
     onOpenAuthSheet: () -> Unit,
     onGenerateQrLogin: () -> Unit,
@@ -165,7 +164,6 @@ internal fun ProfileSettingsSubPage(
                                 isAuthorized = isAuthorized,
                                 fullProfile = fullProfile,
                                 accountSummary = accountSummary,
-                                onOpenBadgesCenter = onOpenBadgesCenter,
                                 onOpenFollowSheet = onOpenFollowSheet,
                                 onOpenWebUrl = onOpenWebUrl,
                                 onOpenAuthSheet = onOpenAuthSheet,
@@ -242,7 +240,6 @@ private fun AppearanceSettingsGroupContent(
         icon = LinDoIcons.Sliders,
         title = "配色预设",
         value = currentPreset.label,
-        info = currentPreset.description,
         valueVisual = {
             Box(
                 modifier = Modifier
@@ -284,7 +281,7 @@ private fun AppearanceSettingsGroupContent(
     }
 
     if (onOpenAppIcon != null) {
-        val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+        val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Default
         LinDoSettingRow(
             icon = LinDoIcons.AppsGrid,
             title = LinDoMessagesCopy.ROW_APP_ICON.text,
@@ -386,7 +383,6 @@ private fun AccountSettingsGroupContent(
     isAuthorized: Boolean,
     fullProfile: UserFullProfileSummary?,
     accountSummary: String,
-    onOpenBadgesCenter: () -> Unit,
     onOpenFollowSheet: () -> Unit,
     onOpenWebUrl: (String) -> Unit,
     onOpenAuthSheet: () -> Unit,
@@ -394,13 +390,6 @@ private fun AccountSettingsGroupContent(
     onScanQrLogin: () -> Unit,
     onPromptGuest: (GuestGateScenario) -> Unit
 ) {
-    if (!isAuthorized || fullProfile?.badges.isNullOrEmpty()) {
-        LinDoSettingRow(
-            icon = LinDoIcons.Trophy,
-            title = LinDoMessagesCopy.ROW_BADGE_WALL.text,
-            onClick = onOpenBadgesCenter
-        )
-    }
     LinDoSettingRow(
         icon = LinDoIcons.Users,
         title = LinDoMessagesCopy.ROW_FOLLOW_NETWORK.text,
@@ -427,7 +416,6 @@ private fun AccountSettingsGroupContent(
     LinDoSettingRow(
         icon = LinDoIcons.QrCode,
         title = "登录二维码",
-        value = if (isAuthorized) "生成登录码" else "扫码 / 口令",
         showDivider = false,
         onClick = {
             if (isAuthorized) onGenerateQrLogin()

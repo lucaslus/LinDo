@@ -126,8 +126,7 @@ it("shows incoming direct chat on both entry points until the server confirms it
     expect(opened).toEqual([]);
     expect(document.querySelector('[aria-label="社区聊天"]')?.textContent).toContain("会话 7");
     expect(reads).toBe(3);
-    await click("网页版聊天");
-    expect(opened).toEqual(["https://linux.do/chat"]);
+    expect(Array.from(document.querySelectorAll("button")).find(b => b.textContent?.includes("网页版聊天"))).toBeUndefined();
     expect(dots()).toBe(2);
     await act(async () => (document.querySelector(".chat-room") as HTMLButtonElement).click());
     const event = {type: "channel", channel_id: 7, message: {

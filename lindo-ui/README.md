@@ -12,7 +12,7 @@
 | 层次 | 跨端策略 | 承载目录 |
 | --- | --- | --- |
 | **设计 Token 字典** | 100% 单一真相源，脚本自动编译到四端 | [`tokens/`](./tokens/) + [`tooling/build-tokens.mjs`](./tooling/build-tokens.mjs) |
-| **视觉语言与组件契约** | 100% 统一命名心智、结构与 8 条红线 | [`docs/`](./docs/) + [`specs/`](./specs/) + [`AGENTS.md`](./AGENTS.md) |
+| **视觉语言与组件契约** | 100% 统一命名心智、结构与 9 条红线 | [`docs/`](./docs/) + [`specs/`](./specs/) + [`AGENTS.md`](./AGENTS.md) |
 | **组件库代码实现** | **每端一套独立原生包**，遵循各生态最佳实践 | [`packages/`](./packages/) |
 | **导航与系统交互** | 100% 尊重原生平台习惯（桌面居中窗 / iOS 原生 `.sheet` / Android & 鸿蒙抽屉与手势） | 各端独立 Package 内部 |
 
@@ -57,7 +57,7 @@ npm run tokens:build
 # 校验四端生成的 Token 与 SSOT 是否零漂移
 npm run tokens:check
 
-# 执行设计系统完整性与 8 条红线静态门禁扫描
+# 执行设计系统完整性与 9 条红线静态门禁扫描
 npm run guard:check
 
 # 一次跑完全部 SSOT + 门禁校验

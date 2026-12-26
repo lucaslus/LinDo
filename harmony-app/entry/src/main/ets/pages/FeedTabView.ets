@@ -119,7 +119,7 @@ export struct FeedTabView {
   @Prop selectedParentCategory: CategoryMeta | null = null;
   @Prop @Watch('onFeedFilterChanged') selectedTag: string = '';
   @Prop showHomeMotto: boolean = false;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop keepOpenTopics: boolean = false;
   @Prop openTopics: OpenTopicTabEntry[] = [];
   @Prop activeTopicId: number = 0;
@@ -1039,7 +1039,8 @@ export struct FeedTabView {
           compact: true,
           animate: this.isPullingOverlayActive(),
           enableAnimations: this.enableAnimations,
-          appIconArtwork: this.appIconArtwork
+          appIconArtwork: this.appIconArtwork,
+          isDark: this.palette.isDark
         })
         Text(this.pullPillLabel())
           .fontSize(12)

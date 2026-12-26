@@ -562,15 +562,19 @@ export struct ChatPanelOverlay {
   @Prop windowWidthVp: number = 390;
   @State private roomListWidth: number = 0;
   @Prop @Watch('onRoomVisibilityChanged') covered: boolean = false;
-  @Prop currentUserId: number = 0;
-  @Prop currentUsername: string = '';
+  @Prop @Watch('onAccountContextChanged') currentUserId: number = 0;
+  @Prop @Watch('onAccountContextChanged') currentUsername: string = '';
   @Prop @Watch('onActiveChannelIdChanged') activeChannelId: number = 0;
   @Prop peerHintUsername: string = '';
   @Prop @Watch('onVerifyRestoreChanged') verifyRestoreSignal: number = 0;
   @Prop @Watch('onNudgeSignalChanged') nudgeSignal: number = 0;
   @Prop enableAnimations: boolean = true;
+  @Prop embeddedDirectoryMode: boolean = false;
+  @Prop @Watch('onExternalFilterChanged') externalFilter: string = '';
+  @Prop @Watch('onDirectoryRefreshSignalChanged') directoryRefreshSignal: number = 0;
 
   onChangeChannel: (channelId: number) => void = () => {};
+  onDirectoryStateChanged: (loading: boolean, failed: boolean) => void = () => {};
   onClose: () => void = () => {};
   onOpenWebChat: (url: string) => void = () => {};
   onTriggerVerify: () => void = () => {};
@@ -586,9 +590,9 @@ export struct ChatPanelOverlay {
   // Directory states
   @State private channels: ChatChannel[] = [];
   @State private channelsInitialized: boolean = false;
-  @State private directoryLoading: boolean = false;
+  @State @Watch('emitDirectoryState') private directoryLoading: boolean = false;
   @State private directoryPullRefreshing: boolean = false;
-  @State private directoryFailed: boolean = false;
+  @State @Watch('emitDirectoryState') private directoryFailed: boolean = false;
   @State private directoryChallenge: boolean = false;
   @State private directoryError: string = '';
   @State private searchQuery: string = '';
@@ -627,6 +631,7 @@ export struct ChatPanelOverlay {
   private backInterceptorId: number = 0;
   private disposed: boolean = false;
   private roomEpoch: number = 0;
+  private directoryReqSeq: number = 0;
   private mutationGen: number = 0;
   private bgSyncInFlight: boolean = false;
   private livePollTimerId: number = -1;
@@ -646,27 +651,78 @@ export struct ChatPanelOverlay {
     this.disposed = false;
     ChatRuntimeStore.ensureOwner(this.currentUsername);
     this.searchQuery = ChatRuntimeStore.search;
-    this.activeFilter = ChatRuntimeStore.filter;
+    if (this.externalFilter.length > 0) {
+      this.activeFilter = this.externalFilter;
+      ChatRuntimeStore.filter = this.externalFilter;
+    } else {
+      this.activeFilter = ChatRuntimeStore.filter;
+    }
     this.chatRich = true;
     this.chatBar = ChatRuntimeStore.chatBar;
     if (ChatRuntimeStore.channels !== null) {
       this.channels = ChatRuntimeStore.channels;
       this.channelsInitialized = true;
     }
-    this.backInterceptorId = BackNavigationBridge.register((): boolean => this.handleInternalBack(), 52);
+    if (!this.embeddedDirectoryMode) {
+      this.backInterceptorId = BackNavigationBridge.register((): boolean => this.handleInternalBack(), 52);
+    }
     if (!ChatRuntimeStore.hasFreshSnapshot(this.currentUsername, 30000)) {
       this.loadDirectorySnapshot(false);
     } else {
       this.syncChannelsFromStore();
     }
-    if (this.activeChannelId > 0) {
+    if (!this.embeddedDirectoryMode && this.activeChannelId > 0) {
       this.enterRoom(this.activeChannelId);
     }
+    this.emitDirectoryState();
+  }
+
+  private onAccountContextChanged(): void {
+    this.directoryReqSeq += 1;
+    ChatRuntimeStore.ensureOwner(this.currentUsername);
+    this.directoryLoading = false;
+    this.directoryPullRefreshing = false;
+    this.directoryFailed = false;
+    this.directoryChallenge = false;
+    this.directoryError = '';
+    this.syncChannelsFromStore();
+    if (
+      !this.disposed &&
+      this.currentUserId > 0 &&
+      this.currentUsername.trim().length > 0 &&
+      !ChatRuntimeStore.hasFreshSnapshot(this.currentUsername, 30000)
+    ) {
+      this.loadDirectorySnapshot(false);
+    }
+  }
+
+  private onExternalFilterChanged(): void {
+    if (this.externalFilter.length > 0 && this.externalFilter !== this.activeFilter) {
+      this.activeFilter = this.externalFilter;
+      ChatRuntimeStore.filter = this.externalFilter;
+      try {
+        this.directoryListScroller.scrollEdge(Edge.Top);
+      } catch (_err) {
+        // scroller not attached yet
+      }
+    }
+  }
+
+  private onDirectoryRefreshSignalChanged(): void {
+    if (this.directoryRefreshSignal > 0 && this.embeddedDirectoryMode) {
+      this.loadDirectorySnapshot(true);
+    }
+  }
+
+  private emitDirectoryState(): void {
+    this.onDirectoryStateChanged(this.directoryLoading, this.directoryFailed);
   }
 
   aboutToDisappear(): void {
     this.disposed = true;
     this.roomEpoch += 1;
+    this.directoryReqSeq += 1;
+    this.onDirectoryStateChanged(false, false);
     if (this.backInterceptorId > 0) {
       BackNavigationBridge.unregister(this.backInterceptorId);
       this.backInterceptorId = 0;
@@ -796,6 +852,9 @@ export struct ChatPanelOverlay {
     if (ChatRuntimeStore.channels !== null) {
       this.channels = ChatRuntimeStore.channels;
       this.channelsInitialized = true;
+    } else {
+      this.channels = [];
+      this.channelsInitialized = false;
     }
     this.storeVersionTick += 1;
     if (!this.disposed && ChatRuntimeStore.getOwner() === this.currentUsername.trim().toLowerCase()) {
@@ -808,6 +867,9 @@ export struct ChatPanelOverlay {
       this.directoryPullRefreshing = false;
       return;
     }
+    const reqSeq: number = ++this.directoryReqSeq;
+    const reqOwner: string = this.currentUsername.trim().toLowerCase();
+    const reqSessionGen: number = ArkWebApiBridge.shared().getSessionGen();
     this.directoryLoading = true;
     if (isManual) {
       this.directoryError = '';
@@ -818,11 +880,16 @@ export struct ChatPanelOverlay {
       this.currentUsername,
       true
     );
-    this.directoryLoading = false;
-    this.directoryPullRefreshing = false;
-    if (this.disposed) {
+    if (
+      this.disposed ||
+      reqSeq !== this.directoryReqSeq ||
+      reqOwner !== this.currentUsername.trim().toLowerCase() ||
+      reqSessionGen !== ArkWebApiBridge.shared().getSessionGen()
+    ) {
       return;
     }
+    this.directoryLoading = false;
+    this.directoryPullRefreshing = false;
     if (res.ok && res.data !== null) {
       this.directoryFailed = false;
       this.directoryChallenge = false;
@@ -1747,7 +1814,7 @@ export struct ChatPanelOverlay {
     }
     .width('100%')
     .layoutWeight(1)
-    .padding({ left: 24, right: 24 })
+    .padding({ left: 24, right: 24, bottom: this.embeddedDirectoryMode ? this.bottomAvoidVp : 0 })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
   }
@@ -1843,7 +1910,7 @@ export struct ChatPanelOverlay {
     }
     const rem: number = ChatRuntimeStore.remaining(row);
     if (rem > 0 && rem === row.threadUnread) {
-      return '子讨论有新消息 · 网页版查看';
+      return '子讨论有新消息';
     }
     if (row.preview.trim().length > 0) {
       return row.preview.replace(/\r?\n/g, ' ');
@@ -1869,41 +1936,29 @@ export struct ChatPanelOverlay {
   @Builder
   private directoryView() {
     Column({ space: 0 }) {
-      // Top Bar
-      Row({ space: 8 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
-        }
-        .width(38)
-        .height(38)
-        .borderRadius(19)
-        .onClick(() => {
-          this.onClose();
-        })
+      if (!this.embeddedDirectoryMode) {
+        // Top Bar
+        Row({ space: 8 }) {
+          Stack({ alignContent: Alignment.Center }) {
+            LinDoIcon({ name: 'ArrowLeft', sizeVp: 20, color: this.palette.inkPrimary })
+          }
+          .width(38)
+          .height(38)
+          .onClick(() => {
+            this.onClose();
+          })
 
-        Text('社区聊天')
-          .fontSize(17)
-          .fontWeight(FontWeight.Bold)
-          .fontColor(this.palette.inkPrimary)
-          .layoutWeight(1)
-
-        Row({ space: 4 }) {
-          Text('网页版')
-            .fontSize(12.5)
-            .fontColor(this.palette.inkSecondary)
-          LinDoIcon({ name: 'ExternalLink', sizeVp: 14.5, color: this.palette.inkSecondary })
+          Text('社区聊天')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.palette.inkPrimary)
+            .layoutWeight(1)
         }
-        .height(34)
-        .padding({ left: 10, right: 10 })
-        .borderRadius(17)
-        .onClick(() => {
-          this.onOpenWebChat('https://linux.do/chat');
-        })
+        .width('100%')
+        .height(50)
+        .padding({ left: 8, right: 10 })
+        .alignItems(VerticalAlign.Center)
       }
-      .width('100%')
-      .height(50)
-      .padding({ left: 8, right: 10 })
-      .alignItems(VerticalAlign.Center)
 
       // Search Input Pill
       Row() {
@@ -1928,7 +1983,6 @@ export struct ChatPanelOverlay {
             }
             .width(34)
             .height(34)
-            .borderRadius(17)
             .onClick(() => {
               this.searchQuery = '';
               ChatRuntimeStore.search = '';
@@ -1942,35 +1996,37 @@ export struct ChatPanelOverlay {
         .backgroundColor(this.palette.subtleSurface)
       }
       .width('100%')
-      .padding({ left: 16, right: 16, top: 8 })
+      .padding({ left: 16, right: 16, top: 8, bottom: this.embeddedDirectoryMode ? 6 : 0 })
 
-      // 4 Section Filter Tabs: 全部 / 私聊 / 频道 / 未读
-      Row({ space: 0 }) {
-        ForEach(CHAT_DIRECTORY_FILTERS, (tab: string) => {
-          Column({ space: 6 }) {
-            Text(tab)
-              .fontSize(this.activeFilter === tab ? 14.5 : 14)
-              .fontWeight(this.activeFilter === tab ? FontWeight.Bold : FontWeight.Normal)
-              .fontColor(this.activeFilter === tab ? this.palette.inkPrimary : this.palette.inkSecondary)
-            Row()
-              .width(20)
-              .height(2.5)
-              .borderRadius(1.25)
-              .backgroundColor(this.activeFilter === tab ? this.palette.brandGold : Color.Transparent)
-          }
-          .layoutWeight(1)
-          .padding({ top: 10, bottom: 2 })
-          .alignItems(HorizontalAlign.Center)
-          .onClick(() => {
-            this.activeFilter = tab;
-            ChatRuntimeStore.filter = tab;
-          })
-        }, (tab: string) => tab)
+      if (!this.embeddedDirectoryMode) {
+        // 4 Section Filter Tabs: 全部 / 私聊 / 频道 / 未读
+        Row({ space: 0 }) {
+          ForEach(CHAT_DIRECTORY_FILTERS, (tab: string) => {
+            Column({ space: 6 }) {
+              Text(tab)
+                .fontSize(this.activeFilter === tab ? 14.5 : 14)
+                .fontWeight(this.activeFilter === tab ? FontWeight.Bold : FontWeight.Normal)
+                .fontColor(this.activeFilter === tab ? this.palette.inkPrimary : this.palette.inkSecondary)
+              Row()
+                .width(20)
+                .height(2.5)
+                .borderRadius(1.25)
+                .backgroundColor(this.activeFilter === tab ? this.palette.brandGold : Color.Transparent)
+            }
+            .layoutWeight(1)
+            .padding({ top: 10, bottom: 2 })
+            .alignItems(HorizontalAlign.Center)
+            .onClick(() => {
+              this.activeFilter = tab;
+              ChatRuntimeStore.filter = tab;
+            })
+          }, (tab: string) => tab)
+        }
+        .width('100%')
+        .padding({ left: 12, right: 12 })
+
+        Divider().color(this.palette.hairline).strokeWidth(0.5)
       }
-      .width('100%')
-      .padding({ left: 12, right: 12 })
-
-      Divider().color(this.palette.hairline).strokeWidth(0.5)
 
       if (!this.channelsInitialized && (!this.directoryFailed || this.directoryLoading)) {
         this.chatPlaceholderSkeleton('正在加载会话', false)
@@ -1986,27 +2042,21 @@ export struct ChatPanelOverlay {
               this.loadDirectorySnapshot(true);
             }
           },
-          this.directoryChallenge ? '重新加载' : '网页版聊天',
+          this.directoryChallenge ? '重新加载' : '',
           () => {
             if (this.directoryChallenge) {
               this.loadDirectorySnapshot(true);
-            } else {
-              this.onOpenWebChat('https://linux.do/chat');
             }
           }
         )
       } else if (this.channels.length === 0) {
-        this.chatEmptyView('暂时没有会话', '可以在网页版发起私聊或加入频道', '网页版聊天', () => {
-          this.onOpenWebChat('https://linux.do/chat');
-        })
+        this.chatEmptyView('暂时没有会话', '有新私聊或加入频道后会显示在这里', '', () => {})
       } else if (this.filteredDirectoryChannels().length === 0 && this.searchQuery.trim().length > 0) {
         this.chatEmptyView('没有匹配的会话', '试试其他名称，或切换筛选条件', '', () => {})
       } else if (this.filteredDirectoryChannels().length === 0 && this.activeFilter === '未读') {
         this.chatEmptyView('没有未读消息', '你已经看完所有会话', '', () => {})
       } else if (this.filteredDirectoryChannels().length === 0) {
-        this.chatEmptyView('还没有' + this.activeFilter, '可在网页版开始聊天', '网页版聊天', () => {
-          this.onOpenWebChat('https://linux.do/chat');
-        })
+        this.chatEmptyView('还没有' + this.activeFilter, '切换其他筛选条件查看已有会话', '', () => {})
       } else {
         Refresh({
           refreshing: $$this.directoryPullRefreshing,
@@ -2035,6 +2085,9 @@ export struct ChatPanelOverlay {
                 row.lastId.toString() + '_' +
                 this.storeVersionTick.toString()
             )
+            ListItem() {
+              Row().height(this.bottomAvoidVp + 16)
+            }
           }
           .width('100%')
           .height('100%')
@@ -2042,7 +2095,6 @@ export struct ChatPanelOverlay {
           .friction(HARMONY_LIST_FRICTION)
           .flingSpeedLimit(HARMONY_LIST_FLING_SPEED_LIMIT)
           .edgeEffect(EdgeEffect.Spring, { alwaysEnabled: true })
-          .padding({ bottom: this.bottomAvoidVp + 16 })
         }
         .layoutWeight(1)
         .onRefreshing(() => {
@@ -2673,22 +2725,6 @@ export struct ChatPanelOverlay {
           this.showRoomMoreMenu = false;
           this.runRoomTask('READ');
         })
-
-        Divider().color(this.palette.hairline).strokeWidth(0.5)
-
-        Row({ space: 10 }) {
-          LinDoIcon({ name: 'ExternalLink', sizeVp: 17, color: this.palette.inkPrimary })
-          Text('网页版聊天')
-            .fontSize(14.5)
-            .fontColor(this.palette.inkPrimary)
-        }
-        .width(164)
-        .height(46)
-        .padding({ left: 14, right: 14 })
-        .onClick(() => {
-          this.showRoomMoreMenu = false;
-          this.onOpenWebChat('https://linux.do/chat/c/-/' + this.activeChannelId.toString());
-        })
       }
       .margin({ top: this.topAvoidVp + 50, right: 12 })
       .borderRadius(14)
@@ -2845,7 +2881,7 @@ export struct ChatPanelOverlay {
   build() {
     Stack({ alignContent: Alignment.Top }) {
       Column() {
-        if (this.activeChannelId <= 0) {
+        if (this.embeddedDirectoryMode || this.activeChannelId <= 0) {
           this.directoryView()
         } else {
           this.roomView()
@@ -2853,9 +2889,9 @@ export struct ChatPanelOverlay {
       }
       .width('100%')
       .height('100%')
-      .padding({ top: this.topAvoidVp })
+      .padding({ top: this.embeddedDirectoryMode ? 0 : this.topAvoidVp })
       .alignItems(HorizontalAlign.Center)
-      .backgroundColor(this.palette.canvas)
+      .backgroundColor(this.embeddedDirectoryMode ? this.palette.cardSurface : this.palette.canvas)
 
       if (this.showRoomMoreMenu) {
         this.roomMoreMenuDialog()

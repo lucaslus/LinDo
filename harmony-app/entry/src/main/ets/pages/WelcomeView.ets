@@ -6,7 +6,7 @@ import { DEFAULT_LIGHT_PALETTE, LinDoPalette, withHexAlpha } from '../core/theme
 import { HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION } from '../ui/layout/LayoutMetrics';
 import { LinDoIcon } from '../components/LinDoIcon';
 import { SmartAvatar } from '../ui/components/SmartAvatarAndBadges';
-import { AppIconArtworkKey, AppIconBgKey, LinDoIconArtworkView, LinDoLauncherIconTile } from '../ui/LinDoAppIcon';
+import { AppIconArtworkKey, AppIconBgKey, isBrandV4Artwork, LinDoIconArtworkView, LinDoLauncherIconTile } from '../ui/LinDoAppIcon';
 import { LinDoBrandWordmark } from '../ui/LinDoBrand';
 
 // Keep the three sections of Android LinDoWelcomeScreen in a single scroll
@@ -26,7 +26,7 @@ export struct WelcomeView {
   onEchRoutingModeChange: (mode: string) => void = () => {};
   onTestConnection: () => void = () => {};
   onClearNetworkMemory: () => void = () => {};
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop statusMessage: string = '';
   onToggleThemeMode: () => void = () => {};
   onOpenIconPicker: () => void = () => {};
@@ -47,6 +47,9 @@ export struct WelcomeView {
   private mascotSize(): number {
     if (this.palette.isLightweight) {
       return this.isCompactHeight() ? 80 : 96;
+    }
+    if (isBrandV4Artwork(this.appIconArtwork)) {
+      return this.isCompactHeight() ? 96 : 118;
     }
     if (this.appIconArtwork !== 'happy') {
       return this.isCompactHeight() ? 112 : 140;
@@ -204,7 +207,8 @@ export struct WelcomeView {
           Column() {
             LinDoIconArtworkView({
               artwork: this.palette.isLightweight ? 'official' : this.appIconArtwork,
-              sizeVp: this.mascotSize()
+              sizeVp: this.mascotSize(),
+              isDark: this.palette.isDark
             })
 
             Text(LinDoCopy.WELCOME_GREETING)
@@ -462,7 +466,7 @@ export struct GuestLoginGuideSheet {
   @Prop title: string = '登录后参与社区互动';
   @Prop subtitle: string = '点赞、回复、发帖及查看私有版块需要先登录你的 LINUX DO 账号。';
   @Prop bottomAvoidVp: number = 0;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop appIconBg: AppIconBgKey = 'system';
   @Prop enableAnimations: boolean = true;
   @Prop savedAccounts: SavedAccountEntry[] = [];

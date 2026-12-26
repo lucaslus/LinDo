@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { applyPaletteToDocument, BRAND_THEMES, resolveAvatarUrl } from "../lib/palette";
 import {
+  DesktopAppIconProvider,
   normalizeThemeStyle,
   resolveUiVisualMode,
   UiVisualModeProvider,
@@ -158,7 +159,11 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
     }
   });
 
-  it("never falls back to mascot SVG in resolveAvatarUrl when hideMascot is active", () => {
+  it("never falls back to mascot SVG in resolveAvatarUrl by default or when hideMascot is active", () => {
+    expect(resolveAvatarUrl("")).toBe("/brand/lin-ceramic.svg");
+    document.documentElement.classList.add("dark");
+    expect(resolveAvatarUrl("")).toBe("/brand/lin-amber.svg");
+    document.documentElement.dataset.appIcon = "classic_amber";
     expect(resolveAvatarUrl("")).toBe("/brand/lindo-mark.svg");
     document.documentElement.classList.add("lindo-hide-mascot");
     expect(resolveAvatarUrl("")).toBe("/brand/linuxdo-mark.svg");
@@ -199,27 +204,31 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
 
     const el = mount(
       React.createElement(
-        UiVisualModeProvider,
-        { value: resolveUiVisualMode("standard", true) },
+        DesktopAppIconProvider,
+        { value: "classic_amber" },
         React.createElement(
-          "div",
-          null,
-          React.createElement(BrandMarkIcon, { sizePx: 30 }),
-          React.createElement(MascotIllustration, { pose: "waiting", sizePx: 26 }),
-          React.createElement(MascotIllustration, { pose: "retry", sizePx: 24 }),
-          React.createElement(MascotIllustration, { pose: "rest", sizePx: 20 }),
-          React.createElement(MascotIllustration, { pose: "success", sizePx: 24 }),
-          React.createElement(MascotIllustration, { pose: "greeting", sizePx: 144, alt: "零度娘向你挥手" }),
-          React.createElement(SideRail, {
-            currentTab: "HOME",
-            isDark: true,
-            unreadCount: 0,
-            isMacos: true,
-            onSelectTab: vi.fn(),
-            onPublishClick: vi.fn(),
-            onToggleTheme: vi.fn(),
-          }),
-          React.createElement(TopicReaderPane, emptyReaderProps)
+          UiVisualModeProvider,
+          { value: resolveUiVisualMode("standard", true) },
+          React.createElement(
+            "div",
+            null,
+            React.createElement(BrandMarkIcon, { sizePx: 30 }),
+            React.createElement(MascotIllustration, { pose: "waiting", sizePx: 26 }),
+            React.createElement(MascotIllustration, { pose: "retry", sizePx: 24 }),
+            React.createElement(MascotIllustration, { pose: "rest", sizePx: 20 }),
+            React.createElement(MascotIllustration, { pose: "success", sizePx: 24 }),
+            React.createElement(MascotIllustration, { pose: "greeting", sizePx: 144, alt: "零度娘向你挥手" }),
+            React.createElement(SideRail, {
+              currentTab: "HOME",
+              isDark: true,
+              unreadCount: 0,
+              isMacos: true,
+              onSelectTab: vi.fn(),
+              onPublishClick: vi.fn(),
+              onToggleTheme: vi.fn(),
+            }),
+            React.createElement(TopicReaderPane, emptyReaderProps)
+          )
         )
       )
     );
@@ -306,10 +315,11 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       await new Promise((r) => setTimeout(r, 40));
     });
 
-    // Default: mascot visible, standard theme active
+    // Default: Brand v4 Lin visible (dark -> lin-amber), standard theme active, zero anime mascot
     expect(document.documentElement.classList.contains("lindo-hide-mascot")).toBe(false);
     expect(document.documentElement.classList.contains("lindo-theme-lightweight")).toBe(false);
-    expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).not.toBeNull();
+    expect(el.querySelector('img[src="/brand/lin-amber.svg"]')).not.toBeNull();
+    expect(el.querySelector('img[src="/brand/lindo-mark.svg"]')).toBeNull();
 
     // Open 我的 tab
     const profileBtn = Array.from(el.querySelectorAll("button")).find(
@@ -437,6 +447,7 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
   });
 
   it("renders unified App Logo orbital loader in standard theme and minimal spinner when hideMascot is enabled", () => {
+    document.documentElement.classList.add("dark");
     const withMascot = mount(
       React.createElement(
         UiVisualModeProvider,
@@ -448,7 +459,7 @@ describe("Hide Mascot (隐藏零度娘元素) & Lightweight Theme (轻量主题)
       )
     );
     expect(withMascot.querySelector('[data-logo-loader="1"] .lindo-logo-loader-orbit')).not.toBeNull();
-    expect(withMascot.querySelector('img[src="/brand/lindo-mark.svg"]')).not.toBeNull();
+    expect(withMascot.querySelector('img[src="/brand/lin-amber.svg"]')).not.toBeNull();
 
     act(() => {
       root!.render(

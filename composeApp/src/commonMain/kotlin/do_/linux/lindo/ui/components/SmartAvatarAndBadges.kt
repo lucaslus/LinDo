@@ -597,6 +597,7 @@ fun UniversalBadgeChip(
         Spacer(modifier = Modifier.width(4.dp))
         Text(
             text = badge.name,
+            modifier = if (badge.count > 1) Modifier.weight(1f, fill = false) else Modifier,
             color = palette.inkPrimary,
             fontSize = if (compact) 11.sp else 12.sp,
             fontWeight = FontWeight.Medium,

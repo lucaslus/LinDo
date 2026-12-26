@@ -20,7 +20,7 @@ export struct AccountSettingsContent {
   @Prop currentUser: CurrentUserProfile | null = null;
   @Prop savedAccounts: SavedAccountEntry[] = [];
   @Prop enableAnimations: boolean = true;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop backLayer: number = 10;
 
   onSwitchAccount: (acc: SavedAccountEntry) => void = () => {};

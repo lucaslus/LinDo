@@ -631,13 +631,12 @@ export const ToggleSettingRow: React.FC<{
                 e.stopPropagation();
                 setInfoOpen((v) => !v);
               }}
-              className="lindo-interactive inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full cursor-pointer"
+              className="lindo-interactive inline-flex h-6 w-6 shrink-0 items-center justify-center cursor-pointer"
               style={{
                 color: infoOpen ? "var(--active-chip-text)" : "var(--ink-tertiary)",
-                backgroundColor: infoOpen ? "var(--active-chip-bg)" : "transparent",
               }}
             >
-              <LinDoIcons.InfoCircle size={13.5} />
+              <LinDoIcons.InfoCircle size={14.5} />
             </button>
           )}
         </div>

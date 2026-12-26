@@ -101,7 +101,7 @@ export class StoredPreferencesSnapshot {
   navOrder: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   discoverSectionOrder: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
   echRoutingMode: string = 'ech_force_direct';
-  appIconArtwork: string = 'happy';
+  appIconArtwork: string = 'lin_auto';
   appIconBg: string = 'system';
 }
 

@@ -91,9 +91,7 @@ fun LinDoMascot(
 ) {
     val hideMascot = LocalLinDoHideMascot.current
     val selectedArtwork = LocalLinDoAppIcon.current?.artwork
-    val useOfficeIconForState = selectedArtwork != null &&
-        !selectedArtwork.isMascot &&
-        !(hideMascot && selectedArtwork == LinDoIconArtwork.Official)
+    val useOfficeIconForState = selectedArtwork?.isOfficeRemix == true
     if (hideMascot && !useOfficeIconForState) {
         val palette = LocalPalette.current
         val indicatorSize = size.coerceIn(16.dp, 32.dp)
@@ -155,7 +153,7 @@ fun LinDoMascot(
 
     val isActivelyLoading = state in setOf(LinDoMascotState.Loading, LinDoMascotState.Refreshing)
     val moving = LocalLinDoAnimations.current && animate && isActivelyLoading
-    val effectiveArtwork = selectedArtwork ?: LinDoIconArtwork.Happy
+    val effectiveArtwork = selectedArtwork ?: LinDoIconArtwork.LinAuto
 
     if (isActivelyLoading) {
         LinDoLogoOrbitLoader(

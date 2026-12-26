@@ -16,7 +16,7 @@ struct BottomNavSlot {
   @Prop palette: LinDoPalette = DEFAULT_LIGHT_PALETTE;
   @Prop unreadCount: number = 0;
   @Prop hasUpdate: boolean = false;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop enableAnimations: boolean = true;
   onTap: () => void = () => {};
 
@@ -100,7 +100,8 @@ struct BottomNavSlot {
             if (this.item === 'HOME' && !this.palette.isLightweight) {
               LinDoIconArtworkView({
                 artwork: this.appIconArtwork,
-                sizeVp: 26
+                sizeVp: 26,
+                isDark: this.palette.isDark
               })
             } else {
               LinDoIcon({
@@ -189,7 +190,7 @@ export struct FloatingBottomNav {
   @Prop unreadCount: number = 0;
   @Prop hasUpdate: boolean = false;
   @Prop @Watch('syncIndicator') navOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
-  @Prop appIconArtwork: AppIconArtworkKey = 'happy';
+  @Prop appIconArtwork: AppIconArtworkKey = 'lin_auto';
   @Prop isWideSplit: boolean = false;
   @Prop trailingActionsWidthVp: number = 0;
   @Prop availableWidthVp: number = 0;

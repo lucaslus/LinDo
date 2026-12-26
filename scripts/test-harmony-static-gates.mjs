@@ -304,6 +304,10 @@ function verifySourceAndElfBinaries() {
     'background.png',
     'foreground.png',
     'layered_image.json',
+    'lindo_lin_amber.png',
+    'lindo_lin_ceramic.png',
+    'lindo_lin_champagne.png',
+    'lindo_lin_sunset.png',
     'lindo_mark.png',
     'linuxdo_mark.svg',
     'mascot_expr_happy.svg',
@@ -342,8 +346,23 @@ function verifySourceAndElfBinaries() {
     'app_layered_image.json',
     'background.png',
     'foreground.png',
+    'icon_bg_lin_amber.png',
+    'icon_fg_lin_amber.png',
+    'icon_bg_lin_ceramic.png',
+    'icon_fg_lin_ceramic.png',
+    'icon_bg_lin_sunset.png',
+    'icon_fg_lin_sunset.png',
+    'icon_bg_lin_champagne.png',
+    'icon_fg_lin_champagne.png',
+    'icon_bg_system.png',
+    'icon_fg_happy.png',
     'icon_fg_classic.png',
     'icon_fg_official.png',
+    'launcher_lin_amber.json',
+    'launcher_lin_ceramic.json',
+    'launcher_lin_sunset.json',
+    'launcher_lin_champagne.json',
+    'launcher_happy_system.json',
     'launcher_classic_system.json',
   ];
   const appScopeMediaDir = path.join(HARMONY_APP_DIR, 'AppScope/resources/base/media');
@@ -356,10 +375,38 @@ function verifySourceAndElfBinaries() {
     }
   }
 
+  const requiredDarkAppScopeMediaAssets = [
+    'background.png',
+    'foreground.png',
+    'icon_bg_system.png',
+  ];
+  const darkAppScopeMediaDir = path.join(HARMONY_APP_DIR, 'AppScope/resources/dark/media');
+  for (const asset of requiredDarkAppScopeMediaAssets) {
+    const assetPath = path.join(darkAppScopeMediaDir, asset);
+    if (!fs.existsSync(assetPath) || fs.statSync(assetPath).size <= 0) {
+      throw new Error(
+        `Missing generated Harmony dark AppScope media resource: AppScope/resources/dark/media/${asset} (run python3 scripts/sync-harmony-assets.py)`
+      );
+    }
+  }
+
+  // Verify LinDoIconCatalog includes split-pane sidebar icons required by HomeTabView/Index
+  const catalogSrc = fs.readFileSync(
+    path.join(HARMONY_APP_DIR, 'entry/src/main/ets/core/icons/LinDoIconCatalog.ets'),
+    'utf8'
+  );
+  for (const requiredIcon of ['PanelRightClose', 'PanelRightOpen', 'Archive', 'Inbox']) {
+    assert(
+      catalogSrc.includes(`map.set('${requiredIcon}'`),
+      `LinDoIconCatalog.ets missing required icon "${requiredIcon}" (run python3 scripts/sync-harmony-assets.py)`
+    );
+  }
+
   return {
     mode: 'apptest_source_and_elf',
     rawfilesVerified: requiredRawfiles.length,
-    mediaAssetsVerified: requiredMediaAssets.length + requiredAppScopeMediaAssets.length,
+    mediaAssetsVerified:
+      requiredMediaAssets.length + requiredAppScopeMediaAssets.length + requiredDarkAppScopeMediaAssets.length,
     elfBinaries: elfResults,
   };
 }

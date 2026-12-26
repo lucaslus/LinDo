@@ -42,16 +42,26 @@ private fun brandBorder(dark: Boolean) = if (dark) Color(0xFF262A33) else Color(
 internal fun LinDoGlassAppIcon(tileSize: Dp = 84.dp, isCircle: Boolean = false, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     val hideMascot = LocalLinDoHideMascot.current
-    val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Classic
+    val icon = LocalLinDoAppIcon.current ?: LinDoAppIcon.Default
+    val displayed = icon.artwork.resolveDisplayedArtwork(hideMascot)
     val tileShape = when {
         palette.isLightweight -> RectangleShape
         isCircle -> CircleShape
         else -> RoundedCornerShape(tileSize * 0.25f)
     }
+    if (displayed.isFullBleed && !palette.isLightweight) {
+        LinDoIconArtworkImage(
+            artwork = displayed,
+            modifier = modifier.size(tileSize).clip(tileShape),
+            respectHideMascot = false
+        )
+        return
+    }
     LinDoIconArtworkImage(
-        artwork = icon.artwork.resolveDisplayedArtwork(hideMascot),
+        artwork = displayed,
         modifier = modifier.size(tileSize).clip(tileShape)
-            .background(if (palette.isLightweight) palette.subtleSurface else icon.background.color).padding(tileSize * 0.07f)
+            .background(if (palette.isLightweight) palette.subtleSurface else icon.background.resolvedColor).padding(tileSize * 0.07f),
+        respectHideMascot = false
     )
 }
 
@@ -118,8 +128,9 @@ fun LinDoBrandWordmark(
             contentAlignment = Alignment.Center
         ) {
             LinDoIconArtworkImage(
-                artwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Classic).resolveDisplayedArtwork(hideMascot),
-                modifier = Modifier.size(iconSize)
+                artwork = (LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.LinAuto).resolveDisplayedArtwork(hideMascot),
+                modifier = Modifier.size(iconSize),
+                isDarkOverride = isDark
             )
         }
         Row(
@@ -169,7 +180,7 @@ internal fun LinDoWelcomeScreen(
     BoxWithConstraints(Modifier.fillMaxSize().background(palette.canvas)
         .then(if (showHeader) Modifier.windowInsetsPadding(WindowInsets.statusBars).windowInsetsPadding(WindowInsets.navigationBars) else Modifier)) {
         val hideMascot = LocalLinDoHideMascot.current
-        val selectedArtwork = LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.Happy
+        val selectedArtwork = LocalLinDoAppIcon.current?.artwork ?: LinDoIconArtwork.LinAuto
         val artwork = selectedArtwork.resolveDisplayedArtwork(hideMascot)
         val effectiveHideMascot = hideMascot && artwork == LinDoIconArtwork.Official
         val heroSize = if (effectiveHideMascot) {
@@ -203,7 +214,7 @@ internal fun LinDoWelcomeScreen(
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Column(Modifier.fillMaxWidth().padding(vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
-                    LinDoIconArtworkImage(artwork, Modifier.size(heroSize), respectHideMascot = false)
+                    LinDoIconArtworkImage(artwork, Modifier.size(heroSize), respectHideMascot = false, isDarkOverride = isDark)
                     Spacer(Modifier.height(18.dp))
                     Text(LinDoAuthCopy.WELCOME_GREETING.text, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-0.3).sp,
                         color = brandText(isDark), textAlign = TextAlign.Center, lineHeight = 36.sp)

@@ -806,8 +806,8 @@ class FullAppWorkflowUiE2ETest {
         runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
         waitForTextGone("阅读历史")
 
-        // Badges sub-sheet
-        onNodeWithText("社区徽章墙").edtScrollClick()
+        // Badges sub-sheet (opened from the two-row badge summary pill)
+        onNodeWithTag("profile_badges_all_btn").edtScrollClick()
         waitForText("搜索徽章")
         runOnIdle { assertTrue(BackNavigationBridge.dispatchBack()) }
         waitForTextGone("搜索徽章")

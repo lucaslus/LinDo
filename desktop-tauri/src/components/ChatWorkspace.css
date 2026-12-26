@@ -61,7 +61,7 @@ html.dark .lindo-chat { --chat-unread: rgb(14 116 144 / 22%); }
 .chat-detail { background: var(--card-surface); }
 .lindo-chat .chat-search {
   background: var(--subtle-surface); border-radius: var(--chat-pill); padding: 0 12px;
-  margin: 12px 14px 0; min-height: 38px; color: var(--ink-tertiary);
+  margin: 10px 14px 4px; min-height: 36px; color: var(--ink-tertiary);
 }
 .lindo-chat .chat-search:focus-within, .lindo-chat .chat-edit:focus-within {
   outline: none; border-color: transparent; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--accent) 70%, transparent);
@@ -83,9 +83,9 @@ html.dark .lindo-chat { --chat-unread: rgb(14 116 144 / 22%); }
 .chat-filters [aria-pressed=true]::after {
   content: ""; position: absolute; bottom: 0; width: 14px; height: 3px; background: var(--tab-indicator); border-radius: 2px;
 }
-.chat-directory .chat-filters { gap: 6px; padding: 9px 14px; }
+.chat-directory .chat-filters { gap: 6px; padding: 8px 14px; }
 .chat-directory .chat-filters button {
-  min-height: 26px; padding: 4px 10px; font-size: 12px; border-radius: 20px;
+  min-height: 26px; padding: 4px 12px; font-size: 12px; border-radius: 20px;
   background: var(--subtle-surface);
 }
 .chat-directory .chat-filters button:enabled:hover {

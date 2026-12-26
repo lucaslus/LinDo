@@ -2437,7 +2437,7 @@ internal fun LinDoApp(
         community.paused = !chatVisible || chatUserId == null
         if (chatUser != null && chatUserId != null && chatVisible) {
             community.retryList = {
-                if (community.listFailed) community.readChannels(chatUserId, interactive = true)
+                community.readChannels(chatUserId, interactive = true)
             }
             try {
                 do_.linux.lindo.core.network.directChatUnreadUpdates(
@@ -2453,11 +2453,12 @@ internal fun LinDoApp(
             }
         }
     }
-    LaunchedEffect(community, feed.currentTab, community.page, chatUserId, chatVisible) {
+    LaunchedEffect(community, feed.currentTab, feed.messagesSubTab, community.page, chatUserId, chatVisible) {
+        val chatTabActive = feed.currentTab == MainTab.MESSAGES && feed.messagesSubTab == MessagesSubTab.CHAT
         if (chatVisible && (feed.currentTab == MainTab.MESSAGES || community.page == CommunityPage.CHAT)) {
             community.refreshStaleChannels()
         }
-        if (chatVisible && chatUserId != null && community.page == CommunityPage.CHAT &&
+        if (chatVisible && chatUserId != null && (chatTabActive || community.page == CommunityPage.CHAT) &&
             (community.channels == null || community.listFailed)
         ) {
             community.readChannels(chatUserId, interactive = true)
@@ -2717,6 +2718,27 @@ internal fun LinDoApp(
         if (forceWeb || trimmed.endsWith("#lindo-verify", ignoreCase = true)) {
             openWebPage(cleanedWebUrl)
             return
+        }
+        if (trimmed == CommunityPage.CHAT.web || trimmed == CommunityPage.CHAT.web + "/") {
+            dismissCoveringSheets()
+            community.page = null
+            community.channel = null
+            feed.mobileShowingDetail = false
+            feed.mobileDetailReturnSheet = null
+            feed.currentTab = MainTab.MESSAGES
+            feed.messagesSubTab = MessagesSubTab.CHAT
+            return
+        }
+        val chatRoomMatch = Regex(
+            """^https?://(?:www\.)?linux\.do/chat/c/[^/?#]+/(\d+)(?:[?#].*)?$""",
+            RegexOption.IGNORE_CASE
+        ).matchEntire(trimmed)
+        if (isAuthorized && chatRoomMatch != null) {
+            val channelId = chatRoomMatch.groupValues[1].toIntOrNull()
+            if (channelId != null && channelId > 0) {
+                community.openRoomFromMessagesTab(channelId)
+                return
+            }
         }
         if (community.open(trimmed)) return
         AppLibrary.record(community.owner, trimmed)
@@ -3434,6 +3456,7 @@ internal fun LinDoApp(
                                 selectedCategoryFilter = feed.messagesCategoryFilter,
                                 onSelectCategoryFilter = { feed.messagesCategoryFilter = it },
                                 lists = messageLists,
+                                community = community,
                                 externalRefreshNonce = feed.messagesExternalRefreshNonce,
                                 onRefreshStateChanged = { loading, failed ->
                                     feed.isLoadingMessagesScreen = loading

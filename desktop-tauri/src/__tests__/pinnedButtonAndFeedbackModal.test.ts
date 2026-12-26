@@ -369,8 +369,9 @@ describe("ProfileSettingsView Feedback modal & Pinned Topics sub-sheet", () => {
     });
 
     expect(el.textContent).toContain("账号与社区");
+    expect(el.querySelector('[data-testid="profile-badges-all-btn"]')).toBeTruthy();
     act(() => el.querySelector<HTMLButtonElement>('[data-testid="settings-group-toggle-account"]')!.click());
-    expect(el.textContent).toContain("社区徽章墙");
+    expect(el.textContent).not.toContain("社区徽章墙");
     expect(
       Array.from(el.querySelectorAll("button")).find((b) => b.textContent?.includes("固定帖子"))
     ).toBeUndefined();

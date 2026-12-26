@@ -156,14 +156,12 @@ export struct SettingsToggleRow {
           Stack({ alignContent: Alignment.Center }) {
             LinDoIcon({
               name: 'InfoCircle',
-              sizeVp: 14,
+              sizeVp: 15,
               color: this.infoOpen ? this.palette.activeChipText : this.palette.inkTertiary
             })
           }
-          .width(26)
-          .height(26)
-          .borderRadius(13)
-          .backgroundColor(this.infoOpen ? this.palette.activeChipBg : Color.Transparent)
+          .width(28)
+          .height(28)
           .accessibilityText('查看「' + this.title + '」说明')
           .onClick(() => {
             this.infoOpen = !this.infoOpen;
@@ -334,15 +332,13 @@ export struct ExpandableSettingRow {
           Stack({ alignContent: Alignment.Center }) {
             LinDoIcon({
               name: 'InfoCircle',
-              sizeVp: 14,
+              sizeVp: 15,
               color: this.infoOpen ? this.palette.activeChipText : this.palette.inkTertiary
             })
           }
-          .width(26)
-          .height(26)
-          .borderRadius(13)
+          .width(28)
+          .height(28)
           .margin({ left: 6 })
-          .backgroundColor(this.infoOpen ? this.palette.activeChipBg : Color.Transparent)
           .accessibilityText('查看「' + this.title + '」说明')
           .onClick(() => {
             this.infoOpen = !this.infoOpen;
@@ -658,15 +654,9 @@ export struct SettingsGroupEntryRow {
   build() {
     Column({ space: 0 }) {
       Row({ space: 0 }) {
-        Stack({ alignContent: Alignment.Center }) {
-          LinDoIcon({ name: this.iconName, sizeVp: 18, color: this.palette.inkSecondary })
-        }
-        .width(32)
-        .height(32)
-        .borderRadius(this.palette.isLightweight ? 0 : 8)
-        .backgroundColor(this.palette.subtleSurface)
+        LinDoIcon({ name: this.iconName, sizeVp: 20, color: this.palette.inkSecondary })
 
-        Column().width(12)
+        Column().width(14)
         Text(this.title)
           .fontSize(15.5)
           .fontWeight(600)
@@ -723,7 +713,7 @@ export struct SettingsGroupEntryRow {
         Divider()
           .color(this.palette.hairline)
           .strokeWidth(0.5)
-          .margin({ left: 60, right: 16 })
+          .margin({ left: 50, right: 16 })
       }
     }
     .width('100%')

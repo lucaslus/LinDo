@@ -51,6 +51,7 @@ export class PreferencesStore {
   private static readonly KEY_ECH_ROUTING_MODE: string = 'ech_routing_mode_v2';
   private static readonly KEY_APP_ICON_ARTWORK: string = 'app_icon_artwork_v1';
   private static readonly KEY_APP_ICON_BG: string = 'app_icon_bg_v1';
+  private static readonly KEY_APP_ICON_V4_MIGRATED: string = 'app_icon_v4_migrated_v1';
   private static readonly KEY_LAST_PROMPTED_RELEASE: string = 'last_prompted_release_v1';
   private static readonly KEY_CHALLENGE_LOOP_DISMISS: string = 'challenge_loop_dismiss_v1';
   private static readonly KEY_CACHED_CATEGORIES: string = 'cached_categories_v1';
@@ -123,8 +124,20 @@ export class PreferencesStore {
     snap.navOrder = PreferenceBackend.readPart<string>('navOrder', () => p.getSync(PreferencesStore.KEY_NAV_ORDER, 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE') as string, 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
     snap.discoverSectionOrder = PreferenceBackend.readPart<string>('discoverSectionOrder', () => p.getSync(PreferencesStore.KEY_DISCOVER_SECTION_ORDER, 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM') as string, 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
     snap.echRoutingMode = PreferencesStore.loadEchRoutingMode();
-    snap.appIconArtwork = PreferenceBackend.readPart<string>('appIconArtwork', () => p.getSync(PreferencesStore.KEY_APP_ICON_ARTWORK, 'happy') as string, 'happy');
-    snap.appIconBg = PreferenceBackend.readPart<string>('appIconBg', () => p.getSync(PreferencesStore.KEY_APP_ICON_BG, 'system') as string, 'system');
+    const rawIconArtwork: string = PreferenceBackend.readPart<string>('appIconArtwork', () => p.getSync(PreferencesStore.KEY_APP_ICON_ARTWORK, '') as string, '');
+    const rawIconBg: string = PreferenceBackend.readPart<string>('appIconBg', () => p.getSync(PreferencesStore.KEY_APP_ICON_BG, 'system') as string, 'system');
+    const iconV4Migrated: boolean = PreferenceBackend.readPart<boolean>('appIconV4Migrated', () => p.getSync(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, false) as boolean, false);
+    if (!iconV4Migrated) {
+      const wasUntouchedLegacyDefault: boolean = rawIconArtwork.length === 0 || (rawIconArtwork === 'happy' && rawIconBg === 'system');
+      snap.appIconArtwork = wasUntouchedLegacyDefault ? 'lin_auto' : rawIconArtwork;
+      snap.appIconBg = wasUntouchedLegacyDefault ? 'system' : rawIconBg;
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_ARTWORK, snap.appIconArtwork);
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_BG, snap.appIconBg);
+      PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, true);
+    } else {
+      snap.appIconArtwork = rawIconArtwork.length > 0 ? rawIconArtwork : 'lin_auto';
+      snap.appIconBg = rawIconBg;
+    }
     return snap;
   }
 
@@ -431,10 +444,12 @@ export class PreferencesStore {
 
   static saveAppIconArtwork(artwork: string): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_ARTWORK, artwork);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, true);
   }
 
   static saveAppIconBg(bg: string): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_BG, bg);
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_APP_ICON_V4_MIGRATED, true);
   }
 
   static saveCategoriesSnapshot(json: string): void {

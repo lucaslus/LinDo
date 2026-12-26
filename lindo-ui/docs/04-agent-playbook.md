@@ -12,7 +12,7 @@
 请严格基于 `lindo-ui/` 设计系统开发本次 UI：
 1. 先读取 `lindo-ui/AGENTS.md` 与 `lindo-ui/specs/component-registry.json`。
 2. 所有颜色、圆角、字阶、间距必须来自 `lindo-ui` 生成的平台 Token，禁止硬编码 hex。
-3. 按 `AGENTS.md` 中的组件选型决策树选型，严格遵守 8 条设计红线（特别是：验证态永不标红、弹窗内互斥项用平铺 RadioGroup 禁止边框卡片套娃、移动端触控热区 >= 44）。
+3. 按 `AGENTS.md` 中的组件选型决策树选型，严格遵守 9 条设计红线（特别是：验证态永不标红、弹窗内互斥项用平铺 RadioGroup 禁止边框卡片套娃、图标与 IconButton 无多余背景框、移动端触控热区 >= 44）。
 4. 提交前在 `lindo-ui/` 下运行 `npm run verify:ssot`。
 ```
 
