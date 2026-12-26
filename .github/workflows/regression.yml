@@ -11,25 +11,85 @@ permissions:
   contents: read
 
 jobs:
+  detect-changes:
+    name: Detect affected stacks
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      force_all: ${{ steps.scope.outputs.force_all }}
+      desktop_ts: ${{ steps.scope.outputs.desktop_ts }}
+      desktop_rust: ${{ steps.scope.outputs.desktop_rust }}
+      desktop_js_probes: ${{ steps.scope.outputs.desktop_js_probes }}
+      lindo_ui: ${{ steps.scope.outputs.lindo_ui }}
+      harmony: ${{ steps.scope.outputs.harmony }}
+      android: ${{ steps.scope.outputs.android }}
+      run_desktop_linux: ${{ steps.scope.outputs.run_desktop_linux }}
+      run_desktop_win_mac: ${{ steps.scope.outputs.run_desktop_win_mac }}
+      desktop_matrix: ${{ steps.scope.outputs.desktop_matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Classify changed files into minimal safe test scopes
+        id: scope
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_call" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            python3 scripts/ci_change_scope.py --event "$EVENT_NAME" --force-all
+            exit 0
+          fi
+
+          BASE_REF=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+              BASE_REF="HEAD^1"
+            fi
+          elif [ "$EVENT_NAME" = "push" ] && [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            if ! git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" || true
+            fi
+            if git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
+              BASE_REF="$PUSH_BEFORE"
+            fi
+          fi
+
+          python3 scripts/ci_change_scope.py --event "$EVENT_NAME" --base "$BASE_REF" --head HEAD
+
   desktop:
     name: Desktop tests (${{ matrix.os }})
+    needs: detect-changes
+    if: needs.detect-changes.outputs.run_desktop_linux == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-latest, macos-15]
+        os: ${{ fromJson(needs.detect-changes.outputs.desktop_matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
+
       - uses: pnpm/action-setup@v4
+        if: needs.detect-changes.outputs.desktop_ts == 'true' || needs.detect-changes.outputs.desktop_rust == 'true'
         with:
           version: 10
+
       - uses: actions/setup-node@v4
+        if: needs.detect-changes.outputs.desktop_ts == 'true' || needs.detect-changes.outputs.desktop_rust == 'true'
         with:
           node-version: "22"
           cache: pnpm
           cache-dependency-path: desktop-tauri/pnpm-lock.yaml
+
+      - uses: actions/setup-node@v4
+        if: needs.detect-changes.outputs.desktop_ts != 'true' && needs.detect-changes.outputs.desktop_rust != 'true'
+        with:
+          node-version: "22"
+
       - name: Install desktop frontend dependencies, typecheck, build & test
+        if: needs.detect-changes.outputs.desktop_ts == 'true' || needs.detect-changes.outputs.desktop_rust == 'true'
         working-directory: desktop-tauri
         run: |
           pnpm install --frozen-lockfile
@@ -38,31 +98,34 @@ jobs:
           pnpm exec vitest run --maxWorkers 2 --testTimeout 15000
 
       - name: Verify Desktop UI layout & overflow invariants in real browser
+        if: needs.detect-changes.outputs.desktop_ts == 'true' || needs.detect-changes.outputs.desktop_rust == 'true'
         shell: bash
         run: node scripts/verify-desktop-ui-layout.mjs
+
       - name: Upload Desktop UI layout verification screenshots
-        if: always()
+        if: always() && (needs.detect-changes.outputs.desktop_ts == 'true' || needs.detect-changes.outputs.desktop_rust == 'true')
         uses: actions/upload-artifact@v4
         with:
           name: ui-verify-desktop-${{ matrix.os }}
           path: build/ui-verify/desktop/*.png
           if-no-files-found: ignore
 
-      - name: Run cross-platform WebView bridge & verification probe contract tests
+      - name: Run cross-platform WebView bridge, probe & CI scope contract tests
+        if: needs.detect-changes.outputs.desktop_js_probes == 'true' || needs.detect-changes.outputs.force_all == 'true'
         shell: bash
         run: |
           node --test scripts/test-desktop-webview-bridge.mjs scripts/test-passive-session-expiry.mjs scripts/test-web-verification-probe.mjs scripts/test-web-login-session-probe.mjs scripts/test-android-login-frame-layout.mjs
-          python3 -m unittest scripts/test_render_download_matrix.py
+          python3 -m unittest scripts/test_render_download_matrix.py scripts/test_ci_smart_scope.py
 
       - name: Verify lindo-ui Design System SSOT invariants
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.detect-changes.outputs.lindo_ui == 'true'
         working-directory: lindo-ui
         run: |
           npm run verify:ssot
           npm run test:ssot
 
       - name: Install Linux WebKitGTK & BoringSSL dependencies for Rust tests
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && (needs.detect-changes.outputs.desktop_rust == 'true' || needs.detect-changes.outputs.harmony == 'true')
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
@@ -77,7 +140,7 @@ jobs:
             libclang-dev
 
       - name: Ensure NASM for Windows BoringSSL Rust tests
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.detect-changes.outputs.desktop_rust == 'true'
         shell: pwsh
         run: |
           if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
@@ -89,8 +152,10 @@ jobs:
           }
 
       - uses: dtolnay/rust-toolchain@stable
+        if: needs.detect-changes.outputs.desktop_rust == 'true' || (runner.os == 'Linux' && needs.detect-changes.outputs.harmony == 'true')
 
       - uses: Swatinem/rust-cache@v2
+        if: needs.detect-changes.outputs.desktop_rust == 'true' || (runner.os == 'Linux' && needs.detect-changes.outputs.harmony == 'true')
         with:
           workspaces: |
             crates/lindo-core -> target
@@ -99,10 +164,11 @@ jobs:
           key: regression-${{ matrix.os }}
 
       - name: Run lindo-core Rust unit & BDD contract tests
+        if: needs.detect-changes.outputs.desktop_rust == 'true'
         run: cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib --tests
 
       - name: Verify iOS 15.0+ C-ABI compile gate for lindo-core (macOS)
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.detect-changes.outputs.desktop_rust == 'true'
         env:
           IPHONEOS_DEPLOYMENT_TARGET: "15.0"
         run: |
@@ -110,15 +176,16 @@ jobs:
           cargo check --manifest-path crates/lindo-core/Cargo.toml --locked --target aarch64-apple-ios-sim
 
       - name: Run Desktop Rust unit tests & platform compile gate
+        if: needs.detect-changes.outputs.desktop_rust == 'true'
         run: cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib
 
       - name: Run native-ech Rust gateway tests (ECH rotation, DoH & proxy)
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.detect-changes.outputs.desktop_rust == 'true'
         working-directory: native-ech
         run: cargo test --locked
 
       - name: Run HarmonyOS ArkTS offline typecheck, Hypium, regressions & parity probes
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.detect-changes.outputs.harmony == 'true'
         run: |
           node scripts/test-harmony-typecheck.cjs
           bash scripts/build_host_core_napi.sh
@@ -127,16 +194,18 @@ jobs:
           node scripts/test-harmony-parity-probes.cjs
 
       - name: macOS WebKit appearance, session & upgrade cookie contracts
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.detect-changes.outputs.desktop_rust == 'true'
         run: |
           scripts/test-macos-sheet-appearance.sh
           scripts/test-macos-upgrade-cookies.sh
           node --test scripts/test-macos-reply-session.mjs
+
       - name: Ubuntu 26.04 WebKitGTK reader, appearance, Connect and search
-        if: runner.os == 'Linux'
+        if: runner.os == 'Linux' && needs.detect-changes.outputs.desktop_rust == 'true'
         run: scripts/test-linux-webkit.sh
+
       - name: Upload Linux WebKitGTK UI verification screenshots
-        if: always() && runner.os == 'Linux'
+        if: always() && runner.os == 'Linux' && needs.detect-changes.outputs.desktop_rust == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ui-verify-linux-webkit
@@ -145,6 +214,8 @@ jobs:
 
   android:
     name: Android unit and shared UI tests
+    needs: detect-changes
+    if: needs.detect-changes.outputs.android == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -220,3 +291,24 @@ jobs:
           name: ui-verify-compose-mobile
           path: build/ui-verify/compose/*.png
           if-no-files-found: ignore
+
+  regression-gate:
+    name: Regression gate summary
+    needs: [detect-changes, desktop, android]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Verify no executed regression job failed or was cancelled
+        env:
+          SCOPE_RES: ${{ needs.detect-changes.result }}
+          DESKTOP_RES: ${{ needs.desktop.result }}
+          ANDROID_RES: ${{ needs.android.result }}
+        run: |
+          echo "Regression results: detect-changes=$SCOPE_RES desktop=$DESKTOP_RES android=$ANDROID_RES"
+          for res in "$SCOPE_RES" "$DESKTOP_RES" "$ANDROID_RES"; do
+            if [ "$res" != "success" ] && [ "$res" != "skipped" ]; then
+              echo "ERROR: Regression gate failed ($res)" >&2
+              exit 1
+            fi
+          done

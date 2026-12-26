@@ -58,16 +58,9 @@ jobs:
         with:
           enable-cache: false
 
-      - name: Install frontend dependencies & verify TypeScript
+      - name: Install frontend dependencies
         working-directory: desktop-tauri
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm tsc --noEmit
-
-      - name: Run Rust unit & BDD tests (arm64 host)
-        run: |
-          cargo test --manifest-path crates/lindo-core/Cargo.toml --locked --lib --tests
-          cargo test --manifest-path desktop-tauri/src-tauri/Cargo.toml --locked --lib
+        run: pnpm install --frozen-lockfile
 
       - name: Build & package macOS arm64 + x64 (.zip & .dmg)
         working-directory: desktop-tauri
@@ -89,7 +82,6 @@ jobs:
             uv run --with dmgbuild,pillow python3 ../scripts/build_macos_dmg.py \
               --app "$APP_PATH" \
               --icon src-tauri/icons/icon.icns \
-              --mark ../design/brand-v3/sources/mark-transparent.png \
               --out "$DMG_OUT"
             echo "::endgroup::"
           done
@@ -142,11 +134,9 @@ jobs:
             native-ech -> target
           key: windows-${{ matrix.arch }}
 
-      - name: Install frontend dependencies & verify TypeScript
+      - name: Install frontend dependencies
         working-directory: desktop-tauri
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm tsc --noEmit
+        run: pnpm install --frozen-lockfile
 
       - name: Configure Windows x64 BoringSSL toolchain (NASM)
         if: matrix.arch == 'x64'
@@ -299,17 +289,11 @@ jobs:
           "CMAKE_TOOLCHAIN_FILE=$toolchainNorm" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           Get-Content $toolchainPath
 
-      - name: Run Windows Rust unit tests (RSA + Release Asset Parser)
-        working-directory: desktop-tauri/src-tauri
-        shell: pwsh
-        run: |
-          rustc -Vv
-          cargo test --locked --lib --target ${{ matrix.target }}
-
       - name: Build Windows NSIS (-setup.exe) & MSI installers
         working-directory: desktop-tauri
         shell: pwsh
         run: |
+          rustc -Vv
           $ver = (Get-Content package.json | ConvertFrom-Json).version
           if ($ver -like '*-*') {
             # WiX MSI only allows numeric-only pre-release identifiers (<= 65535), and using X.Y.Z.1
@@ -453,17 +437,9 @@ jobs:
             native-ech -> target
           key: linux-${{ matrix.arch }}
 
-      - name: Install frontend dependencies & verify TypeScript
+      - name: Install frontend dependencies
         working-directory: desktop-tauri
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm tsc --noEmit
-
-      - name: Run Linux Rust unit tests (Bridge + Release Asset Parser)
-        working-directory: desktop-tauri/src-tauri
-        run: |
-          rustc -Vv
-          cargo test --locked --lib --target ${{ matrix.target }}
+        run: pnpm install --frozen-lockfile
 
       - name: Build Linux DEB, RPM & AppImage bundles
         working-directory: desktop-tauri
@@ -471,6 +447,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: "1"
           NO_STRIP: "true"
         run: |
+          rustc -Vv
           VER=$(node -p "require('./package.json').version")
           if [[ "$VER" == *-* ]]; then
             # RPM forbids '-' in Version; follow Fedora pre-release convention: Version=X.Y.Z, Release=0.<pre> (< 1)
@@ -587,25 +564,55 @@ jobs:
           java-version: "21"
       - uses: ./.github/actions/gradle-dependencies
 
-      - name: Ensure Ninja & CMake for BoringSSL Android NDK build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Compute exact content fingerprint for Android liblindo_ech.so (arm64-v8a)
+        id: ech_fp
+        run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
+          NDK_DIR="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+          if [ -z "$NDK_DIR" ] && [ -d "$SDK_DIR/ndk" ]; then
+            NDK_DIR="$(ls -1d "$SDK_DIR/ndk"/* 2>/dev/null | sort -V | tail -n1 || true)"
+          fi
+          NDK_VER="$(basename "${NDK_DIR:-unknown}")"
+          RUSTC_VER="$(rustc -V)"
+          echo "Fingerprint inputs: rustc=$RUSTC_VER ndk=$NDK_VER"
+          python3 scripts/ci_rust_native_fingerprint.py \
+            --abi arm64-v8a \
+            --rustc-version "$RUSTC_VER" \
+            --ndk-version "$NDK_VER"
+
+      - name: Restore exact-match cached Android liblindo_ech.so (arm64-v8a)
+        id: ech_so_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: composeApp/src/androidMain/jniLibs/arm64-v8a
+          key: android-ech-so-arm64-v1-${{ steps.ech_fp.outputs.hash }}
+
+      - name: Ensure Ninja & CMake for BoringSSL Android NDK build (cache miss)
+        if: steps.ech_so_cache.outputs.cache-hit != 'true'
         run: |
           if ! command -v ninja >/dev/null 2>&1 || ! command -v cmake >/dev/null 2>&1; then
             sudo apt-get update && sudo apt-get install -y ninja-build cmake
           fi
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android
-
       - uses: Swatinem/rust-cache@v2
+        if: steps.ech_so_cache.outputs.cache-hit != 'true'
         with:
           workspaces: |
             crates/lindo-core -> target
             native-ech -> target
           key: android-ech-arm64
 
-      - name: Build Android ECH native library (arm64-v8a) from Rust source
+      - name: Build Android ECH native library (arm64-v8a) from Rust source (cache miss)
+        if: steps.ech_so_cache.outputs.cache-hit != 'true'
         run: ./scripts/build_android_ech.sh --arm64-only
+
+      - name: Verify cached Android ECH native library ELF & exported symbols (cache hit)
+        if: steps.ech_so_cache.outputs.cache-hit == 'true'
+        run: ./scripts/build_android_ech.sh --arm64-only --verify-only
 
       - name: Restore consistent debug/release keystore
         env:

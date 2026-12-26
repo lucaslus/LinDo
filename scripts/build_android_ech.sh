@@ -2,10 +2,14 @@
 set -euo pipefail
 
 ARM64_ONLY=false
+VERIFY_ONLY=false
 for arg in "$@"; do
   case "$arg" in
     --arm64-only)
       ARM64_ONLY=true
+      ;;
+    --verify-only)
+      VERIFY_ONLY=true
       ;;
     *)
       echo "Unknown argument: $arg" >&2
@@ -75,36 +79,61 @@ export CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="${CARGO_TARGET_X86_64_LINUX_
 
 echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME ($HOST_TAG)"
 
-if command -v rustup >/dev/null 2>&1; then
-  if [ "$ARM64_ONLY" = "true" ]; then
-    rustup target add aarch64-linux-android
-  else
-    rustup target add aarch64-linux-android x86_64-linux-android
-  fi
-fi
-
-cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --release --target aarch64-linux-android
-
 ARM_OUT="$ROOT_DIR/composeApp/src/androidMain/jniLibs/arm64-v8a"
-mkdir -p "$ARM_OUT"
-cp "$ROOT_DIR/crates/lindo-core/target/aarch64-linux-android/release/liblindo_core.so" "$ARM_OUT/liblindo_ech.so"
-"$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$ARM_OUT/liblindo_ech.so"
-cp "$SYSROOT_LIB/aarch64-linux-android/libc++_shared.so" "$ARM_OUT/libc++_shared.so"
-"$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$ARM_OUT/libc++_shared.so"
+X86_OUT="$ROOT_DIR/composeApp/src/androidMain/jniLibs/x86_64"
 
-if [ "$ARM64_ONLY" != "true" ]; then
-  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --release --target x86_64-linux-android
-  X86_OUT="$ROOT_DIR/composeApp/src/androidMain/jniLibs/x86_64"
-  mkdir -p "$X86_OUT"
-  cp "$ROOT_DIR/crates/lindo-core/target/x86_64-linux-android/release/liblindo_core.so" "$X86_OUT/liblindo_ech.so"
-  "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/liblindo_ech.so"
-  cp "$SYSROOT_LIB/x86_64-linux-android/libc++_shared.so" "$X86_OUT/libc++_shared.so"
-  "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/libc++_shared.so"
+if [ "$VERIFY_ONLY" != "true" ]; then
+  if command -v rustup >/dev/null 2>&1; then
+    if [ "$ARM64_ONLY" = "true" ]; then
+      rustup target add aarch64-linux-android
+    else
+      rustup target add aarch64-linux-android x86_64-linux-android
+    fi
+  fi
+
+  cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --release --target aarch64-linux-android
+
+  mkdir -p "$ARM_OUT"
+  cp "$ROOT_DIR/crates/lindo-core/target/aarch64-linux-android/release/liblindo_core.so" "$ARM_OUT/liblindo_ech.so"
+  "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$ARM_OUT/liblindo_ech.so"
+  cp "$SYSROOT_LIB/aarch64-linux-android/libc++_shared.so" "$ARM_OUT/libc++_shared.so"
+  "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$ARM_OUT/libc++_shared.so"
+
+  if [ "$ARM64_ONLY" != "true" ]; then
+    cargo build --manifest-path "$ROOT_DIR/crates/lindo-core/Cargo.toml" --locked --release --target x86_64-linux-android
+    mkdir -p "$X86_OUT"
+    cp "$ROOT_DIR/crates/lindo-core/target/x86_64-linux-android/release/liblindo_core.so" "$X86_OUT/liblindo_ech.so"
+    "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/liblindo_ech.so"
+    cp "$SYSROOT_LIB/x86_64-linux-android/libc++_shared.so" "$X86_OUT/libc++_shared.so"
+    "$TOOLCHAIN_BIN/llvm-strip" --strip-unneeded "$X86_OUT/libc++_shared.so"
+  fi
 fi
 
 verify_android_so_exports() {
   local abi_label="$1"
   local so_path="$2"
+  local expected_machine="$3"
+  local cpp_shared_path
+  cpp_shared_path="$(dirname "$so_path")/libc++_shared.so"
+  if [ ! -s "$so_path" ]; then
+    echo "ERROR: missing or empty $so_path" >&2
+    exit 1
+  fi
+  if [ ! -s "$cpp_shared_path" ]; then
+    echo "ERROR: missing or empty $cpp_shared_path" >&2
+    exit 1
+  fi
+  python3 - "$so_path" "$expected_machine" "$abi_label" <<'PYEOF'
+import struct, sys
+path, expected, label = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+with open(path, "rb") as fh:
+    hdr = fh.read(20)
+if len(hdr) < 20 or hdr[:4] != b"\x7fELF" or hdr[4] != 2 or hdr[5] != 1:
+    sys.exit(f"ERROR: invalid 64-bit LE ELF header in {path}")
+machine = struct.unpack_from("<H", hdr, 18)[0]
+if machine != expected:
+    sys.exit(f"ERROR: ELF machine mismatch for {label} ({path}): got {machine}, expected {expected}")
+PYEOF
   echo "=== Exported JNI & Core symbols ($abi_label) ==="
   local syms
   syms="$("$TOOLCHAIN_BIN/llvm-nm" -D --defined-only "$so_path")"
@@ -136,9 +165,9 @@ verify_android_so_exports() {
   grep "lindo_core_" <<<"$syms"
 }
 
-verify_android_so_exports "arm64-v8a" "$ARM_OUT/liblindo_ech.so"
+verify_android_so_exports "arm64-v8a" "$ARM_OUT/liblindo_ech.so" 183
 if [ "$ARM64_ONLY" != "true" ]; then
-  verify_android_so_exports "x86_64" "$ROOT_DIR/composeApp/src/androidMain/jniLibs/x86_64/liblindo_ech.so"
+  verify_android_so_exports "x86_64" "$X86_OUT/liblindo_ech.so" 62
 fi
 echo "=== Output sizes ==="
 if [ "$ARM64_ONLY" = "true" ]; then
