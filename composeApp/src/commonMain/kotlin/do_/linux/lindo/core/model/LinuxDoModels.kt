@@ -697,6 +697,8 @@ data class CommunitySearchResult(
     val username: String = "",
     val avatarTemplate: String = "",
     val createdAtText: String = "",
+    /** 话题创建时间（epoch millis），用于「最新话题」本地精确排序；0 表示未知。 */
+    val topicCreatedAtMillis: Long = 0L,
     val categoryName: String = LinDoNetworkCopy.DEFAULT_TECH_CATEGORY.text,
     val categoryColorHex: String = "0E76BD",
     val likeCount: Int = 0,

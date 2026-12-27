@@ -10727,11 +10727,11 @@ export const GlobalSearchModal: React.FC<{
   const [submitted, setSubmitted] = useState<{
     scope: "all" | "users";
     query: string;
-    order: "" | "latest" | "likes" | "views";
+    order: "" | "latest" | "likes" | "views" | "newest_topic" | "recently_viewed";
     filters: CommunitySearchFilters;
   } | null>(null);
   const [immediateNonce, setImmediateNonce] = useState(0);
-  const [order, setOrder] = useState<"" | "latest" | "likes" | "views">("");
+  const [order, setOrder] = useState<"" | "latest" | "likes" | "views" | "newest_topic" | "recently_viewed">("");
   const [showFilters, setShowFilters] = useState(false);
   const [categorySlug, setCategorySlug] = useState("");
   const tagFilterInput = useImeSearchInput("");
@@ -10864,7 +10864,7 @@ export const GlobalSearchModal: React.FC<{
     raw: string,
     overrides?: {
       scope?: "all" | "users";
-      order?: "" | "latest" | "likes" | "views";
+      order?: "" | "latest" | "likes" | "views" | "newest_topic" | "recently_viewed";
       filters?: CommunitySearchFilters;
       skipRecord?: boolean;
     }
@@ -10927,7 +10927,7 @@ export const GlobalSearchModal: React.FC<{
   );
 
   const applyDiscreteSearchUpdate = (next: {
-    order?: "" | "latest" | "likes" | "views";
+    order?: "" | "latest" | "likes" | "views" | "newest_topic" | "recently_viewed";
     filters?: CommunitySearchFilters;
   }) => {
     if (!submitted || submitted.scope !== "all" || searchScope !== "all") return;
@@ -11252,12 +11252,14 @@ export const GlobalSearchModal: React.FC<{
                 { key: "latest", label: "最新发帖" },
                 { key: "likes", label: "最多获赞" },
                 { key: "views", label: "最多浏览" },
+                { key: "newest_topic", label: "最新话题" },
+                { key: "recently_viewed", label: "最近浏览" },
               ].map((opt) => (
                 <button
                   key={opt.key}
                   type="button"
                   onClick={() => {
-                    const nextOrder = opt.key as "" | "latest" | "likes" | "views";
+                    const nextOrder = opt.key as "" | "latest" | "likes" | "views" | "newest_topic" | "recently_viewed";
                     setOrder(nextOrder);
                     applyDiscreteSearchUpdate({ order: nextOrder });
                   }}

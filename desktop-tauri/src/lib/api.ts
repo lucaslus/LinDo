@@ -4840,6 +4840,8 @@ export interface CommunitySearchHit {
   username: string;
   avatarTemplate: string;
   createdAt: string;
+  /** 话题创建时间（ISO），用于「最新话题」本地精确排序。 */
+  topicCreatedAt?: string;
   categoryId?: number;
   categoryName?: string;
   categoryColorHex?: string;
@@ -4879,6 +4881,7 @@ function parseSearchRoot(data: any): {
       username: String(p.username || "linuxdo"),
       avatarTemplate: String(p.avatar_template || ""),
       createdAt: String(p.created_at || ""),
+      topicCreatedAt: String(t.created_at || p.created_at || ""),
       categoryId: catId,
       categoryName: catMeta?.displayName || (catId ? CANONICAL_NAME_BY_ID.get(catId) : undefined),
       categoryColorHex: catMeta?.colorHex,
@@ -4902,6 +4905,7 @@ function parseSearchRoot(data: any): {
       username: String(t.last_poster_username || "linuxdo"),
       avatarTemplate: "",
       createdAt: String(t.created_at || t.last_posted_at || ""),
+      topicCreatedAt: String(t.created_at || t.last_posted_at || ""),
       categoryId: catId,
       categoryName: catMeta?.displayName || (catId ? CANONICAL_NAME_BY_ID.get(catId) : undefined),
       categoryColorHex: catMeta?.colorHex,
@@ -5123,6 +5127,26 @@ export async function searchDirectoryUsers(
   return task;
 }
 
+/** 本地话题浏览历史（topicId -> 最近访问时间 epoch millis）。 */
+export function getLocalTopicVisitTimes(): Map<number, number> {
+  const times = new Map<number, number>();
+  for (const item of getLocalTopicHistory()) {
+    const at = Date.parse(item.visitedAt);
+    if (Number.isFinite(at)) times.set(Number(item.topicId), at);
+  }
+  return times;
+}
+
+/**
+ * 「最新话题」用服务端 order:latest_topic 按话题创建时间排序，「最近浏览」用服务端 order:read 按上次访问日期排序；
+ * 与网页版 `/search?q=...&page=N` 一致：客户端不做话题去重或本地重排，按服务端返回顺序逐页拼接。
+ */
+export function resolveSearchWireOrder(order?: string | null): string | null {
+  if (order === "newest_topic") return "latest_topic";
+  if (order === "recently_viewed") return "read";
+  return order ?? null;
+}
+
 export async function searchCommunity(
   query: string,
   page = 1,
@@ -5134,7 +5158,8 @@ export async function searchCommunity(
   tags: CommunitySearchTagHit[];
   hasMore: boolean;
 }> {
-  const fullQ = buildDiscourseSearchQuery(query, order, filters);
+  const wireOrder = resolveSearchWireOrder(order);
+  const fullQ = buildDiscourseSearchQuery(query, wireOrder, filters);
   if (!fullQ) return { posts: [], users: [], tags: [], hasMore: false };
   const safePage = Math.max(1, page);
   const inlineUserTerm = safePage === 1 ? extractInlineUserSearchTerm(query, filters) : null;
