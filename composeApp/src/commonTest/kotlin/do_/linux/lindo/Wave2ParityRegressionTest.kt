@@ -234,10 +234,14 @@ class Wave2ParityRegressionTest {
         assertTrue(requestedUrls.any { it.contains("period=daily") })
         assertTrue(requestedUrls.any { it.contains("period=weekly") })
 
-        // Verify 4 search sort orders including VIEWS
-        assertEquals(4, SearchSortOrder.entries.size)
+        // Verify 6 search sort orders including VIEWS, NEWEST_TOPIC and RECENTLY_VIEWED
+        assertEquals(6, SearchSortOrder.entries.size)
         assertEquals("views", SearchSortOrder.VIEWS.wireOrder)
         assertEquals("最多浏览", SearchSortOrder.VIEWS.labelCopy.text)
+        assertEquals("最新话题", SearchSortOrder.NEWEST_TOPIC.labelCopy.text)
+        assertEquals("latest_topic", SearchSortOrder.NEWEST_TOPIC.wireOrder)
+        assertEquals("最近浏览", SearchSortOrder.RECENTLY_VIEWED.labelCopy.text)
+        assertEquals("read", SearchSortOrder.RECENTLY_VIEWED.wireOrder)
 
         // Verify advanced search query construction
         val q = buildAdvancedSearchQuery(

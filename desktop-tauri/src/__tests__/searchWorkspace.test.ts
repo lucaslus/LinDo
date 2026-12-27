@@ -93,14 +93,20 @@ it.each(["macos", "windows", "linux"])("reopens search from the keyboard and sid
     await click(button("最多浏览"));
     await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(3)); });
     expect(button("命中第1页").querySelector(marker)).not.toBeNull();
+    await click(button("最新话题"));
+    await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(4)); });
+    expect(decodeURIComponent(reads[3])).toContain("order:latest_topic");
+    await click(button("最近浏览"));
+    await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(5)); });
+    expect(decodeURIComponent(reads[4])).toContain("order:read");
     await click(button("高级筛选"));
     await click(button("仅搜标题"));
-    await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(4)); });
+    await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(6)); });
     expect(button("命中第1页").querySelector(marker)).toBeNull();
     // An explicit repeat refreshes even a warm first page. Reopening alone kept the two pages above.
     await submit();
-    await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(5)); });
-    expect(reads[4]).toBe(reads[3]);
+    await act(async () => { await vi.waitFor(() => expect(reads).toHaveLength(7)); });
+    expect(reads[6]).toBe(reads[5]);
     expect(readRecentSearches("user:searchtester")).toEqual(["Claude"]);
     await click(button("仅搜标题"));
     await settle();

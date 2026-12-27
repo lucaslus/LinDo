@@ -9571,6 +9571,10 @@ object LinuxDoRepository {
                     username = pUsername,
                     avatarTemplate = avatarUrl,
                     createdAtText = formatRelativeTime(pObj["created_at"]?.jsonPrimitive?.contentOrNull),
+                    topicCreatedAtMillis = parseSearchTimestampMillis(
+                        tObj?.get("created_at")?.jsonPrimitive?.contentOrNull
+                            ?: pObj["created_at"]?.jsonPrimitive?.contentOrNull
+                    ),
                     categoryName = catName,
                     categoryColorHex = catColor,
                     likeCount = pObj["like_count"]?.jsonPrimitive?.intOrNull ?: 0,
@@ -9605,6 +9609,10 @@ object LinuxDoRepository {
                         username = tObj["last_poster_username"]?.jsonPrimitive?.contentOrNull ?: "linuxdo",
                         avatarTemplate = "",
                         createdAtText = formatRelativeTime(
+                            tObj["created_at"]?.jsonPrimitive?.contentOrNull
+                                ?: tObj["last_posted_at"]?.jsonPrimitive?.contentOrNull
+                        ),
+                        topicCreatedAtMillis = parseSearchTimestampMillis(
                             tObj["created_at"]?.jsonPrimitive?.contentOrNull
                                 ?: tObj["last_posted_at"]?.jsonPrimitive?.contentOrNull
                         ),
@@ -9747,7 +9755,8 @@ object LinuxDoRepository {
     }
 
     /**
-     * 全局社区搜索（统一走官方全量分页接口 `/search.json?q=...&page=...` 每页最多 50 条，
+     * 全局社区搜索（与网页版 `/search?q=...&page=N` 一致：统一走官方分页接口 `/search.json?q=...&page=...`，
+     * 每页最多 50 条命中帖子，按服务端顺序逐页拼接，不做话题去重或本地重排；
      * 首页纯净词 / `@用户` 并行轻量补查 `/u/search/users.json` 且静默降级，绝不拖累主搜索结果）
      */
     suspend fun searchCommunityPage(
@@ -9818,8 +9827,11 @@ object LinuxDoRepository {
                     else -> null
                 }
             }.orEmpty()
-            val grouped = root["grouped_search_result"] as? JsonObject
-            val hasMore = grouped?.get("more_full_page_results")?.jsonPrimitive?.booleanOrNull == true
+            val moreFrom = { obj: JsonObject? ->
+                (obj?.get("grouped_search_result") as? JsonObject)
+                    ?.get("more_full_page_results")?.jsonPrimitive?.booleanOrNull == true
+            }
+            val hasMore = moreFrom(root)
             SearchPageResult(items = items, hasMore = hasMore, users = users, tags = tags)
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -12435,6 +12447,14 @@ object LinuxDoRepository {
                 is JsonObject -> elem["name"]?.jsonPrimitive?.contentOrNull
                 else -> null
             }?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    private fun parseSearchTimestampMillis(isoString: String?): Long {
+        val raw = isoString?.trim().orEmpty()
+        if (raw.isEmpty()) return 0L
+        return runCatching { Instant.parse(raw).toEpochMilli() }.getOrElse {
+            runCatching { java.time.OffsetDateTime.parse(raw).toInstant().toEpochMilli() }.getOrDefault(0L)
         }
     }
 

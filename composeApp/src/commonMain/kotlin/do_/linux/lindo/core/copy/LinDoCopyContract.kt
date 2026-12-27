@@ -712,7 +712,9 @@ enum class SearchSortOrder(val wireOrder: String?, val labelCopy: LinDoFeedCopy)
     RELEVANCE(null, LinDoFeedCopy.SEARCH_SORT_RELEVANCE),
     LATEST("latest", LinDoFeedCopy.SEARCH_SORT_LATEST),
     LIKES("likes", LinDoFeedCopy.SEARCH_SORT_LIKES),
-    VIEWS("views", LinDoFeedCopy.SEARCH_SORT_VIEWS)
+    VIEWS("views", LinDoFeedCopy.SEARCH_SORT_VIEWS),
+    NEWEST_TOPIC("latest_topic", LinDoFeedCopy.SEARCH_SORT_NEWEST_TOPIC),
+    RECENTLY_VIEWED("read", LinDoFeedCopy.SEARCH_SORT_RECENTLY_VIEWED);
 }
 
 enum class UserActionFilterTab(val apiFilter: String?, val labelCopy: LinDoMessagesCopy) {

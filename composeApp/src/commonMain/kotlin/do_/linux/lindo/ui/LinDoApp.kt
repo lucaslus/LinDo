@@ -22936,17 +22936,23 @@ internal fun GlobalSearchModalSheet(
                 if (retryingAfterError) {
                     LinuxDoRepository.prepareForManualRecovery(explicitRetry = false)
                 }
-                val pageResult = LinuxDoRepository.searchCommunityPage(effectiveQ, submittedOrder.wireOrder, page = nextPage)
+                val pageResult = LinuxDoRepository.searchCommunityPage(
+                    effectiveQ,
+                    submittedOrder.wireOrder,
+                    page = nextPage
+                )
                 val nextItems = pageResult.items
                 if (nextItems.isEmpty()) {
                     hasMoreResults = false
                 } else {
                     val existingKeys = results.asSequence().map { "${it.topicId}_${it.postNumber}" }.toHashSet()
                     val appended = nextItems.filter { "${it.topicId}_${it.postNumber}" !in existingKeys }
-                    if (appended.isEmpty()) {
+                    if (appended.isEmpty() && !pageResult.hasMore) {
                         hasMoreResults = false
                     } else {
-                        results = results + appended
+                        if (appended.isNotEmpty()) {
+                            results = results + appended
+                        }
                         currentPage = nextPage
                         hasMoreResults = pageResult.hasMore
                     }
@@ -23020,7 +23026,11 @@ internal fun GlobalSearchModalSheet(
                 userHits = foundUsers
                 hasMoreResults = false
             } else {
-                val firstPage = LinuxDoRepository.searchCommunityPage(effectiveQuery, submittedOrder.wireOrder, page = 1)
+                val firstPage = LinuxDoRepository.searchCommunityPage(
+                    effectiveQuery,
+                    submittedOrder.wireOrder,
+                    page = 1
+                )
                 completedQuery = effectiveQuery
                 results = firstPage.items
                 userHits = firstPage.users
@@ -23473,13 +23483,14 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
 
-                // 排序切换栏（仅综合模式显示：相关性 / 最新发帖 / 最多获赞 / 最多浏览）
+                // 排序切换栏（仅综合模式显示：相关性 / 最新发帖 / 最多获赞 / 最多浏览 / 最新话题 / 最近浏览）
                 if (searchScope == GlobalSearchScope.ALL) {
                     val sortOrders = SearchSortOrder.entries
                     LinDoSectionTabs(
                         labels = sortOrders.map { it.labelCopy.text },
                         selectedIndex = sortOrder.ordinal,
-                        fontSize = 13.4.sp
+                        fontSize = 13.4.sp,
+                        spacing = 8.dp
                     ) { idx ->
                         val nextOrd = sortOrders.getOrNull(idx) ?: SearchSortOrder.RELEVANCE
                         if (sortOrder != nextOrd) {
