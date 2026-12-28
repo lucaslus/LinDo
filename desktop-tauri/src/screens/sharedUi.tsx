@@ -25,6 +25,7 @@ useForumImageSrc
 } from "../lib/forumMedia";
 import {
 badgeTierMeta,
+extractUsernameFromAvatarUrl,
 isSquareAvatar,
 parseLetterAvatarMeta,
 resolveAvatarGlowClass,
@@ -680,6 +681,71 @@ function observeAvatarInViewport(el: Element, cb: (visible: boolean) => void): (
   };
 }
 
+// A /user_avatar/ URL ending in .png can return an SVG with its own animation
+// timeline. Keep native lazy loading, then unmount the image after one draw.
+function AvatarBase({ src, alt, className, stillSize, onError }: {
+  src: string;
+  alt: string;
+  className: string;
+  stillSize?: number;
+  onError: () => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [frozen, setFrozen] = useState(false);
+  const style = { backgroundColor: "var(--subtle-surface)" };
+
+  function captureFrame(event: React.SyntheticEvent<HTMLImageElement>) {
+    const canvas = canvasRef.current;
+    const image = event.currentTarget;
+    const { naturalWidth: width, naturalHeight: height } = image;
+    const side = Math.min(width, height);
+    if (!canvas || !side) return;
+    try {
+      const context = canvas.getContext("2d");
+      if (!context) return;
+      // Match object-cover. WebKit clips SVGs if we crop in natural image coordinates.
+      const scale = canvas.width / side;
+      const drawWidth = width * scale;
+      const drawHeight = height * scale;
+      const left = (canvas.width - drawWidth) / 2;
+      const top = (canvas.height - drawHeight) / 2;
+      context.drawImage(image, left, top, drawWidth, drawHeight);
+      setFrozen(true);
+    } catch {
+      // Keep the loaded image if the WebView cannot draw it to a canvas.
+    }
+  }
+
+  return (
+    <>
+      {!frozen && (
+        <img
+          src={src}
+          alt={alt}
+          loading="lazy"
+          decoding="async"
+          onLoad={stillSize ? captureFrame : undefined}
+          onError={onError}
+          className={className}
+          style={style}
+        />
+      )}
+      {stillSize && (
+        <canvas
+          ref={canvasRef}
+          width={stillSize}
+          height={stillSize}
+          hidden={!frozen}
+          role="img"
+          aria-label={alt}
+          className={className}
+          style={style}
+        />
+      )}
+    </>
+  );
+}
+
 export const AvatarWithFlair: React.FC<{
   username: string;
   avatarTemplate?: string | null;
@@ -798,6 +864,7 @@ export const AvatarWithFlair: React.FC<{
         ? activeFallback.bridgedUrl || ""
         : primaryResolvedSrc;
 
+  const stillSize = !enableAnimations && extractUsernameFromAvatarUrl(staticAvatarSrc) ? targetBucket : undefined;
   const shapeClass = isSquareAvatar(username, avatarTemplate) ? "lindo-avatar-square" : "rounded-full";
   const glowClass = resolveAvatarGlowClass(username, primaryGroupName, avatarTemplate);
   const shapeAndGlow = `h-full w-full ${shapeClass} ${glowClass} object-cover`.trim();
@@ -893,14 +960,13 @@ export const AvatarWithFlair: React.FC<{
       )}
       {/* Base layer: instant ~3KB static edge CDN avatar, or crisp Discourse Letter Avatar when CDN/origin fails (NEVER WebKit `[?]`) */}
       {displayImgSrc ? (
-        <img
+        <AvatarBase
+          key={`${stillSize}:${displayImgSrc}`}
           src={displayImgSrc}
           alt={username}
-          loading="lazy"
-          decoding="async"
+          stillSize={stillSize}
           onError={handleStaticError}
           className={`relative z-[1] ${shapeAndGlow}`}
-          style={{ backgroundColor: "var(--subtle-surface)" }}
         />
       ) : (
         <div
