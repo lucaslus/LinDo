@@ -213,6 +213,9 @@ pub struct UserPreferences {
     pub pending_feed_new_topics_only: bool,
     #[serde(default = "default_feed_sort")]
     pub default_feed_sort: String,
+    /// "ask" | "inApp" | "system" — how external links open (inApp shares the LINUX DO session).
+    #[serde(default = "default_external_link_open_mode")]
+    pub external_link_open_mode: String,
     #[serde(default)]
     pub enhance_reading: bool,
     #[serde(default = "default_reader_font_family")]
@@ -266,6 +269,16 @@ pub fn normalize_theme_style(raw: &str) -> String {
 }
 pub fn default_feed_sort() -> String {
     "latest".to_string()
+}
+pub fn default_external_link_open_mode() -> String {
+    "ask".to_string()
+}
+pub fn normalize_external_link_open_mode(raw: &str) -> String {
+    match raw.trim() {
+        "inApp" => "inApp".to_string(),
+        "system" => "system".to_string(),
+        _ => "ask".to_string(),
+    }
 }
 pub fn normalize_default_feed_sort(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
@@ -427,6 +440,7 @@ impl Default for UserPreferences {
             multi_tab_browser_click_mode: false,
             pending_feed_new_topics_only: false,
             default_feed_sort: default_feed_sort(),
+            external_link_open_mode: default_external_link_open_mode(),
             enhance_reading: false,
             reader_font_family: default_reader_font_family(),
             reader_font_step: 0,

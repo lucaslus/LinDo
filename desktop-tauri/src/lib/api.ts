@@ -453,6 +453,10 @@ export function setApiDarkTheme(isDark: boolean): void {
   currentApiDarkTheme = isDark;
 }
 
+export function getApiDarkTheme(): boolean {
+  return currentApiDarkTheme;
+}
+
 export interface InteractiveVerifyOptions {
   manual?: boolean;
   forceRefresh?: boolean;
@@ -867,12 +871,13 @@ export async function printMainWebviewInRust(): Promise<void> {
 export async function openInAppForumPanel(
   url: string,
   isDark: boolean,
-  opts?: { compact?: boolean }
+  opts?: { compact?: boolean; allowExternal?: boolean }
 ): Promise<void> {
   return invoke("open_in_app_forum_panel", {
     url,
     isDark,
     ...(opts?.compact ? { compact: true } : {}),
+    ...(opts?.allowExternal ? { allowExternal: true } : {}),
   });
 }
 

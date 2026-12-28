@@ -37,6 +37,50 @@ use windows_core::{Interface, HSTRING, PCWSTR, PWSTR};
 const BRIDGE_WINDOW_LABEL: &str = "lindo-bridge-host";
 const BROWSER_WINDOW_LABEL: &str = "lindo-forum-browser";
 
+/// 当前内置浏览器窗口的真实域名。窗口标题始终带域名前缀，
+/// 防止外站用伪造页面标题冒充 LINUX DO 授权页。
+static BROWSER_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static BRIDGE_CURRENT_HOST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+static BROWSER_ALLOW_EXTERNAL: AtomicBool = AtomicBool::new(false);
+
+fn remember_browser_host(url: &Url) {
+    if let Some(host) = url.host_str() {
+        if let Ok(mut current) = BROWSER_CURRENT_HOST.lock() {
+            *current = host.to_ascii_lowercase();
+        }
+    }
+}
+
+fn remember_bridge_host(url: &Url) {
+    if let Some(host) = url.host_str() {
+        if let Ok(mut current) = BRIDGE_CURRENT_HOST.lock() {
+            *current = host.to_ascii_lowercase();
+        }
+    }
+}
+
+fn current_window_host(window_label: &str) -> String {
+    let lock = if window_label == BROWSER_WINDOW_LABEL {
+        &BROWSER_CURRENT_HOST
+    } else {
+        &BRIDGE_CURRENT_HOST
+    };
+    lock.lock().map(|h| h.clone()).unwrap_or_default()
+}
+
+fn browser_title_with_host(title: &str) -> String {
+    let host = BROWSER_CURRENT_HOST
+        .lock()
+        .map(|h| h.clone())
+        .unwrap_or_default();
+    if host.is_empty() || title == host || title.starts_with(&format!("{host} ")) {
+        title.to_string()
+    } else {
+        format!("{host} — {title}")
+    }
+}
+
+
 static VERIFY_CANCELLED: AtomicBool = AtomicBool::new(false);
 static MAIN_STATUS: AtomicU64 = AtomicU64::new(0);
 static DOCUMENT_PENDING: AtomicBool = AtomicBool::new(false);
@@ -301,7 +345,17 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
             if !matches!(url.scheme(), "discourse" | "lindo")
                 || !matches!(url.host_str(), Some("auth_redirect" | "qr-login"))
             {
+                if window_label == BROWSER_WINDOW_LABEL {
+                    let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
+                    if !crate::platform_bridge::is_browser_navigation_allowed(url, allow_ext) {
+                        return false;
+                    }
+                    remember_browser_host(url);
+                }
                 if window_label == BRIDGE_WINDOW_LABEL {
+                    if matches!(url.scheme(), "https" | "http") {
+                        remember_bridge_host(url);
+                    }
                     // `observe_main_document`'s `NavigationStarting` handler runs after `on_navigation`
                     // and resets per-document challenge state via `CHALLENGE.begin_document()` before
                     // observing challenge URLs, so track post-challenge navs and wake verifier here.
@@ -320,6 +374,10 @@ fn configure_forum_webview<'a, R: tauri::Runtime, M: Manager<R>>(
                     }
                 }
                 return true;
+            }
+            let current_host = current_window_host(window_label);
+            if !crate::platform_bridge::is_auth_callback_allowed(url, Some(&current_host)) {
+                return false;
             }
             let left_site_window = window_label == BRIDGE_WINDOW_LABEL;
             if left_site_window {
@@ -642,7 +700,9 @@ fn open_or_reuse_browser_window(
     target_url: Url,
     dark: bool,
     compact: bool,
+    allow_external: bool,
 ) -> Result<(), String> {
+    BROWSER_ALLOW_EXTERNAL.store(allow_external, Ordering::Release);
     let theme = if dark { Theme::Dark } else { Theme::Light };
     let (width, height, min_w, min_h) = if compact {
         (460.0, 680.0, 380.0, 520.0)
@@ -650,6 +710,7 @@ fn open_or_reuse_browser_window(
         (1120.0, 780.0, 720.0, 520.0)
     };
     let initial_title = target_url.host_str().unwrap_or("linux.do").to_string();
+    remember_browser_host(&target_url);
     if let Some(existing) = app.get_webview_window(BROWSER_WINDOW_LABEL) {
         set_window_memory_low(&existing, false);
         let _ = existing.set_theme(Some(theme));
@@ -679,11 +740,14 @@ fn open_or_reuse_browser_window(
     .on_document_title_changed(|window, title| {
         let clean = title.trim();
         if !clean.is_empty() {
-            let _ = window.set_title(clean);
+            let _ = window.set_title(&browser_title_with_host(clean));
         }
     })
     .on_new_window(move |url, _features| {
-        if matches!(url.scheme(), "https" | "http") {
+        let allow_ext = BROWSER_ALLOW_EXTERNAL.load(Ordering::Acquire);
+        if matches!(url.scheme(), "https" | "http")
+            && crate::platform_bridge::is_browser_navigation_allowed(&url, allow_ext)
+        {
             // Dispatch asynchronously to avoid re-entrant WebView2 callback deadlocks on Windows.
             let host = new_win_app.clone();
             tauri::async_runtime::spawn(async move {
@@ -1090,12 +1154,19 @@ pub async fn native_call(
             let parsed: Url = raw_url
                 .parse()
                 .map_err(|_| "无效的社区链接".to_string())?;
-            if parsed.scheme() != "https" || !is_forum_host(parsed.host_str()) {
+            let allow_external = params
+                .get("allowExternal")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let forum_url = parsed.scheme() == "https" && is_forum_host(parsed.host_str());
+            let external_url =
+                allow_external && matches!(parsed.scheme(), "https" | "http") && parsed.host_str().is_some();
+            if !forum_url && !external_url {
                 return Err("仅允许在内置浏览器打开 linux.do 域名".to_string());
             }
             let dark = params.get("dark").and_then(|v| v.as_bool()).unwrap_or(true);
             let compact = params.get("compact").and_then(|v| v.as_bool()).unwrap_or(false);
-            open_or_reuse_browser_window(&app, parsed, dark, compact)?;
+            open_or_reuse_browser_window(&app, parsed, dark, compact, allow_external)?;
             Ok(json!({}))
         }
         "show" => {

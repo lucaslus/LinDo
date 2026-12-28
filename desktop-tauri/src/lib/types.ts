@@ -54,6 +54,8 @@ export interface SiteWindowRescueEvent {
 export type ThemeStylePref = "standard" | "lightweight";
 export type ColorSchemePreset = "lindo_default" | "linuxdo_web" | "soft_charcoal";
 export type DefaultFeedSortPref = "latest" | "hot" | "new" | "unread" | "follow";
+/** 外链打开方式：每次询问 / 始终内置浏览器（共享 LINUX DO 登录态）/ 始终系统浏览器。 */
+export type ExternalLinkOpenMode = "ask" | "inApp" | "system";
 export type LatestFeedSubFilter = "activity" | "created" | "unanswered";
 
 export type FloatingRefreshEdge = "left" | "right";
@@ -84,6 +86,7 @@ export interface UserPreferences {
   multiTabBrowserClickMode?: boolean;
   pendingFeedNewTopicsOnly?: boolean;
   defaultFeedSort?: DefaultFeedSortPref;
+  externalLinkOpenMode?: ExternalLinkOpenMode;
   enhanceReading?: boolean;
   readerFontFamily?: ReaderFontFamily;
   readerFontStep?: number;

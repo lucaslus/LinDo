@@ -21,7 +21,13 @@ import { KeyboardIcon, ShortcutGuide } from "./ShortcutGuide";
 import { BookmarkReminderModal } from "./ReaderEnhancements";
 import { ingestBookmarkNamesIntoHistory, parseBookmarkName } from "../lib/bookmarkTags";
 import { discoverSectionOrder } from "../lib/customization";
-import type { DefaultFeedSortPref, DiscoverSectionId, ProfileWorkbenchSection } from "../lib/types";
+import type { DefaultFeedSortPref, DiscoverSectionId, ExternalLinkOpenMode, ProfileWorkbenchSection } from "../lib/types";
+import {
+  normalizeExternalLinkOpenMode,
+  openExternalLinkWithChoice,
+  resolveExternalLinkAction,
+  type ExternalLinkOpenChoice,
+} from "../lib/externalLinks";
 import React, { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { listen } from "@tauri-apps/api/event";
@@ -856,6 +862,7 @@ export const AvatarWithFlair: React.FC<{
   sizePx?: number;
   className?: string;
   allowOriginFallback?: boolean;
+  alwaysAnimate?: boolean;
 }> = React.memo(({
   username,
   avatarTemplate,
@@ -865,6 +872,7 @@ export const AvatarWithFlair: React.FC<{
   sizePx = 36,
   className = "",
   allowOriginFallback = true,
+  alwaysAnimate = false,
 }) => {
   const { lightweight, enableAnimations } = useUiVisualMode();
   const flairVis = !lightweight && sizePx >= 28 ? resolveFlairVisual(flair) : null;
@@ -979,7 +987,7 @@ export const AvatarWithFlair: React.FC<{
   const hasAnimCandidate = Boolean(animatedAvatar && animatedAvatar !== avatarTemplate);
   // CSS frame limits do not throttle GIF/WebP decoders. Preview one avatar
   // on deliberate hover, and stop even when the pointer is parked on it.
-  const previewable = enableAnimations && (hasAnimCandidate || Boolean(haloClass));
+  const previewable = enableAnimations && !alwaysAnimate && (hasAnimCandidate || Boolean(haloClass));
   const [previewing, setPreviewing] = useState(false);
   const previewTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const stopPreview = useCallback(() => {
@@ -998,7 +1006,7 @@ export const AvatarWithFlair: React.FC<{
     stopPreview();
     return () => clearTimeout(previewTimer.current);
   }, [previewable, username, animatedAvatar, stopPreview]);
-  const needsMotionGate = previewable && previewing;
+  const needsMotionGate = enableAnimations && (alwaysAnimate ? (hasAnimCandidate || Boolean(haloClass)) : (previewable && previewing));
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [inViewport, setInViewport] = useState<boolean>(
@@ -5111,6 +5119,7 @@ export const ProfileSettingsView: React.FC<{
     | "density"
     | "font"
     | "defaultFeedSort"
+    | "externalLinkOpenMode"
     | "shortcuts"
     | null
   >(null);
@@ -5162,6 +5171,37 @@ export const ProfileSettingsView: React.FC<{
     setArchiveError(null);
     setShowArchiveConfirm(false);
   }, [currentUser?.username, isAuthorized]);
+
+  // 「我的」页数据条：访问天数 / 已读帖子 / 获赞 / 发帖数，来自公开资料 summary。
+  const [myStats, setMyStats] = useState<{
+    daysVisited: number;
+    postsReadCount: number;
+    likesReceived: number;
+    postCount: number;
+  } | null>(null);
+  useEffect(() => {
+    if (!isAuthorized || !currentUser?.username) {
+      setMyStats(null);
+      return;
+    }
+    let cancelled = false;
+    fetchPublicUserProfile(currentUser.username)
+      .then((profile) => {
+        if (cancelled) return;
+        setMyStats({
+          daysVisited: profile.daysVisited,
+          postsReadCount: profile.postsReadCount,
+          likesReceived: profile.likesReceived,
+          postCount: profile.postCount,
+        });
+      })
+      .catch(() => {
+        if (!cancelled) setMyStats(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthorized, currentUser?.username]);
 
   const [bookmarks, setBookmarks] = useState<any[]>([]);
   const [bookmarksPage, setBookmarksPage] = useState(0);
@@ -5726,6 +5766,35 @@ export const ProfileSettingsView: React.FC<{
                 ))}
               </div>
             </div>
+
+            {/* 数据条：访问天数 / 已读帖子 / 获赞 / 发帖数 */}
+            {isAuthorized && (
+              <div
+                role="group"
+                aria-label="我的社区数据"
+                className="mt-3 grid w-full grid-cols-4 rounded-2xl px-2 py-3"
+                style={{ backgroundColor: "var(--subtle-surface)" }}
+              >
+                {[
+                  { label: "访问天数", value: myStats?.daysVisited },
+                  { label: "已读帖子", value: myStats?.postsReadCount },
+                  { label: "获赞", value: myStats?.likesReceived },
+                  { label: "发帖数", value: myStats?.postCount },
+                ].map((item) => (
+                  <div key={item.label} className="flex min-w-0 flex-col items-center gap-0.5">
+                    <span
+                      className="text-[17px] font-bold leading-tight tabular-nums"
+                      style={{ color: "var(--ink-primary)" }}
+                    >
+                      {item.value == null ? "—" : formatCompactCount(item.value)}
+                    </span>
+                    <span className="text-[11.5px]" style={{ color: "var(--ink-tertiary)" }}>
+                      {item.label}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
 
             {/* 社区资产与成长快捷入口：Connect / Credit 积分 / CDK（复用既有内置链接，零后台请求） */}
             <div role="group" aria-label="社区资产入口" className="mt-3 grid w-full grid-cols-3 gap-2">
@@ -6311,6 +6380,42 @@ export const ProfileSettingsView: React.FC<{
                 onUpdatePreferences({ ...preferences, quickSilentBookmark })
               }
             />
+            <ExpandableSetting
+              icon={<LinDoIcons.Globe size={19} />}
+              title="外链打开方式"
+              value={
+                (
+                  {
+                    ask: "每次询问",
+                    inApp: "内置浏览器",
+                    system: "系统浏览器",
+                  } as Record<ExternalLinkOpenMode, string>
+                )[normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)]
+              }
+              expanded={expandedRow === "externalLinkOpenMode"}
+              onToggle={() =>
+                setExpandedRow(expandedRow === "externalLinkOpenMode" ? null : "externalLinkOpenMode")
+              }
+            >
+              <SettingsSegmentedChoices
+                options={[
+                  { key: "ask" as ExternalLinkOpenMode, label: "每次询问" },
+                  { key: "inApp" as ExternalLinkOpenMode, label: "内置浏览器" },
+                  { key: "system" as ExternalLinkOpenMode, label: "系统浏览器" },
+                ]}
+                selected={normalizeExternalLinkOpenMode(preferences.externalLinkOpenMode)}
+                onSelect={(externalLinkOpenMode) =>
+                  onUpdatePreferences({ ...preferences, externalLinkOpenMode })
+                }
+              />
+              <p
+                className="mt-2 text-[12px] leading-relaxed"
+                style={{ color: "var(--ink-tertiary)" }}
+              >
+                内置浏览器与 LinDo 共用 LINUX DO 登录状态，打开支持 LINUX DO OAuth
+                授权的外站时可直接完成授权；系统浏览器使用浏览器自己的登录状态。风险链接无论哪种方式都会先弹安全确认。
+              </p>
+            </ExpandableSetting>
             <ToggleSettingRow
               icon={<LinDoIcons.Refresh size={19} />}
               title="悬浮刷新按钮"
@@ -12189,20 +12294,21 @@ export const PublicUserCardModal: React.FC<{
       }
     }
     const assessment = classifyExternalUrl(href, anchorEl?.textContent);
-    if (assessment.tier === "BLOCKED") {
+    const action = resolveExternalLinkAction(assessment.tier);
+    if (action === "blocked") {
       setBlockedLinkNotice(assessment.riskReason || "已拦截不安全链接");
       return;
     }
-    if (assessment.tier === "INTERNAL") {
+    if (action === "internal") {
       if (onOpenInAppUrl) onOpenInAppUrl(assessment.normalizedUrl);
       else openUrl(assessment.normalizedUrl);
       return;
     }
-    if (assessment.tier === "TRUSTED") {
-      openUrl(assessment.normalizedUrl);
+    if (action === "prompt") {
+      setPendingExternalLink(assessment);
       return;
     }
-    setPendingExternalLink(assessment);
+    void openExternalLinkWithChoice(assessment.normalizedUrl, action);
   };
 
   const handleFollowClick = async () => {
@@ -13040,13 +13146,13 @@ export const PublicUserCardModal: React.FC<{
         <ExternalLinkSafetyModal
           assessment={pendingExternalLink}
           onCancel={() => setPendingExternalLink(null)}
-          onConfirm={(remember) => {
+          onConfirm={(remember, choice) => {
             const target = pendingExternalLink;
             setPendingExternalLink(null);
             if (remember && target.canRememberHost && target.hostname) {
               rememberTrustedExternalHost(target.hostname);
             }
-            openUrl(target.normalizedUrl);
+            void openExternalLinkWithChoice(target.normalizedUrl, choice);
           }}
         />
       )}
@@ -13801,7 +13907,7 @@ export const DesktopUpdateModal: React.FC<{
 /* ==================== 外链安全风险分级确认弹窗（对齐官方 Web Theme #128） ==================== */
 export const ExternalLinkSafetyModal: React.FC<{
   assessment: ExternalUrlAssessment;
-  onConfirm: (rememberHost: boolean) => void;
+  onConfirm: (rememberHost: boolean, choice: ExternalLinkOpenChoice) => void;
   onCancel: () => void;
 }> = ({ assessment, onConfirm, onCancel }) => {
   const [rememberHost, setRememberHost] = useState(false);
@@ -13908,32 +14014,46 @@ export const ExternalLinkSafetyModal: React.FC<{
               onChange={(e) => setRememberHost(e.target.checked)}
               className="h-3.5 w-3.5 rounded accent-amber-400 cursor-pointer"
             />
-            <span>信任 {assessment.hostname}，下次直接打开</span>
+            <span>信任 {assessment.hostname}，下次不再安全确认</span>
           </label>
         )}
 
-        <div className="mt-5 flex items-center justify-end gap-2">
+        <p className="mt-3.5 text-[12px] leading-relaxed" style={{ color: "var(--ink-tertiary)" }}>
+          内置浏览器与 LinDo 共用 LINUX DO 登录状态，可直接完成 LINUX DO OAuth
+          授权；系统浏览器使用浏览器自己的登录状态。
+        </p>
+
+        <div className="mt-4 flex items-center gap-2">
           <button
             type="button"
             onClick={onCancel}
-            className="lindo-interactive rounded-full px-4 py-1.5 text-[12.5px] font-medium"
-            style={{ color: "var(--ink-secondary)" }}
+            className="lindo-interactive flex-1 rounded-full px-4 py-2 text-[12.5px] font-medium"
+            style={{ color: "var(--ink-secondary)", border: "0.5px solid var(--hairline)" }}
           >
             取消
           </button>
           <button
             type="button"
-            onClick={() => onConfirm(rememberHost)}
-            className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12.8px] font-semibold cursor-pointer"
+            onClick={() => onConfirm(rememberHost, "system")}
+            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-2 text-[12.8px] font-semibold cursor-pointer"
             style={{
               backgroundColor: "var(--publish-btn-bg)",
               color: "var(--publish-btn-fg)",
             }}
           >
-            <span>继续访问</span>
+            <span>系统浏览器</span>
             <LinDoIcons.ExternalLink size={14} />
           </button>
         </div>
+        <button
+          type="button"
+          onClick={() => onConfirm(rememberHost, "inApp")}
+          className="lindo-interactive mt-2 inline-flex w-full items-center justify-center gap-1.5 rounded-full px-4 py-2 text-[12.8px] font-medium cursor-pointer"
+          style={{ color: "var(--ink-primary)", border: "0.5px solid var(--hairline)" }}
+        >
+          <LinDoIcons.Globe size={14} />
+          <span>内置浏览器（共享 LINUX DO 登录）</span>
+        </button>
       </div>
     </div>
   );

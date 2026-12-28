@@ -582,7 +582,8 @@ describe("App.tsx login unification, narrow-screen guard & Phase 3 copy regressi
 
     expect(appSrc).toContain("onRequestLogin={() =>");
     expect(appSrc).toContain("PROFILE_GUEST_LOGIN_PROMPT.title");
-    expect(appSrc).toContain("onOpenAuthSheet={openAccountManagement}");
+    expect(appSrc).toContain("onOpenAuthSheet={() => openAccountManagement()}");
+    expect(appSrc).toContain("onHomeAccountAction={(action) => openAccountManagement(action === \"add\")}");
     expect(appSrc).toContain("buildExpiredSessionGuestPrompt(expiredUsername)");
     expect(appSrc).toContain("onOpenQrLogin={openQrLoginRedeem}");
 

@@ -1935,9 +1935,16 @@ static NSDictionary *lindoReadLocalMediaFile(NSString *path, NSUInteger maxBytes
     NSURL *url = action.request.URL;
     NSString *scheme = url.scheme.lowercaseString;
     if ([scheme isEqualToString:@"discourse"] || [scheme isEqualToString:@"lindo"]) {
-        self.cancelled = YES;
-        [self hide];
-        if (gEventReply) sendReply(gEventReply, 0, @{@"redirect": url.absoluteString, @"leftSiteWindow": @YES}, nil);
+        NSString *cbHost = url.host.lowercaseString ?: @"";
+        BOOL isKnownCallback = ([scheme isEqualToString:@"discourse"] && [cbHost isEqualToString:@"auth_redirect"]) ||
+                               ([scheme isEqualToString:@"lindo"] && [cbHost isEqualToString:@"qr-login"]);
+        NSString *sourceHost = action.sourceFrame.securityOrigin.host.lowercaseString ?: @"";
+        NSString *pageHost = webView.URL.host.lowercaseString ?: @"";
+        if (isKnownCallback && (isForumHost(sourceHost) || isForumHost(pageHost))) {
+            self.cancelled = YES;
+            [self hide];
+            if (gEventReply) sendReply(gEventReply, 0, @{@"redirect": url.absoluteString, @"leftSiteWindow": @YES}, nil);
+        }
         decision(WKNavigationActionPolicyCancel);
         return;
     }
@@ -2074,6 +2081,7 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
 @property WKNavigation *pendingOpen;
 @property BOOL pendingCompact;
 @property BOOL currentCompact;
+@property BOOL allowExternal;
 @property NSMapTable<WKDownload *, LindoAttachmentSave *> *downloads API_AVAILABLE(macos(11.3));
 @property BOOL invalidated;
 - (void)invalidate;
@@ -2196,7 +2204,8 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
     if (u) [[NSWorkspace sharedWorkspace] openURL:u];
 }
 
-- (void)openUrl:(NSURL *)url dark:(BOOL)dark compact:(BOOL)compact {
+- (void)openUrl:(NSURL *)url dark:(BOOL)dark compact:(BOOL)compact allowExternal:(BOOL)allowExternal {
+    self.allowExternal = allowExternal;
     NSColor *bg = dark
         ? [NSColor colorWithRed:0.063 green:0.071 blue:0.090 alpha:1.0]
         : [NSColor colorWithRed:0.97 green:0.975 blue:0.985 alpha:1.0];
@@ -2457,11 +2466,24 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
     NSURL *url = action.request.URL;
     NSString *scheme = url.scheme.lowercaseString;
     if ([scheme isEqualToString:@"discourse"] || [scheme isEqualToString:@"lindo"]) {
-        if (gEventReply) sendReply(gEventReply, 0, @{@"redirect": url.absoluteString}, nil);
-        _pendingOpen = nil;
-        [_window orderOut:nil];
-        [self parkWebViewToBlankIfNoDownloads];
+        NSString *cbHost = url.host.lowercaseString ?: @"";
+        BOOL isKnownCallback = ([scheme isEqualToString:@"discourse"] && [cbHost isEqualToString:@"auth_redirect"]) ||
+                               ([scheme isEqualToString:@"lindo"] && [cbHost isEqualToString:@"qr-login"]);
+        NSString *sourceHost = action.sourceFrame.securityOrigin.host.lowercaseString ?: @"";
+        NSString *pageHost = webView.URL.host.lowercaseString ?: @"";
+        if (isKnownCallback && (isForumHost(sourceHost) || isForumHost(pageHost))) {
+            if (gEventReply) sendReply(gEventReply, 0, @{@"redirect": url.absoluteString}, nil);
+            _pendingOpen = nil;
+            [_window orderOut:nil];
+            [self parkWebViewToBlankIfNoDownloads];
+        }
         decision(WKNavigationActionPolicyCancel);
+        return;
+    }
+    if (!self.allowExternal) {
+        BOOL forumNav = [url.absoluteString isEqualToString:@"about:blank"] ||
+                        ([scheme isEqualToString:@"https"] && isForumHost(url.host));
+        decision(forumNav ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
         return;
     }
     decision(lindoIsProtectedNavigation(url) ? WKNavigationActionPolicyAllow : WKNavigationActionPolicyCancel);
@@ -2745,13 +2767,16 @@ __attribute__((visibility("default"))) void lindo_bridge_command(long long reque
             clearAccountSubdomains(dataStore, ^{ sendReply(callback, request, @{}, nil); });
         } else if ([method isEqualToString:@"openBrowser"]) {
             NSURL *url = [NSURL URLWithString:p[@"url"] ?: @""];
-            BOOL valid = [url.scheme isEqualToString:@"https"] && isForumHost(url.host);
+            BOOL allowExternal = [p[@"allowExternal"] boolValue];
+            BOOL valid = ([url.scheme isEqualToString:@"https"] && isForumHost(url.host)) ||
+                         (allowExternal && url.host.length > 0 &&
+                          ([url.scheme isEqualToString:@"https"] || [url.scheme isEqualToString:@"http"]));
             if (!valid) {
                 sendReply(callback, request, nil, @"Invalid browser URL");
                 return;
             }
             if (!gBrowser) gBrowser = [LindoBrowseHost new];
-            [gBrowser openUrl:url dark:[p[@"dark"] boolValue] compact:[p[@"compact"] boolValue]];
+            [gBrowser openUrl:url dark:[p[@"dark"] boolValue] compact:[p[@"compact"] boolValue] allowExternal:allowExternal];
             sendReply(callback, request, @{}, nil);
         } else if ([method isEqualToString:@"show"]) {
             gHost.showingForumConnection = [p[@"forumConnection"] boolValue];

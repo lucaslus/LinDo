@@ -22,6 +22,7 @@ use bridge::{
 use futures_util::StreamExt;
 use legacy::{
     load_or_migrate_state, normalize_app_icon, normalize_default_feed_sort,
+    normalize_external_link_open_mode,
     normalize_discover_section_order, normalize_pinned_topics, normalize_theme_style,
     prune_read_floors_map, read_desktop_app_icon_cache, save_desktop_app_icon_cache, save_state,
     snapshot_active_account_state, LocalDraftRecord, PersistedState, PinnedTopicRecord,
@@ -435,9 +436,15 @@ async fn open_in_app_forum_panel(
     url: String,
     is_dark: bool,
     compact: Option<bool>,
+    allow_external: Option<bool>,
 ) -> Result<(), String> {
     engine
-        .open_forum_web_panel(&url, is_dark, compact.unwrap_or(false))
+        .open_forum_web_panel(
+            &url,
+            is_dark,
+            compact.unwrap_or(false),
+            allow_external.unwrap_or(false),
+        )
         .await
 }
 
@@ -461,6 +468,8 @@ async fn save_preferences(
         normalize_discover_section_order(&preferences.discover_section_order);
     preferences.default_feed_sort =
         normalize_default_feed_sort(&preferences.default_feed_sort);
+    preferences.external_link_open_mode =
+        normalize_external_link_open_mode(&preferences.external_link_open_mode);
     preferences.ech_default_direct_v71_migrated = true;
     let appearance = preferences.appearance.clone();
     let next_ech_mode = preferences.ech_routing_mode.clone();

@@ -9612,7 +9612,13 @@ impl BridgeEngine {
         self.verify_internal(app, SiteWindow::ImportedAccount(&cookie_str), is_dark, false).await
     }
 
-    pub async fn open_forum_web_panel(&self, url: &str, is_dark: bool, compact: bool) -> Result<(), String> {
+    pub async fn open_forum_web_panel(
+        &self,
+        url: &str,
+        is_dark: bool,
+        compact: bool,
+        allow_external: bool,
+    ) -> Result<(), String> {
         let _active_browser_op = self.enter_active_bridge_op();
         let generation = self.session_generation.load(Ordering::Acquire);
         let initialized = self.inner.lock().unwrap().initialized;
@@ -9625,7 +9631,12 @@ impl BridgeEngine {
         if generation != self.session_generation.load(Ordering::Acquire) {
             return Err("账号已变更，请重新打开网页".into());
         }
-        native_call("openBrowser", json!({ "url": url, "dark": is_dark, "compact": compact }), 10).await?;
+        native_call(
+            "openBrowser",
+            json!({ "url": url, "dark": is_dark, "compact": compact, "allowExternal": allow_external }),
+            10,
+        )
+        .await?;
         Ok(())
     }
 
