@@ -1881,6 +1881,8 @@ object LinuxDoRepository {
 
     internal val serverWaitDeadline = MutableStateFlow(0L)
     internal val serverRateLimitUntilMs: StateFlow<Long> = serverWaitDeadline
+    private val mutedCategoryNewFallbackState = MutableStateFlow(false)
+    internal val mutedCategoryNewFallback: StateFlow<Boolean> = mutedCategoryNewFallbackState
     private val readHistoryWaitDeadline = MutableStateFlow(0L)
     internal val readHistoryRateLimitUntilMs: StateFlow<Long> = readHistoryWaitDeadline
     internal val rateLimitedUntilMs = java.util.concurrent.atomic.AtomicLong(0L)
@@ -3883,7 +3885,11 @@ object LinuxDoRepository {
         background: Boolean = false
     ): List<TopicSummary> = fetchTopicsPage(path, categoryId, page, tag, topPeriod, order, background).topics
 
-    data class TopicFeedPage(val topics: List<TopicSummary>, val hasMore: Boolean)
+    data class TopicFeedPage(
+        val topics: List<TopicSummary>,
+        val hasMore: Boolean,
+        val mutedCategoryNewFallback: Boolean = false
+    )
 
     internal val singlePostByFloorCache = java.util.concurrent.ConcurrentHashMap<String, PostItemModel>()
     private val customRangeTopCacheLock = Any()
@@ -4111,7 +4117,11 @@ object LinuxDoRepository {
         val arr = root["topics"] as? JsonArray ?: throw ApiReadException(ApiFailureKind.InvalidPayload)
         val topics = arr.mapNotNull { (it as? JsonObject)?.let(::mapDiscourseTopicSummary) }
         val hasMore = root["hasMore"]?.jsonPrimitive?.booleanOrNull == true
-        TopicFeedPage(topics, hasMore)
+        val mutedFallback = root["mutedCategoryNewFallback"]?.jsonPrimitive?.booleanOrNull == true
+        if (cleanPage == 0 && !background) {
+            mutedCategoryNewFallbackState.value = mutedFallback
+        }
+        TopicFeedPage(topics, hasMore, mutedFallback)
     }
 
     private fun hasNextTopicListPage(root: JsonObject, count: Int): Boolean {
@@ -7402,11 +7412,14 @@ object LinuxDoRepository {
         val closed = root["rawClosed"]?.jsonPrimitive?.booleanOrNull ?: summaryFallback?.closed ?: false
         val archived = root["rawArchived"]?.jsonPrimitive?.booleanOrNull ?: summaryFallback?.archived ?: false
 
-        val suggestedTopics = (root["suggestedTopics"] as? JsonArray)
-            ?.mapNotNull { elem ->
+        fun parseFooterTopics(field: String): List<TopicSummary> =
+            (root[field] as? JsonArray)?.mapNotNull { elem ->
                 val st = (elem as? JsonObject)?.let(::mapDiscourseTopicSummary) ?: return@mapNotNull null
                 if (st.id > 0 && st.id != id) st else null
             }.orEmpty().take(6)
+        val relatedTopics = parseFooterTopics("relatedTopics")
+        val recommendedTopics = parseFooterTopics("recommendedTopics")
+        val suggestedTopics = parseFooterTopics("suggestedTopics")
 
         val allowedUsers = (root["allowedUsers"] as? JsonArray)?.mapNotNull { elem ->
             val u = (elem as? JsonObject)?.let(::mapDiscourseTopicUser) ?: return@mapNotNull null
@@ -7524,6 +7537,8 @@ object LinuxDoRepository {
             bookmarkId = resolvedBookmarkId,
             hasSummary = root["hasSummary"]?.jsonPrimitive?.booleanOrNull == true,
             archetype = root["archetype"]?.jsonPrimitive?.contentOrNull ?: "regular",
+            relatedTopics = relatedTopics,
+            recommendedTopics = recommendedTopics,
             suggestedTopics = suggestedTopics,
             allowedUsers = allowedUsers,
             canInviteTo = root["canInviteTo"]?.jsonPrimitive?.booleanOrNull == true,
@@ -7853,12 +7868,14 @@ object LinuxDoRepository {
             createdAtIso = createdIso,
             lastPostedAtIso = lastPostedIso,
             excerpt = cleanedExcerpt,
-            pinned = tObj["pinned"]?.jsonPrimitive?.booleanOrNull ?: false,
+            pinned = (tObj["unpinned"]?.jsonPrimitive?.booleanOrNull != true) &&
+                (tObj["pinned"]?.jsonPrimitive?.booleanOrNull ?: false),
             closed = tObj["closed"]?.jsonPrimitive?.booleanOrNull ?: false,
             archived = tObj["archived"]?.jsonPrimitive?.booleanOrNull ?: false,
             unseen = effectiveUnseen,
             unreadPosts = effectiveUnreadPosts,
             hasAcceptedAnswer = tObj["hasAcceptedAnswer"]?.jsonPrimitive?.booleanOrNull ?: false,
+            bookmarked = tObj["bookmarked"]?.jsonPrimitive?.booleanOrNull ?: false,
             originalPoster = op,
             participantAvatars = if (participants.isNotEmpty()) participants else listOf(op)
         )

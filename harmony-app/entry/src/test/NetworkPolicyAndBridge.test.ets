@@ -41,8 +41,13 @@ import {
   describeChallengeWidgetSubresourceBlocked,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
+  isLinuxDoEcosystemOrChallengeUrl,
   isVerificationChallengeLooping,
+  resolveModalPostChallengeReturnUrl,
+  shouldEnableModalLinuxDoChallengeProtection,
+  shouldNavigateBackInsideModal,
 } from '../main/ets/core/network/WebBridgeContract';
+import { HarmonyLindoWebViewHost } from '../main/ets/core/network/HarmonyLindoWebViewHost';
 
 export default function networkPolicyAndBridgeTest(): void {
   describe('NetworkPolicyAndBridgeSuite', () => {
@@ -373,9 +378,9 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
-      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.7');
-      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(269);
-      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002269);
+      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.8-beta.1');
+      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(270);
+      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002270);
       AppUpdateManager.resetPreviewStateForTest();
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();
@@ -599,6 +604,55 @@ export default function networkPolicyAndBridgeTest(): void {
         true
       );
       expect(capped.decision).assertEqual('complete');
+    });
+
+    it('zeroJsChallengeProbeGuardAndBrowseModalRedEnvelopeProtection', 0, () => {
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/challenge', false)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/', true)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/login', false)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/session/otp/tok', false)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/', false)).assertTrue();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/t/3461574', false)).assertTrue();
+
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://credit.linux.do/redenvelope/123')).assertTrue();
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://linux.do/apps/019a')).assertTrue();
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://github.com/lucaslus/LinDo')).assertFalse();
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://credit.linux.do:80@evil.example/phish')).assertFalse();
+
+      expect(shouldEnableModalLinuxDoChallengeProtection(
+        'browse',
+        'https://credit.linux.do/redenvelope/123',
+        'https://linux.do/session/sso_provider?sso=x'
+      )).assertTrue();
+      expect(shouldEnableModalLinuxDoChallengeProtection(
+        'browse',
+        'https://github.com/lucaslus/LinDo',
+        'https://github.com/lucaslus/LinDo'
+      )).assertFalse();
+      expect(shouldEnableModalLinuxDoChallengeProtection(
+        'browse',
+        'https://x.linux.do:80@evil.example/phish',
+        'https://x.linux.do:80@evil.example/phish'
+      )).assertFalse();
+
+      expect(resolveModalPostChallengeReturnUrl(
+        'browse',
+        'https://credit.linux.do/redenvelope/123',
+        'https://linux.do/session/sso_provider?sso=x&sig=y'
+      )).assertEqual('https://credit.linux.do/redenvelope/123');
+      expect(resolveModalPostChallengeReturnUrl(
+        'browse',
+        'https://linux.do/apps',
+        'https://linux.do/apps/019a?next=/login&id=7#session'
+      )).assertEqual('https://linux.do/apps/019a?next=/login&id=7#session');
+      expect(resolveModalPostChallengeReturnUrl(
+        'browse',
+        'https://credit.linux.do/redenvelope/123',
+        'https://x.linux.do:80@evil.example/apps/1'
+      )).assertEqual('https://credit.linux.do/redenvelope/123');
+
+      expect(shouldNavigateBackInsideModal(false, true, 'https://linux.do/challenge?pivot=1')).assertFalse();
+      expect(shouldNavigateBackInsideModal(false, true, 'https://linux.do/challenge-topic')).assertTrue();
     });
   });
 }

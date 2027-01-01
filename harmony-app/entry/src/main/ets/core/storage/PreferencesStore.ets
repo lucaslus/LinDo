@@ -50,6 +50,10 @@ export class PreferencesStore {
   private static readonly KEY_VERTICAL_FLOOR_SCRUBBER: string = 'ui_vertical_floor_scrubber_v1';
   private static readonly KEY_OPEN_EXTERNAL_LINKS_IN_APP_TAB: string = 'ui_open_external_links_in_app_tab_v1';
   private static readonly KEY_PENDING_FEED_NEW_TOPICS_ONLY: string = 'ui_pending_feed_new_topics_only';
+  private static readonly KEY_SHOW_FEED_CREATED_TIME: string = 'ui_show_feed_created_time_v1';
+  private static readonly KEY_SHOW_FEED_BOOKMARK_BADGE: string = 'ui_show_feed_bookmark_badge_v1';
+  private static readonly KEY_SHOW_FEED_TOPIC_EXCERPT: string = 'ui_show_feed_topic_excerpt_v1';
+  private static readonly KEY_ENABLE_MESSAGE_NOTIFICATIONS: string = 'ui_enable_message_notifications_v1';
   private static readonly KEY_CHAT_RICH: string = 'ui_chat_rich_v1';
   private static readonly KEY_MINI_APPS_PREFIX: string = 'lindo_mini_apps_v1_';
   private static readonly KEY_PENDING_TIMINGS_PREFIX: string = 'lindo_pending_timings_v1_';
@@ -153,6 +157,10 @@ export class PreferencesStore {
     snap.verticalFloorScrubber = PreferenceBackend.readPart<boolean>('verticalFloorScrubber', () => p.getSync(PreferencesStore.KEY_VERTICAL_FLOOR_SCRUBBER, true) as boolean, true);
     snap.openExternalLinksInAppTab = PreferenceBackend.readPart<boolean>('openExternalLinksInAppTab', () => p.getSync(PreferencesStore.KEY_OPEN_EXTERNAL_LINKS_IN_APP_TAB, true) as boolean, true);
     snap.pendingFeedNewTopicsOnly = PreferenceBackend.readPart<boolean>('pendingFeedNewTopicsOnly', () => p.getSync(PreferencesStore.KEY_PENDING_FEED_NEW_TOPICS_ONLY, false) as boolean, false);
+    snap.showFeedCreatedTime = PreferenceBackend.readPart<boolean>('showFeedCreatedTime', () => p.getSync(PreferencesStore.KEY_SHOW_FEED_CREATED_TIME, false) as boolean, false);
+    snap.showFeedBookmarkBadge = PreferenceBackend.readPart<boolean>('showFeedBookmarkBadge', () => p.getSync(PreferencesStore.KEY_SHOW_FEED_BOOKMARK_BADGE, false) as boolean, false);
+    snap.showFeedTopicExcerpt = PreferenceBackend.readPart<boolean>('showFeedTopicExcerpt', () => p.getSync(PreferencesStore.KEY_SHOW_FEED_TOPIC_EXCERPT, false) as boolean, false);
+    snap.enableMessageNotifications = PreferenceBackend.readPart<boolean>('enableMessageNotifications', () => p.getSync(PreferencesStore.KEY_ENABLE_MESSAGE_NOTIFICATIONS, true) as boolean, true);
     snap.chatRich = PreferenceBackend.readPart<boolean>('chatRich', () => p.getSync(PreferencesStore.KEY_CHAT_RICH, true) as boolean, true);
     snap.navOrder = PreferenceBackend.readPart<string>('navOrder', () => p.getSync(PreferencesStore.KEY_NAV_ORDER, 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE') as string, 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
     snap.discoverSectionOrder = PreferenceBackend.readPart<string>('discoverSectionOrder', () => p.getSync(PreferencesStore.KEY_DISCOVER_SECTION_ORDER, 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM') as string, 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM');
@@ -352,6 +360,22 @@ export class PreferencesStore {
 
   static savePendingFeedNewTopicsOnly(onlyNew: boolean): void {
     PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_PENDING_FEED_NEW_TOPICS_ONLY, onlyNew);
+  }
+
+  static saveShowFeedCreatedTime(show: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_SHOW_FEED_CREATED_TIME, show);
+  }
+
+  static saveShowFeedBookmarkBadge(show: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_SHOW_FEED_BOOKMARK_BADGE, show);
+  }
+
+  static saveShowFeedTopicExcerpt(show: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_SHOW_FEED_TOPIC_EXCERPT, show);
+  }
+
+  static saveEnableMessageNotifications(enabled: boolean): void {
+    PreferenceBackend.putSyncAndFlush(PreferencesStore.KEY_ENABLE_MESSAGE_NOTIFICATIONS, enabled);
   }
 
   static loadMiniAppsRaw(ownerKey: string): string {

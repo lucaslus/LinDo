@@ -55,6 +55,7 @@ extern "C" {
 }
 
 pub(crate) static EXPLICIT_QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
+static MAIN_WINDOW_MINIMIZED: AtomicBool = AtomicBool::new(false);
 
 pub mod attachments;
 pub mod commands;
@@ -423,11 +424,29 @@ pub fn run() {
                     }
                     WindowEvent::Focused(focused) => {
                         let is_focused = *focused;
-                        bridge::set_main_window_active(is_focused);
-                        let _ = window.emit("lindo://window-focus", *focused);
+                        let is_minimized = window.is_minimized().unwrap_or(false);
+                        MAIN_WINDOW_MINIMIZED.store(is_minimized, Ordering::Release);
+                        let effective_active = is_focused && !is_minimized;
+                        bridge::set_main_window_active(effective_active);
+                        let _ = window.emit("lindo://window-focus", effective_active);
                         #[cfg(target_os = "windows")]
-                        if is_focused {
+                        win_webview_bridge::set_main_window_memory_low(window.app_handle(), is_minimized);
+                    }
+                    WindowEvent::Resized(_) => {
+                        let is_minimized = window.is_minimized().unwrap_or(false);
+                        let was_minimized = MAIN_WINDOW_MINIMIZED.swap(is_minimized, Ordering::AcqRel);
+                        if is_minimized {
+                            bridge::set_main_window_active(false);
+                            let _ = window.emit("lindo://window-focus", false);
+                            #[cfg(target_os = "windows")]
+                            win_webview_bridge::set_main_window_memory_low(window.app_handle(), true);
+                        } else if was_minimized {
+                            #[cfg(target_os = "windows")]
                             win_webview_bridge::set_main_window_memory_low(window.app_handle(), false);
+                            if window.is_focused().unwrap_or(false) {
+                                bridge::set_main_window_active(true);
+                                let _ = window.emit("lindo://window-focus", true);
+                            }
                         }
                     }
                     WindowEvent::CloseRequested { api, .. } => {

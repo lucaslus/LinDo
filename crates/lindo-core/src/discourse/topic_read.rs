@@ -721,7 +721,11 @@ pub fn parse_post_json(
     Value::Object(obj)
 }
 
-fn parse_suggested_topics(scope: Option<&str>, root: &Value, current_topic_id: i64) -> Vec<Value> {
+fn parse_related_and_suggested_topics(
+    scope: Option<&str>,
+    root: &Value,
+    current_topic_id: i64,
+) -> (Vec<Value>, Vec<Value>, Vec<Value>) {
     let mut users_by_id: HashMap<i64, Value> = HashMap::new();
     let mut users_by_name: HashMap<String, Value> = HashMap::new();
     let mut index_user = |u: &Value| {
@@ -737,7 +741,7 @@ fn parse_suggested_topics(scope: Option<&str>, root: &Value, current_topic_id: i
             }
         }
     };
-    for key in ["users", "suggested_users"] {
+    for key in ["users", "suggested_users", "related_users"] {
         if let Some(arr) = root.get(key).and_then(Value::as_array) {
             for u in arr {
                 index_user(u);
@@ -757,113 +761,132 @@ fn parse_suggested_topics(scope: Option<&str>, root: &Value, current_topic_id: i
             index_user(lp);
         }
     }
-    let arr = root
-        .get("suggested_topics")
-        .and_then(Value::as_array)
-        .filter(|a| !a.is_empty())
-        .or_else(|| root.get("related_topics").and_then(Value::as_array));
-    let Some(items) = arr else {
-        return Vec::new();
-    };
-    let mut out = Vec::with_capacity(items.len().min(8));
-    for t in items.iter() {
-        if out.len() >= 8 {
-            break;
-        }
-        let Some(id) = t.get("id").and_then(Value::as_i64).filter(|&v| v > 0 && v != current_topic_id) else {
-            continue;
+    let parse_items = |items_opt: Option<&Vec<Value>>| -> Vec<Value> {
+        let Some(items) = items_opt else {
+            return Vec::new();
         };
-        let Some(title) = t.get("title").and_then(Value::as_str) else {
-            continue;
-        };
-        let cat_id = t.get("category_id").and_then(Value::as_i64).filter(|&v| v > 0);
-        let (cat_name, cat_color, _) = resolve_optional_category_meta_fields(scope, cat_id);
-        let posts_count = t.get("posts_count").and_then(Value::as_i64).unwrap_or(1).max(1);
-        let highest_post_number = t
-            .get("highest_post_number")
-            .and_then(Value::as_i64)
-            .unwrap_or(posts_count)
-            .max(posts_count);
-        let op = t
-            .get("posters")
-            .and_then(Value::as_array)
-            .and_then(|posters| {
-                posters
-                    .iter()
-                    .find_map(|p| {
-                        let desc = p.get("description").and_then(Value::as_str).unwrap_or_default().to_ascii_lowercase();
-                        if desc.contains("original poster") || desc.contains("creator") {
-                            p.get("user_id")
-                                .and_then(Value::as_i64)
-                                .and_then(|uid| users_by_id.get(&uid))
-                                .cloned()
-                        } else {
-                            None
-                        }
-                    })
-                    .or_else(|| {
-                        posters.first().and_then(|p| {
-                            p.get("user_id")
-                                .and_then(Value::as_i64)
-                                .and_then(|uid| users_by_id.get(&uid))
-                                .cloned()
-                                .or_else(|| p.get("user").and_then(|u| parse_topic_user_json(scope, u)))
+        let mut out = Vec::with_capacity(items.len().min(8));
+        for t in items.iter() {
+            if out.len() >= 8 {
+                break;
+            }
+            let Some(id) = t
+                .get("id")
+                .and_then(Value::as_i64)
+                .filter(|&v| v > 0 && v != current_topic_id)
+            else {
+                continue;
+            };
+            let Some(title) = t.get("title").and_then(Value::as_str) else {
+                continue;
+            };
+            let cat_id = t.get("category_id").and_then(Value::as_i64).filter(|&v| v > 0);
+            let (cat_name, cat_color, _) = resolve_optional_category_meta_fields(scope, cat_id);
+            let posts_count = t.get("posts_count").and_then(Value::as_i64).unwrap_or(1).max(1);
+            let highest_post_number = t
+                .get("highest_post_number")
+                .and_then(Value::as_i64)
+                .unwrap_or(posts_count)
+                .max(posts_count);
+            let op = t
+                .get("posters")
+                .and_then(Value::as_array)
+                .and_then(|posters| {
+                    posters
+                        .iter()
+                        .find_map(|p| {
+                            let desc = p
+                                .get("description")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_ascii_lowercase();
+                            if desc.contains("original poster") || desc.contains("creator") {
+                                p.get("user_id")
+                                    .and_then(Value::as_i64)
+                                    .and_then(|uid| users_by_id.get(&uid))
+                                    .cloned()
+                            } else {
+                                None
+                            }
                         })
-                    })
-            })
-            .or_else(|| t.get("user").and_then(|u| parse_topic_user_json(scope, u)))
-            .or_else(|| {
-                t.get("last_poster_username")
-                    .and_then(Value::as_str)
-                    .and_then(|u| users_by_name.get(&u.to_ascii_lowercase()))
-                    .cloned()
-            })
-            .unwrap_or_else(|| {
-                json!({
-                    "id": 0,
-                    "userId": 0,
-                    "username": t.get("last_poster_username").and_then(Value::as_str).unwrap_or("linuxdo"),
-                    "avatarTemplate": t.get("avatar_template").and_then(Value::as_str).unwrap_or_default()
+                        .or_else(|| {
+                            posters.first().and_then(|p| {
+                                p.get("user_id")
+                                    .and_then(Value::as_i64)
+                                    .and_then(|uid| users_by_id.get(&uid))
+                                    .cloned()
+                                    .or_else(|| p.get("user").and_then(|u| parse_topic_user_json(scope, u)))
+                            })
+                        })
                 })
-            });
-        let created_iso = t.get("created_at").and_then(Value::as_str).unwrap_or_default();
-        let last_posted_iso = t
-            .get("bumped_at")
-            .and_then(Value::as_str)
-            .or_else(|| t.get("last_posted_at").and_then(Value::as_str))
-            .unwrap_or(created_iso);
-        out.push(json!({
-            "id": id,
-            "title": decode_html_snippet(title),
-            "fancyTitle": t.get("fancy_title").and_then(Value::as_str).unwrap_or_default(),
-            "slug": t.get("slug").and_then(Value::as_str).unwrap_or_default(),
-            "postsCount": posts_count,
-            "highestPostNumber": highest_post_number,
-            "replyCount": effective_reply_count(t.get("reply_count").and_then(Value::as_i64), posts_count),
-            "views": t.get("views").and_then(Value::as_i64).unwrap_or(0).max(0),
-            "likeCount": t.get("like_count").and_then(Value::as_i64).unwrap_or(0).max(0),
-            "categoryId": cat_id,
-            "categoryName": cat_name,
-            "categoryColorHex": cat_color,
-            "tags": parse_tags_array(t.get("tags")),
-            "excerpt": t.get("excerpt").and_then(Value::as_str).map(decode_html_snippet).filter(|s| !s.is_empty()),
-            "pinned": t.get("pinned").and_then(Value::as_bool).unwrap_or(false),
-            "closed": t.get("closed").and_then(Value::as_bool).unwrap_or(false),
-            "archived": t.get("archived").and_then(Value::as_bool).unwrap_or(false),
-            "bookmarked": t.get("bookmarked").and_then(Value::as_bool).unwrap_or(false),
-            "unseen": t.get("unseen").and_then(Value::as_bool).unwrap_or(false),
-            "unreadPosts": t.get("unread_posts").and_then(Value::as_i64).unwrap_or(0).max(0),
-            "lastReadPostNumber": t.get("last_read_post_number").and_then(Value::as_i64),
-            "hasAcceptedAnswer": t.get("has_accepted_answer").and_then(Value::as_bool).unwrap_or(false),
-            "createdAt": created_iso,
-            "lastPostedAt": last_posted_iso,
-            "createdAtIso": created_iso,
-            "lastPostedAtIso": last_posted_iso,
-            "originalPoster": op.clone(),
-            "participantAvatars": [op],
-        }));
-    }
-    out
+                .or_else(|| t.get("user").and_then(|u| parse_topic_user_json(scope, u)))
+                .or_else(|| {
+                    t.get("last_poster_username")
+                        .and_then(Value::as_str)
+                        .and_then(|u| users_by_name.get(&u.to_ascii_lowercase()))
+                        .cloned()
+                })
+                .unwrap_or_else(|| {
+                    json!({
+                        "id": 0,
+                        "userId": 0,
+                        "username": t.get("last_poster_username").and_then(Value::as_str).unwrap_or("linuxdo"),
+                        "avatarTemplate": t.get("avatar_template").and_then(Value::as_str).unwrap_or_default()
+                    })
+                });
+            let created_iso = t.get("created_at").and_then(Value::as_str).unwrap_or_default();
+            let last_posted_iso = t
+                .get("bumped_at")
+                .and_then(Value::as_str)
+                .or_else(|| t.get("last_posted_at").and_then(Value::as_str))
+                .unwrap_or(created_iso);
+            let unpinned = t.get("unpinned").and_then(Value::as_bool).unwrap_or(false);
+            let pinned = !unpinned
+                && (t.get("pinned").and_then(Value::as_bool).unwrap_or(false)
+                    || t.get("pinned_globally").and_then(Value::as_bool).unwrap_or(false));
+            out.push(json!({
+                "id": id,
+                "title": decode_html_snippet(title),
+                "fancyTitle": t.get("fancy_title").and_then(Value::as_str).unwrap_or_default(),
+                "slug": t.get("slug").and_then(Value::as_str).unwrap_or_default(),
+                "postsCount": posts_count,
+                "highestPostNumber": highest_post_number,
+                "replyCount": effective_reply_count(t.get("reply_count").and_then(Value::as_i64), posts_count),
+                "views": t.get("views").and_then(Value::as_i64).unwrap_or(0).max(0),
+                "likeCount": t.get("like_count").and_then(Value::as_i64).unwrap_or(0).max(0),
+                "categoryId": cat_id,
+                "categoryName": cat_name,
+                "categoryColorHex": cat_color,
+                "tags": parse_tags_array(t.get("tags")),
+                "excerpt": t.get("excerpt").and_then(Value::as_str).map(decode_html_snippet).filter(|s| !s.is_empty()),
+                "pinned": pinned,
+                "closed": t.get("closed").and_then(Value::as_bool).unwrap_or(false),
+                "archived": t.get("archived").and_then(Value::as_bool).unwrap_or(false),
+                "bookmarked": t.get("bookmarked").and_then(Value::as_bool).unwrap_or(false),
+                "unseen": t.get("unseen").and_then(Value::as_bool).unwrap_or(false),
+                "unreadPosts": t.get("unread_posts").and_then(Value::as_i64).unwrap_or(0).max(0),
+                "lastReadPostNumber": t.get("last_read_post_number").and_then(Value::as_i64),
+                "hasAcceptedAnswer": t.get("has_accepted_answer").and_then(Value::as_bool).unwrap_or(false),
+                "createdAt": created_iso,
+                "lastPostedAt": last_posted_iso,
+                "createdAtIso": created_iso,
+                "lastPostedAtIso": last_posted_iso,
+                "originalPoster": op.clone(),
+                "participantAvatars": [op],
+            }));
+        }
+        out
+    };
+    let related = parse_items(root.get("related_topics").and_then(Value::as_array));
+    let recommended = parse_items(root.get("suggested_topics").and_then(Value::as_array));
+    // Official Linux.do Web defaults the topic footer to `related_topics` ("相关性" via discourse-ai)
+    // when available, with `suggested_topics` ("推荐" unread/new queue) as the secondary tab.
+    let primary = if !related.is_empty() {
+        related.clone()
+    } else {
+        recommended.clone()
+    };
+    (related, recommended, primary)
 }
 
 pub fn step_topic_read(
@@ -988,6 +1011,11 @@ fn build_topic_detail_request(params: &Value, track_visit: bool) -> Result<HttpR
     }
     if summary_filter {
         qs.push("filter=summary".to_string());
+    }
+    // Discourse `/t/{id}/{post_number}.json` (`post_number > 1`, used when resuming reading progress)
+    // omits `related_topics` and `suggested_topics` unless `include_suggested=true` is explicitly sent.
+    if target_post_number.is_some() && !background {
+        qs.push("include_suggested=true".to_string());
     }
     let url = if qs.is_empty() {
         base_path
@@ -1418,7 +1446,11 @@ fn step_fetch_topic_detail(
             detail_obj.insert("links".into(), json!(links));
             detail_obj.insert("stream".into(), json!(stream));
             detail_obj.insert("posts".into(), json!(posts));
-            detail_obj.insert("suggestedTopics".into(), json!(parse_suggested_topics(scope, &root, id)));
+            let (related_topics, recommended_topics, suggested_topics) =
+                parse_related_and_suggested_topics(scope, &root, id);
+            detail_obj.insert("relatedTopics".into(), json!(related_topics));
+            detail_obj.insert("recommendedTopics".into(), json!(recommended_topics));
+            detail_obj.insert("suggestedTopics".into(), json!(suggested_topics));
 
             DiscourseStepOutput::Done {
                 data: Value::Object(detail_obj),

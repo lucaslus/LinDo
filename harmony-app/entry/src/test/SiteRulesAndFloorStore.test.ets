@@ -95,6 +95,20 @@ export default function siteRulesAndFloorStoreTest(): void {
       expect(LinuxDoSiteRules.pastedTopicLink('//www.linux.do/t/123/last')?.postNumber).assertEqual(999999);
       expect(LinuxDoSiteRules.pastedTopicLink('详情：https://linux.do/p/888。')?.postId).assertEqual(888);
       expect(LinuxDoSiteRules.pastedTopicLink('linux.do/t/99/7#post_8')?.postNumber).assertEqual(7);
+      const hashDirect = LinuxDoSiteRules.searchDirectTopicTarget('#3374964');
+      expect(hashDirect?.isExplicit).assertTrue();
+      expect(hashDirect?.route.topicId).assertEqual(3374964);
+      const pathDirect = LinuxDoSiteRules.searchDirectTopicTarget('t/3374964/28');
+      expect(pathDirect?.isExplicit).assertTrue();
+      expect(pathDirect?.route.postNumber).assertEqual(28);
+      const postDirect = LinuxDoSiteRules.searchDirectTopicTarget('p/987654');
+      expect(postDirect?.isExplicit).assertTrue();
+      expect(postDirect?.route.postId).assertEqual(987654);
+      const bareIdDirect = LinuxDoSiteRules.searchDirectTopicTarget('3374964');
+      expect(bareIdDirect?.isExplicit).assertFalse();
+      expect(bareIdDirect?.route.topicId).assertEqual(3374964);
+      expect(LinuxDoSiteRules.searchDirectTopicTarget('0') === null).assertTrue();
+      expect(LinuxDoSiteRules.searchDirectTopicTarget('9999999999') === null).assertTrue();
     });
 
     it('search_doesNotNavigateLookalikesOrForeignPaths', 0, () => {

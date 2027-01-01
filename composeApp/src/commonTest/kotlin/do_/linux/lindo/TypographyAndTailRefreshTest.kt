@@ -121,6 +121,18 @@ class TypographyAndTailRefreshTest {
         val mergedOpOnly = TopicTailRefresh.merge(base, listOf(12, 13), incoming, onlyOpFilter = true)
         assertEquals(1, mergedOpOnly.addedCount)
         assertEquals(listOf(1, 2, 23689), mergedOpOnly.detail.posts.map { it.postNumber })
+        assertEquals(listOf(10, 11, 13), mergedOpOnly.detail.streamIds)
+
+        val mergedOnlyMe = TopicTailRefresh.merge(
+            base,
+            listOf(12, 13),
+            incoming,
+            onlyOpFilter = false,
+            filterUsername = "ALICE"
+        )
+        assertEquals(1, mergedOnlyMe.addedCount)
+        assertEquals(listOf(10, 11, 12), mergedOnlyMe.detail.streamIds)
+        assertEquals(listOf(1, 2, 3), mergedOnlyMe.detail.posts.map { it.postNumber })
     }
 
     @Test

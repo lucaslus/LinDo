@@ -71,6 +71,8 @@ export struct TopicRow {
   @Prop isWideSplit: boolean = false;
   @Prop showDivider: boolean = true;
   @Prop showExcerpt: boolean = false;
+  @Prop showCreatedTime: boolean = false;
+  @Prop showBookmarkBadge: boolean = false;
   @Prop isVisitedRead: boolean = false;
   @Prop enableAnimations: boolean = true;
   @Prop scrollScope: 'none' | 'feed' | 'reader' = 'feed';
@@ -79,6 +81,7 @@ export struct TopicRow {
 
   @State private rowPressed: boolean = false;
   private pressTimerId: number = -1;
+  private lastAvatarTapAtMs: number = 0;
   private touchDownX: number = 0;
   private touchDownY: number = 0;
 
@@ -246,6 +249,24 @@ export struct TopicRow {
     return formatRelativeTime(this.topic.lastPostedAtIso);
   }
 
+  private createdDateLabel(): string {
+    if (!this.showCreatedTime || this.topic.createdAtIso.length < 10) {
+      return '';
+    }
+    return this.topic.createdAtIso.slice(0, 10);
+  }
+
+  private handleOpAvatarTap(): void {
+    const uname: string = this.topic.originalPoster.username.trim();
+    if (uname.length === 0) {
+      return;
+    }
+    this.lastAvatarTapAtMs = Date.now();
+    this.clearPressTimer();
+    this.rowPressed = false;
+    this.onInspectUser(uname);
+  }
+
   private authorDisplayName(): string {
     const nm: string = this.topic.originalPoster.name.trim();
     if (nm.length > 0) {
@@ -324,6 +345,10 @@ export struct TopicRow {
       .backgroundColor(this.solvedBadgeBg())
       .flexShrink(0)
     }
+    if (this.showBookmarkBadge && this.topic.bookmarked) {
+      LinDoIcon({ name: 'BookmarkFilled', sizeVp: 13, color: this.palette.brandGold })
+        .flexShrink(0)
+    }
     if (this.computeIsUnread()) {
       Row()
         .width(7.5)
@@ -348,9 +373,11 @@ export struct TopicRow {
             primaryGroupName: this.topic.originalPoster.primaryGroupName,
             flairUrl: '',
             sizeVp: 38,
-            palette: this.palette
+            palette: this.palette,
+            onTap: () => {
+              this.handleOpAvatarTap();
+            }
           })
-            .hitTestBehavior(HitTestMode.None)
 
           Column({ space: 6 }) {
             Row({ space: 5 }) {
@@ -421,6 +448,15 @@ export struct TopicRow {
               .flexShrink(0)
               .alignItems(VerticalAlign.Center)
 
+              if (this.createdDateLabel().length > 0) {
+                Column().width(6).flexShrink(0)
+                Text('发布 ' + this.createdDateLabel())
+                  .fontSize(12.2 * this.scales().meta)
+                  .fontColor(this.palette.inkTertiary)
+                  .maxLines(1)
+                  .flexShrink(0)
+              }
+
               if (this.relativeTimeLabel().length > 0) {
                 Column().width(6).flexShrink(0)
                 Text(this.relativeTimeLabel())
@@ -450,9 +486,11 @@ export struct TopicRow {
               primaryGroupName: this.topic.originalPoster.primaryGroupName,
               flairUrl: '',
               sizeVp: 46,
-              palette: this.palette
+              palette: this.palette,
+              onTap: () => {
+                this.handleOpAvatarTap();
+              }
             })
-              .hitTestBehavior(HitTestMode.None)
           }
           .padding({ top: 2 })
 
@@ -482,7 +520,7 @@ export struct TopicRow {
               })
                 .flexShrink(1)
 
-              if (this.topic.hasAcceptedAnswer || this.computeIsUnread()) {
+              if (this.topic.hasAcceptedAnswer || (this.showBookmarkBadge && this.topic.bookmarked) || this.computeIsUnread()) {
                 Row({ space: 5 }) {
                   this.renderStatusBadges()
                 }
@@ -537,6 +575,11 @@ export struct TopicRow {
                   .fontSize(12.2 * this.scales().meta)
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.inkTertiary)
+                if (this.createdDateLabel().length > 0) {
+                  Span(' · 发布 ' + this.createdDateLabel())
+                    .fontSize(12.2 * this.scales().meta)
+                    .fontColor(this.palette.inkTertiary)
+                }
                 if (this.relativeTimeLabel().length > 0) {
                   Span(' · ' + this.relativeTimeLabel())
                     .fontSize(12.5 * this.scales().meta)
@@ -636,6 +679,9 @@ export struct TopicRow {
     .onClick(() => {
       this.clearPressTimer();
       this.rowPressed = false;
+      if (Math.abs(Date.now() - this.lastAvatarTapAtMs) < 160) {
+        return;
+      }
       this.onOpenTopic(this.topic);
     })
   }

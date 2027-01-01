@@ -132,6 +132,7 @@ static void lindoNotifyBridgeRequestCompleted(long long request) {
             _downloads = NSMapTable.strongToStrongObjectsMapTable;
         }
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.processPool = lindoSharedForumProcessPool();
         config.websiteDataStore = store;
         config.applicationNameForUserAgent = lindoSafariAppNameForUserAgent();
 

@@ -161,9 +161,11 @@ internal fun launchTopicFloorJump(
     summary: TopicSummary,
     totalFloorCount: Int,
     onlyOpFilter: Boolean,
+    onlyMeFilter: Boolean = false,
     summaryFilter: Boolean,
     changingReaderFilter: Boolean,
     effectiveOpUsername: String,
+    activeFilterUsername: String = if (onlyOpFilter) effectiveOpUsername else "",
     posts: List<PostItemModel>,
     streamIds: List<Int>,
     readerWindow: Any,
@@ -183,7 +185,7 @@ internal fun launchTopicFloorJump(
     floorJumpState.navigationError = null
     floorJumpState.jumpSettling = false
 
-    val isFilteredMode = onlyOpFilter || summaryFilter
+    val isFilteredMode = onlyOpFilter || onlyMeFilter || summaryFilter
     if (!isFilteredMode) {
         floorJumpState.recordPosts(posts)
     }
@@ -262,7 +264,7 @@ internal fun launchTopicFloorJump(
                     summary.id,
                     summary,
                     trackVisit = false,
-                    filterUsername = effectiveOpUsername.takeIf { onlyOpFilter },
+                    filterUsername = activeFilterUsername.takeIf { (onlyOpFilter || onlyMeFilter) && it.isNotBlank() },
                     filterSummary = summaryFilter,
                     targetPostNumber = number
                 )
@@ -279,7 +281,7 @@ internal fun launchTopicFloorJump(
                     summary.id,
                     summary,
                     trackVisit = false,
-                    filterUsername = effectiveOpUsername.takeIf { onlyOpFilter },
+                    filterUsername = activeFilterUsername.takeIf { (onlyOpFilter || onlyMeFilter) && it.isNotBlank() },
                     filterSummary = summaryFilter,
                     targetPostNumber = number
                 )
@@ -292,7 +294,7 @@ internal fun launchTopicFloorJump(
             }
             if (readerWindow !== currentReaderWindowProvider()) return@launch
             val current = latestDetailProvider()?.takeIf { it.id == summary.id } ?: return@launch
-            val isFiltered = onlyOpFilter || summaryFilter
+            val isFiltered = onlyOpFilter || onlyMeFilter || summaryFilter
             val allowedIds = if (isFiltered && streamIds.isNotEmpty()) streamIds.toHashSet() else null
             val candidates = fetched
                 .filter { allowedIds == null || it.postNumber == 1 || it.id in allowedIds }
@@ -305,6 +307,7 @@ internal fun launchTopicFloorJump(
             if (index == null) {
                 floorJumpState.navigationError = when {
                     onlyOpFilter -> LinDoReaderCopy.FLOOR_NOT_IN_OP_ONLY.text
+                    onlyMeFilter -> LinDoReaderCopy.FLOOR_NOT_IN_ONLY_ME.text
                     summaryFilter -> LinDoReaderCopy.FLOOR_NOT_IN_SUMMARY.text
                     else -> LinDoReaderCopy.FLOOR_TEMPORARILY_HIDDEN.text
                 }

@@ -855,6 +855,43 @@ fn parse_user_summary_fields(summary_root: Option<&Value>) -> Value {
     })
 }
 
+fn parse_future_restriction_iso(raw: Option<&str>) -> (String, bool, bool) {
+    let Some(clean) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return (String::new(), false, false);
+    };
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(clean) {
+        let utc_dt = dt.with_timezone(&chrono::Utc);
+        let now = chrono::Utc::now();
+        if utc_dt > now {
+            let permanent = chrono::Datelike::year(&utc_dt) >= 2099
+                || (utc_dt - now).num_days() >= 3650;
+            return (clean.to_string(), true, permanent);
+        }
+        return (clean.to_string(), false, false);
+    }
+    // Char-boundary-safe fallback for `YYYY-MM-DD...` timestamps without RFC3339 offset
+    if let Some(date_prefix) = clean.get(..10) {
+        if let Ok(naive_date) = chrono::NaiveDate::parse_from_str(date_prefix, "%Y-%m-%d") {
+            let today = chrono::Utc::now().date_naive();
+            if naive_date > today {
+                let permanent = chrono::Datelike::year(&naive_date) >= 2099
+                    || (naive_date - today).num_days() >= 3650;
+                return (clean.to_string(), true, permanent);
+            }
+            return (clean.to_string(), false, false);
+        }
+    }
+    if let Some(year_prefix) = clean.get(..4) {
+        if let Ok(year) = year_prefix.parse::<i32>() {
+            let cur_year = chrono::Datelike::year(&chrono::Utc::now());
+            if year > cur_year {
+                return (clean.to_string(), true, year >= 2099 || (year - cur_year) >= 10);
+            }
+        }
+    }
+    (clean.to_string(), false, false)
+}
+
 fn build_public_user_profile_dto(
     clean_username: &str,
     user_root: &Value,
@@ -959,8 +996,32 @@ fn build_public_user_profile_dto(
         .or_else(|| u.get("following").and_then(Value::as_bool));
     let is_following = is_followed_hint.or(following_checked).unwrap_or(false);
     let raw_badge_count = u.get("badge_count").and_then(Value::as_i64).unwrap_or(0);
+    let (suspended_till, is_suspended, is_permanently_suspended) =
+        parse_future_restriction_iso(u.get("suspended_till").and_then(Value::as_str));
+    let suspended_at = u
+        .get("suspended_at")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let suspend_reason = u
+        .get("suspend_reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let (silenced_till, is_silenced, is_permanently_silenced) =
+        parse_future_restriction_iso(u.get("silenced_till").and_then(Value::as_str));
+    let silence_reason = u
+        .get("silence_reason")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or_default();
+    let profile_hidden = u
+        .get("profile_hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let inactive = u.get("active").and_then(Value::as_bool) == Some(false);
 
-    Ok(json!({
+    let mut out = json!({
         "id": u.get("id").and_then(Value::as_i64).unwrap_or(0),
         "username": resolved_username,
         "displayName": display_name,
@@ -997,11 +1058,25 @@ fn build_public_user_profile_dto(
         "rawBadgeCount": raw_badge_count,
         "badges": merged_badges,
         "featuredBadges": featured_badges,
-        "canFollow": u.get("can_follow").and_then(Value::as_bool).unwrap_or(true),
-        "canChatUser": u.get("can_chat_user").and_then(Value::as_bool).unwrap_or(true),
+        "canFollow": !is_suspended && u.get("can_follow").and_then(Value::as_bool).unwrap_or(true),
+        "canChatUser": !is_suspended && u.get("can_chat_user").and_then(Value::as_bool).unwrap_or(true),
         "isFollowedHint": is_followed_hint,
         "isFollowing": is_following,
-    }))
+    });
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("isSuspended".to_string(), json!(is_suspended));
+        obj.insert("isPermanentlySuspended".to_string(), json!(is_permanently_suspended));
+        obj.insert("suspendedAt".to_string(), json!(suspended_at));
+        obj.insert("suspendedTill".to_string(), json!(suspended_till));
+        obj.insert("suspendReason".to_string(), json!(suspend_reason));
+        obj.insert("isSilenced".to_string(), json!(is_silenced));
+        obj.insert("isPermanentlySilenced".to_string(), json!(is_permanently_silenced));
+        obj.insert("silencedTill".to_string(), json!(silenced_till));
+        obj.insert("silenceReason".to_string(), json!(silence_reason));
+        obj.insert("profileHidden".to_string(), json!(profile_hidden));
+        obj.insert("inactive".to_string(), json!(inactive));
+    }
+    Ok(out)
 }
 
 fn step_fetch_public_user_profile(

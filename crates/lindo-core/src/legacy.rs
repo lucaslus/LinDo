@@ -257,6 +257,14 @@ pub struct UserPreferences {
     pub expand_floor_replies_by_default: bool,
     #[serde(default)]
     pub show_exact_post_time: bool,
+    #[serde(default)]
+    pub show_feed_created_time: bool,
+    #[serde(default)]
+    pub show_feed_bookmark_badge: bool,
+    #[serde(default)]
+    pub show_feed_topic_excerpt: bool,
+    #[serde(default = "default_true")]
+    pub enable_message_notifications: bool,
     #[serde(default = "default_true")]
     pub compact_adjacent_reply_quote: bool,
     #[serde(default)]
@@ -557,6 +565,10 @@ impl Default for UserPreferences {
             hide_mascot: false,
             expand_floor_replies_by_default: false,
             show_exact_post_time: false,
+            show_feed_created_time: false,
+            show_feed_bookmark_badge: false,
+            show_feed_topic_excerpt: false,
+            enable_message_notifications: true,
             compact_adjacent_reply_quote: true,
             flat_post_stream_layout: false,
             quick_silent_bookmark: false,

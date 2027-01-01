@@ -55,6 +55,8 @@ import {
   HARMONY_LIST_FLING_SPEED_LIMIT,
   HARMONY_LIST_FRICTION
 } from '../ui/layout/LayoutMetrics';
+import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
+import { HarmonyLocalNotificationBridge } from '../core/notify/HarmonyLocalNotificationBridge';
 import {
   BookmarkEditorDialog,
   BookmarkEditorTarget,
@@ -334,6 +336,10 @@ export struct ProfileTabView {
   @Prop showPostSignatures: boolean = true;
   @Prop playAnimatedSignatures: boolean = true;
   @Prop pendingFeedNewTopicsOnly: boolean = false;
+  @Prop showFeedCreatedTime: boolean = false;
+  @Prop showFeedBookmarkBadge: boolean = false;
+  @Prop showFeedTopicExcerpt: boolean = false;
+  @Prop enableMessageNotifications: boolean = true;
   @Prop lockPhonePortrait: boolean = false;
   @Prop floatingRefreshButton: boolean = false;
   @Prop verticalFloorScrubber: boolean = true;
@@ -407,6 +413,10 @@ export struct ProfileTabView {
   onToggleShowPostSignatures: (val: boolean) => void = () => {};
   onTogglePlayAnimatedSignatures: (val: boolean) => void = () => {};
   onTogglePendingFeedNewTopicsOnly: (val: boolean) => void = () => {};
+  onToggleShowFeedCreatedTime: (val: boolean) => void = () => {};
+  onToggleShowFeedBookmarkBadge: (val: boolean) => void = () => {};
+  onToggleShowFeedTopicExcerpt: (val: boolean) => void = () => {};
+  onToggleEnableMessageNotifications: (val: boolean) => void = () => {};
   onToggleLockPhonePortrait: (val: boolean) => void = () => {};
   onToggleFloatingRefreshButton: (val: boolean) => void = () => {};
   onToggleVerticalFloorScrubber: (val: boolean) => void = () => {};
@@ -427,6 +437,8 @@ export struct ProfileTabView {
   @State private parsedNavOrder: NavigationItemKey[] = DEFAULT_NAV_ORDER;
   @State private parsedDiscoverOrder: DiscoverSectionKey[] = DEFAULT_DISCOVER_SECTION_ORDER;
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
+  @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) @Watch('refreshOsNotificationStatus') private appInForeground: boolean = true;
+  @State private osNotificationsAllowed: boolean = true;
   @State @Watch('notifySubOverlayState') private showLogoutConfirm: boolean = false;
   @State @Watch('notifySubOverlayState') private showExportConfirm: boolean = false;
   @State @Watch('notifySubOverlayState') private showClearCacheConfirm: boolean = false;
@@ -521,6 +533,7 @@ export struct ProfileTabView {
     this.parsedNavOrder = parseNavOrder(this.navOrderCsv);
     this.parsedDiscoverOrder = parseDiscoverSectionOrder(this.discoverSectionOrderCsv);
     this.lastUserKey = this.currentUser !== null ? this.currentUser.username : '';
+    this.refreshOsNotificationStatus();
     this.backInterceptorId = BackNavigationBridge.register((): boolean => this.handleProfileBackPress(), 10);
     if (this.openBadgesSignal > 0) {
       this.activeSheet = 'badges';
@@ -1778,11 +1791,21 @@ export struct ProfileTabView {
     .backgroundColor(this.palette.subtleSurface)
   }
 
+  private refreshOsNotificationStatus(): void {
+    if (!this.appInForeground) {
+      return;
+    }
+    HarmonyLocalNotificationBridge.isOsNotificationEnabled().then((allowed: boolean) => {
+      if (!this.disposed) {
+        this.osNotificationsAllowed = allowed;
+      }
+    }).catch(() => {
+      // keep default true in test environments
+    });
+  }
+
   private normalizedEchRoutingMode(): string {
     const raw: string = this.echRoutingMode.trim().toLowerCase();
-    if (raw === 'system_default') {
-      return 'system_default';
-    }
     if (raw === 'ech_force_direct' || raw === 'force_direct') {
       return 'ech_force_direct';
     }
@@ -1792,8 +1815,7 @@ export struct ProfileTabView {
   private echRoutingChoiceItems(): SettingsChoiceItem[] {
     return [
       new SettingsChoiceItem('smart_auto', '代理优先'),
-      new SettingsChoiceItem('ech_force_direct', '内置直连'),
-      new SettingsChoiceItem('system_default', '跟随系统网络')
+      new SettingsChoiceItem('ech_force_direct', '内置直连')
     ];
   }
 
@@ -1802,9 +1824,6 @@ export struct ProfileTabView {
       return '当前使用系统网络';
     }
     const mode: string = this.normalizedEchRoutingMode();
-    if (mode === 'system_default') {
-      return '跟随系统网络';
-    }
     if (mode === 'ech_force_direct') {
       return '内置直连';
     }
@@ -1816,13 +1835,10 @@ export struct ProfileTabView {
       return '当前系统无法校验直连证书链，暂用系统网络。升级到 API 20 及以上后将应用所选策略。';
     }
     const mode: string = this.normalizedEchRoutingMode();
-    if (mode === 'system_default') {
-      return '关闭内置 ECH 直连，完全沿用系统默认 DNS、代理与网络栈；切换实时生效，无需重启';
-    }
     if (mode === 'ech_force_direct') {
       return '强制启用内置 ECH 直连（开启代理或非锁定 VPN 时仍绑定物理网卡直连）；切换实时生效';
     }
-    return '默认推荐：优先走系统代理或 VPN 原生浏览器链路（未开代理时不自动回退内置 ECH 直连）；如需直连请手动切换「内置直连」';
+    return '默认推荐：优先走系统代理或 VPN 原生浏览器链路（未开代理时沿用系统直连网络）；切换实时生效';
   }
 
   @Builder
@@ -1835,7 +1851,7 @@ export struct ProfileTabView {
         enableAnimations: this.enableAnimations,
         onSelect: (k: string) => {
           const cur: string = this.normalizedEchRoutingMode();
-          if (k !== cur) {
+          if (k !== cur || this.echRoutingMode.trim().toLowerCase() === 'system_default') {
             if (k === 'ech_force_direct') {
               showForceDirectSwitchConfirm(this.getUIContext(), cur, () => {
                 this.onEchRoutingModeChange('ech_force_direct');
@@ -1863,11 +1879,7 @@ export struct ProfileTabView {
             .width(6)
             .height(6)
             .borderRadius(3)
-            .backgroundColor(
-              this.normalizedEchRoutingMode() === 'system_default'
-                ? this.palette.inkTertiary
-                : '#10B981'
-            )
+            .backgroundColor('#10B981')
           Text('当前链路：' + this.echActiveRouteLabel.trim())
             .fontSize(11.5)
             .lineHeight(16.5)
@@ -1954,35 +1966,6 @@ export struct ProfileTabView {
           .lineHeight(16.5)
           .fontColor(this.palette.inkSecondary)
           .width('100%')
-
-        if (
-          !this.networkTestRunning &&
-          EchGatewayBridge.isProxyOverrideSupported() &&
-          this.normalizedEchRoutingMode() === 'system_default' &&
-          !this.networkTestResult.trim().startsWith('站点已响应') &&
-          !EchGatewayBridge.hasVpnDetected() &&
-          !EchGatewayBridge.hasSystemHttpProxyDetected() &&
-          !EchGatewayBridge.isFakeIpDetected()
-        ) {
-          Row({ space: 8 }) {
-            Text('未检测到代理或 VPN，建议切回「代理优先」自动启用连接')
-              .fontSize(11.5)
-              .lineHeight(16)
-              .fontColor(this.palette.inkSecondary)
-              .layoutWeight(1)
-            Text('切回代理优先')
-              .fontSize(11.8)
-              .fontWeight(600)
-              .fontColor(this.palette.accent)
-              .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-              .onClick(() => {
-                this.onEchRoutingModeChange('smart_auto');
-              })
-          }
-          .width('100%')
-          .padding({ left: 2, right: 2, top: 2, bottom: 2 })
-          .alignItems(VerticalAlign.Center)
-        }
       }
     }
     .width('100%')
@@ -2430,11 +2413,44 @@ export struct ProfileTabView {
       iconName: 'Bell',
       title: '仅提醒新发布的话题',
       info: '首页「动态」流仅统计全新话题，忽略旧帖回帖顶起。',
-      showDivider: false,
       checked: this.pendingFeedNewTopicsOnly,
       palette: this.palette,
       onChange: (val: boolean) => {
         this.onTogglePendingFeedNewTopicsOnly(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Clock',
+      title: '列表显示话题创建时间',
+      info: '开启后在首页与列表卡片额外展示该话题首次发布的日期（默认关闭）。',
+      checked: this.showFeedCreatedTime,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleShowFeedCreatedTime(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Bookmark',
+      title: '列表显示已收藏标记',
+      info: '开启后对已加入书签收藏的话题在列表标题旁显示金色收藏标记（默认关闭）。',
+      checked: this.showFeedBookmarkBadge,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleShowFeedBookmarkBadge(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Quote',
+      title: '列表显示话题摘要预览',
+      info: '开启后在宽松卡片列表模式下展示话题正文摘要预览（默认关闭）。',
+      showDivider: false,
+      checked: this.showFeedTopicExcerpt,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleShowFeedTopicExcerpt(val);
       }
     })
   }
@@ -2591,6 +2607,36 @@ export struct ProfileTabView {
         palette: this.palette,
         onChange: (browse: boolean) => this.onSetBrowseOnGuestStartup(browse)
       })
+    } else {
+      SettingsToggleRow({
+        iconName: 'Bell',
+        title: '消息推送提醒',
+        hint: !this.osNotificationsAllowed && this.enableMessageNotifications
+          ? '系统通知权限未开启'
+          : '收到新通知、私信或聊天（含切入后台期间）时发送手机系统推送',
+        checked: this.enableMessageNotifications,
+        palette: this.palette,
+        onChange: (val: boolean) => {
+          this.onToggleEnableMessageNotifications(val);
+          if (val) {
+            this.refreshOsNotificationStatus();
+          }
+        }
+      })
+      if (this.enableMessageNotifications && !this.osNotificationsAllowed) {
+        SettingsActionRow({
+          iconName: 'AlertTriangle',
+          title: '开启手机系统通知权限',
+          valueText: '去开启',
+          palette: this.palette,
+          onTap: () => {
+            HarmonyLocalNotificationBridge.requestOrOpenNotificationSettings().then(() => {
+              this.refreshOsNotificationStatus();
+            });
+          }
+        })
+        this.rowInsetDivider()
+      }
     }
 
     ExpandableSettingRow({

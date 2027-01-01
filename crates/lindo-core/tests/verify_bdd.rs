@@ -1642,3 +1642,161 @@ fn bdd_tier2_clearance_confirmation_blocks_tier1_false_positive_on_write_and_cha
         false,
     ));
 }
+
+#[test]
+fn bdd_modal_browse_red_envelope_challenge_protection_and_rfc3986_userinfo_guard() {
+    use lindo_core::domains::verify_routing::{
+        decide_login_challenge_pivot, is_linux_do_ecosystem_or_challenge_host,
+        is_linux_do_ecosystem_or_challenge_url, resolve_modal_post_challenge_return_url,
+        should_enable_modal_linux_do_challenge_protection, should_navigate_back_inside_modal,
+        LoginChallengePivotAction,
+    };
+    use lindo_core::net::dispatch_sync_command;
+
+    // 1. Authoritative ecosystem & challenge hosts/URLs vs RFC 3986 userinfo / scheme / port spoofing.
+    assert!(is_linux_do_ecosystem_or_challenge_host("credit.linux.do"));
+    assert!(is_linux_do_ecosystem_or_challenge_host("www.linux.do"));
+    assert!(is_linux_do_ecosystem_or_challenge_host("challenges.cloudflare.com"));
+    assert!(!is_linux_do_ecosystem_or_challenge_host("credit.linux.do@evil.example"));
+    assert!(!is_linux_do_ecosystem_or_challenge_host("evil-linux.do"));
+
+    assert!(is_linux_do_ecosystem_or_challenge_url("https://credit.linux.do/redenvelope/123456"));
+    assert!(is_linux_do_ecosystem_or_challenge_url("https://linux.do/apps/019a2a58"));
+    assert!(!is_linux_do_ecosystem_or_challenge_url("http://credit.linux.do/redenvelope/123456"));
+    assert!(!is_linux_do_ecosystem_or_challenge_url("https://credit.linux.do:8443/redenvelope/1"));
+    assert!(!is_linux_do_ecosystem_or_challenge_url("https://foo.linux.do:bar@evil.example/phish"));
+    assert!(!is_linux_do_ecosystem_or_challenge_url("https://linux.do:443@evil.example/challenge"));
+    assert_eq!(
+        decide_login_challenge_pivot(
+            "https://linux.do/login",
+            "https://linux.do:443@evil.example/session",
+            true,
+            403,
+            true,
+            false,
+        ),
+        LoginChallengePivotAction::None
+    );
+
+    // 2. BROWSE modal challenge protection enables for *.linux.do and rejects spoofed/external URLs.
+    assert!(should_enable_modal_linux_do_challenge_protection(
+        false,
+        "https://credit.linux.do/redenvelope/888",
+        "https://linux.do/session/sso_provider?sso=1&sig=2",
+    ));
+    assert!(!should_enable_modal_linux_do_challenge_protection(
+        false,
+        "https://foo.linux.do:80@evil.example/phish",
+        "https://foo.linux.do:80@evil.example/phish",
+    ));
+    assert!(!should_enable_modal_linux_do_challenge_protection(
+        false,
+        "https://github.com/lucaslus/LinDo",
+        "https://github.com/lucaslus/LinDo",
+    ));
+
+    // 3. Post-challenge return URL resolution preserves non-ephemeral query+fragment verbatim,
+    // while restarting OAuth/SSO/challenge/cloudflare/spoofed hops cleanly from start_url.
+    assert_eq!(
+        resolve_modal_post_challenge_return_url(
+            false,
+            "https://credit.linux.do/redenvelope/123456",
+            "https://linux.do/session/sso_provider?sso=abc&sig=def",
+        ),
+        "https://credit.linux.do/redenvelope/123456"
+    );
+    assert_eq!(
+        resolve_modal_post_challenge_return_url(
+            false,
+            "https://credit.linux.do/redenvelope/123456",
+            "https://connect.linux.do/oauth2/authorize?client_id=1#cb",
+        ),
+        "https://credit.linux.do/redenvelope/123456"
+    );
+    assert_eq!(
+        resolve_modal_post_challenge_return_url(
+            false,
+            "https://linux.do/apps",
+            "https://linux.do/apps/019a2a58?next=/login&id=7#session",
+        ),
+        "https://linux.do/apps/019a2a58?next=/login&id=7#session"
+    );
+    assert_eq!(
+        resolve_modal_post_challenge_return_url(
+            true,
+            "https://linux.do/login",
+            "https://linux.do/apps/019a2a58",
+        ),
+        "https://linux.do/login"
+    );
+    assert_eq!(
+        resolve_modal_post_challenge_return_url(
+            false,
+            "https://credit.linux.do/redenvelope/123456",
+            "https://challenges.cloudflare.com/cdn-cgi/challenge-platform/h/g",
+        ),
+        "https://credit.linux.do/redenvelope/123456"
+    );
+    assert_eq!(
+        resolve_modal_post_challenge_return_url(
+            false,
+            "https://credit.linux.do/redenvelope/123456",
+            "https://x.linux.do:80@evil.example/apps/1",
+        ),
+        "https://credit.linux.do/redenvelope/123456"
+    );
+
+    // 4. Back navigation blocks /challenge (with query/hash) in BOTH login and browse modes,
+    // while allowing /challenge-topic in browse mode and external OAuth hosts in login mode.
+    assert!(!should_navigate_back_inside_modal(
+        false,
+        true,
+        "https://linux.do/challenge?foo=1#bar",
+    ));
+    assert!(should_navigate_back_inside_modal(
+        false,
+        true,
+        "https://linux.do/challenge-topic",
+    ));
+    assert!(!should_navigate_back_inside_modal(
+        true,
+        true,
+        "https://connect.linux.do/oauth2/authorize",
+    ));
+    assert!(should_navigate_back_inside_modal(
+        true,
+        true,
+        "https://accounts.google.com/o/oauth2/v2/auth",
+    ));
+    assert!(!should_navigate_back_inside_modal(
+        true,
+        true,
+        "https://accounts.google.com:80@linux.do/login",
+    ));
+
+    // 5. Sync FFI dispatch round-trips match pure Rust functions 1:1.
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_resolve_modal_post_challenge_return_url",
+            &json!({
+                "isLogin": false,
+                "startUrl": "https://linux.do/apps",
+                "prePivotUrl": "https://linux.do/apps/019a?next=/login#gift"
+            }),
+        )
+        .unwrap(),
+        json!("https://linux.do/apps/019a?next=/login#gift")
+    );
+    assert_eq!(
+        dispatch_sync_command(
+            "ug_should_navigate_back_inside_modal",
+            &json!({
+                "isLogin": false,
+                "canGoBack": true,
+                "currentUrl": "https://linux.do/challenge?pivot=1"
+            }),
+        )
+        .unwrap(),
+        json!(false)
+    );
+}

@@ -116,6 +116,7 @@ internal fun TopicReaderFloatingTopBar(
     val extraHeightHolder = remember { ReaderTopBarExtraHeightHolder() }
     val collapsedModeLabel = when (filterMode) {
         TopicRepliesFilterMode.ONLY_OP -> LinDoReaderCopy.OP_ONLY_MODE.text
+        TopicRepliesFilterMode.ONLY_ME -> LinDoReaderCopy.ONLY_ME_MODE.text
         TopicRepliesFilterMode.SUMMARY -> LinDoReaderCopy.HOT_REPLIES_MODE.text
         TopicRepliesFilterMode.ALL -> LinDoReaderCopy.TOPIC_HEADER_TITLE.text
     }

@@ -15,7 +15,9 @@ import { fetchPostLocationById } from "../lib/topics/api";
 import { searchCommunity, searchDirectoryUsers, type CommunitySearchHit } from "../lib/search/api";
 import {
 extractPastedLinuxDoTopicLink,
-type PastedLinuxDoLinkTarget
+extractSearchDirectTopicTarget,
+type PastedLinuxDoLinkTarget,
+type SearchDirectTopicTarget
 } from "../lib/cooked";
 import {
 type SearchableHistoryItem
@@ -66,16 +68,39 @@ export const HOT_SEARCH_KEYWORDS = [
 ] as const;
 
 /** 全站搜索结果行内容（普通搜索命中与粘贴帖子链接预览共用，保证两者视觉完全一致） */
-const SearchHitRowBody: React.FC<{ hit: CommunitySearchHit; opened: boolean }> = ({ hit: h, opened }) => {
+const SearchHitRowBody: React.FC<{
+  hit: CommunitySearchHit;
+  opened: boolean;
+  onInspectUser?: (username: string) => void;
+}> = ({ hit: h, opened, onInspectUser }) => {
   const cv = resolveCategoryVisual(h.categoryName || "", h.categoryColorHex);
   return (
     <>
-      <AvatarWithFlair
-        username={h.username}
-        avatarTemplate={h.avatarTemplate}
-        sizePx={32}
-        className="mt-0.5"
-      />
+      {onInspectUser && h.username ? (
+        <span
+          role="button"
+          tabIndex={-1}
+          title={`查看 @${h.username} 的主页`}
+          onClick={(e) => {
+            e.stopPropagation();
+            onInspectUser(h.username);
+          }}
+          className="mt-0.5 shrink-0 rounded-full cursor-pointer hover:opacity-85"
+        >
+          <AvatarWithFlair
+            username={h.username}
+            avatarTemplate={h.avatarTemplate}
+            sizePx={32}
+          />
+        </span>
+      ) : (
+        <AvatarWithFlair
+          username={h.username}
+          avatarTemplate={h.avatarTemplate}
+          sizePx={32}
+          className="mt-0.5"
+        />
+      )}
       <div className="min-w-0 flex-1">
         <div className="min-w-0">
           <div title={opened ? "已浏览" : undefined} className="text-[13.8px] font-semibold"
@@ -195,7 +220,13 @@ export const GlobalSearchModal: React.FC<{
   const searchSeqRef = useRef(0);
   const lastImmediateNonceRef = useRef(0);
   const lastHandledVerifyAtRef = useRef<number | null>(lastVerifiedAtMs ?? null);
-  const recognizedLink = useMemo(() => extractPastedLinuxDoTopicLink(query), [query]);
+  const recognizedLink: SearchDirectTopicTarget | null = useMemo(() => {
+    if (searchScope === "users") {
+      const urlOnly = extractPastedLinuxDoTopicLink(query);
+      return urlOnly ? { ...urlOnly, isExplicit: true } : null;
+    }
+    return extractSearchDirectTopicTarget(query);
+  }, [query, searchScope]);
   const previewOwner = historyOwner || "guest";
   const recognizedLinkKey = recognizedLink ? searchDirectLinkPreviewKey(recognizedLink, previewOwner) : "";
   const [directPreview, setDirectPreview] = useState<{
@@ -269,7 +300,8 @@ export const GlobalSearchModal: React.FC<{
   }
 
   function recordTerm(raw: string) {
-    if (isValidSearchQuery(raw) && !extractPastedLinuxDoTopicLink(raw)) {
+    const direct = extractSearchDirectTopicTarget(raw);
+    if (isValidSearchQuery(raw) && !direct?.isExplicit) {
       updateRecent(withRecentSearch(recent, raw));
     }
   }
@@ -279,6 +311,9 @@ export const GlobalSearchModal: React.FC<{
     scope: "all" | "users",
     filters: CommunitySearchFilters
   ): boolean {
+    if (scope === "all" && extractSearchDirectTopicTarget(raw)?.isExplicit) {
+      return true;
+    }
     if (extractPastedLinuxDoTopicLink(raw)) {
       return true;
     }
@@ -305,13 +340,19 @@ export const GlobalSearchModal: React.FC<{
     }
   ) {
     if (queryInput.isComposing) return;
-    const directLink = extractPastedLinuxDoTopicLink(raw);
-    if (directLink) {
+    const nextScope = overrides?.scope ?? searchScope;
+    const directLink =
+      nextScope === "all"
+        ? extractSearchDirectTopicTarget(raw)
+        : (() => {
+            const u = extractPastedLinuxDoTopicLink(raw);
+            return u ? { ...u, isExplicit: true } : null;
+          })();
+    if (directLink?.isExplicit) {
       setAuthorSuggestOpen(false);
       openRecognizedLink(directLink);
       return;
     }
-    const nextScope = overrides?.scope ?? searchScope;
     const nextOrder = overrides?.order ?? order;
     const nextFilters = overrides?.filters ?? activeFilters;
     if (!canSubmitForScope(raw, nextScope, nextFilters)) return;
@@ -961,7 +1002,11 @@ export const GlobalSearchModal: React.FC<{
               className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left disabled:opacity-60"
             >
               {activeDirectPreview?.hit ? (
-                <SearchHitRowBody hit={activeDirectPreview.hit} opened={activeDirectPreview.hit.visited === true} />
+                <SearchHitRowBody
+                  hit={activeDirectPreview.hit}
+                  opened={activeDirectPreview.hit.visited === true}
+                  onInspectUser={onInspectUser}
+                />
               ) : (
                 <>
                   {activeDirectPreview?.loading ? (
@@ -1320,7 +1365,7 @@ export const GlobalSearchModal: React.FC<{
                     }}
                     className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left"
                   >
-                    <SearchHitRowBody hit={h} opened={opened} />
+                    <SearchHitRowBody hit={h} opened={opened} onInspectUser={onInspectUser} />
                   </button>
                 );
               })}

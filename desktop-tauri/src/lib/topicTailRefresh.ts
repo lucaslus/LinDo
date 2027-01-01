@@ -2,6 +2,7 @@ import type { PostItemModel, TopicDetailModel } from "./types";
 
 export interface TailRefreshMergeOptions {
   onlyOpFilter: boolean;
+  filterUsername?: string | null;
 }
 
 export interface TailRefreshMergeResult {
@@ -24,14 +25,18 @@ export function mergeIncrementalTailPosts(
   const opPost = prevDetail.posts.find((p) => p.postNumber === 1);
   const opUserId = opPost?.userId;
   const opUsername = opPost?.username?.toLowerCase();
+  const explicitFilterUser = options.filterUsername?.trim().toLowerCase() || "";
+  const isUserFiltered = Boolean(explicitFilterUser) || options.onlyOpFilter;
 
   const previousStreamIds = new Set(prevDetail.streamIds);
   const existingStreamSet = new Set(previousStreamIds);
   const mergedStreamIds = [...prevDetail.streamIds];
-  for (const id of incomingStreamTailIds) {
-    if (id > 0 && !existingStreamSet.has(id)) {
-      existingStreamSet.add(id);
-      mergedStreamIds.push(id);
+  if (!isUserFiltered) {
+    for (const id of incomingStreamTailIds) {
+      if (id > 0 && !existingStreamSet.has(id)) {
+        existingStreamSet.add(id);
+        mergedStreamIds.push(id);
+      }
     }
   }
 
@@ -39,7 +44,9 @@ export function mergeIncrementalTailPosts(
   const eligibleNew: PostItemModel[] = [];
   for (const post of fetchedPosts) {
     if (existingPostIds.has(post.id)) continue;
-    if (options.onlyOpFilter) {
+    if (explicitFilterUser) {
+      if (post.username.toLowerCase() !== explicitFilterUser) continue;
+    } else if (options.onlyOpFilter) {
       const isOp =
         (opUserId != null && post.userId != null && post.userId === opUserId) ||
         (!!opUsername && post.username.toLowerCase() === opUsername);

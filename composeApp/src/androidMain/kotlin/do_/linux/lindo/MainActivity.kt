@@ -1469,27 +1469,9 @@ class MainActivity : ComponentActivity() {
         cleanupStaleRotatedProfilesOnStartup()
         UserApiKeyAuthManager.requireBrowserTransportOnly = true
         UserApiKeyAuthManager.platformHandlesChallengeAndRateLimit = true
-        coil3.SingletonImageLoader.setSafe { context ->
-            coil3.ImageLoader.Builder(context)
-                .memoryCache {
-                    coil3.memory.MemoryCache.Builder()
-                        .maxSizePercent(context, 0.22)
-                        .build()
-                }
-                .diskCache {
-                    coil3.disk.DiskCache.Builder()
-                        .directory(java.io.File(cacheDir, "lindo_image_cache"))
-                        .maxSizeBytes(128L * 1024L * 1024L)
-                        .build()
-                }
-                .components {
-                    add(coil3.network.ktor3.KtorNetworkFetcherFactory(httpClient = { LinuxDoRepository.imageHttpClient }))
-                    add(coil3.svg.SvgDecoder.Factory())
-                    if (android.os.Build.VERSION.SDK_INT >= 28) add(coil3.gif.AnimatedImageDecoder.Factory())
-                    else add(coil3.gif.GifDecoder.Factory())
-                }
-                .build()
-        }
+        // SingletonImageLoader is configured atomically via LinDoApplication (SingletonImageLoader.Factory)
+        // so early Application.onTrimMemory callbacks before MainActivity.onCreate never race with setSafe.
+        do_.linux.lindo.ui.components.lindoSingletonImageLoaderConfigured.set(true)
         val systemNightNow = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         val initialDark = runCatching {
@@ -1753,6 +1735,12 @@ class MainActivity : ComponentActivity() {
         refreshAppLinkDefaultOpenState()
         do_.linux.lindo.core.links.PlatformAndroidSystemSettings.openAppLinkDefaultSettings = {
             openSystemAppLinkDefaultSettings()
+        }
+        do_.linux.lindo.core.links.PlatformAndroidSystemSettings.supportsNotificationSetting = true
+        do_.linux.lindo.core.links.PlatformAndroidSystemSettings.areOsNotificationsEnabled =
+            AndroidLocalNotificationBridge.areNotificationsEnabled(applicationContext)
+        do_.linux.lindo.core.links.PlatformAndroidSystemSettings.requestOrOpenNotificationSettings = {
+            AndroidLocalNotificationBridge.requestOrOpenNotificationSettings(this, prefs)
         }
         applyPhonePortraitOrientationPolicy()
         PlatformQrScanner.scannerContent = { onDecodedText, onError ->
@@ -4054,6 +4042,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun refreshAppLinkDefaultOpenState() {
+        do_.linux.lindo.core.links.PlatformAndroidSystemSettings.supportsNotificationSetting = true
+        do_.linux.lindo.core.links.PlatformAndroidSystemSettings.areOsNotificationsEnabled =
+            AndroidLocalNotificationBridge.areNotificationsEnabled(applicationContext)
         val supported = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
         do_.linux.lindo.core.links.PlatformAndroidSystemSettings.supportsAppLinkDefaultSetting = supported
         if (!supported) {
@@ -4384,6 +4375,7 @@ class MainActivity : ComponentActivity() {
             do_.linux.lindo.core.export.PlatformTopicExporter.saveMarkdown = null
             do_.linux.lindo.core.export.PlatformTopicExporter.exportPdfViaSystemPrint = null
             do_.linux.lindo.core.links.PlatformAndroidSystemSettings.openAppLinkDefaultSettings = null
+            do_.linux.lindo.core.links.PlatformAndroidSystemSettings.requestOrOpenNotificationSettings = null
             UserApiKeyAuthManager.onPersistHomeSearchExpanded = null
             UserApiKeyAuthManager.onPersistSplitFraction = null
             UserApiKeyAuthManager.onPersistWideSplit = null

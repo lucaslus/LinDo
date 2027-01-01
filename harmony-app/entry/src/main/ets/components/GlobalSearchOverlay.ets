@@ -13,7 +13,7 @@ import {
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient, GlobalSearchBundle } from '../core/network/DiscourseClient';
 import { postPreviewText } from '../core/render/PostPreviewText';
-import { LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
+import { LinuxDoInternalRoute, LinuxDoSiteRules, SearchDirectTopicTarget } from '../core/site/LinuxDoSiteRules';
 import { SessionStore } from '../core/storage/SessionStore';
 import {
   CategoryVisualSpec,
@@ -225,6 +225,7 @@ export struct GlobalSearchOverlay {
 
   @State @Watch('updateDirectLink') private queryText: string = '';
   @State private directRoute: LinuxDoInternalRoute | null = null;
+  @State private directRouteExplicit: boolean = false;
   @State private directPreview: DirectLinkTopicPreview | null = null;
   @State private resolvingPost: boolean = false;
   private linkRequest: number = 0;
@@ -478,6 +479,7 @@ export struct GlobalSearchOverlay {
   }
 
   private skipNextAuthorSuggestFor: string = '';
+  private lastAvatarTapAtMs: number = 0;
 
   private searchPostsByAuthor(username: string): void {
     const clean: string = username.trim().replace(/^[@＠]+/, '').trim();
@@ -515,7 +517,8 @@ export struct GlobalSearchOverlay {
   }
 
   private canSubmitSearch(): boolean {
-    return !this.inputComposing && !this.resolvingPost && this.buildComposedQuery().length > 0;
+    return !this.inputComposing && !this.resolvingPost &&
+      (this.directRouteExplicit || this.buildComposedQuery().length > 0);
   }
 
   private hasPendingDraftEdit(): boolean {
@@ -676,10 +679,12 @@ export struct GlobalSearchOverlay {
     this.directPreviewReqSeq += 1;
     this.clearDirectPreviewTimer();
     this.resolvingPost = false;
-    const nextRoute: LinuxDoInternalRoute | null = this.userScope || this.inputComposing
+    const nextTarget: SearchDirectTopicTarget | null = this.userScope || this.inputComposing
       ? null
-      : LinuxDoSiteRules.pastedTopicLink(this.queryText);
+      : LinuxDoSiteRules.searchDirectTopicTarget(this.queryText);
+    const nextRoute: LinuxDoInternalRoute | null = nextTarget !== null ? nextTarget.route : null;
     this.directRoute = nextRoute;
+    this.directRouteExplicit = nextTarget !== null && nextTarget.isExplicit;
     if (nextRoute !== null) {
       this.scheduleDirectLinkPreview(nextRoute);
     } else {
@@ -743,9 +748,9 @@ export struct GlobalSearchOverlay {
     if (this.inputComposing) {
       return;
     }
-    const route: LinuxDoInternalRoute | null = this.userScope ? null : LinuxDoSiteRules.pastedTopicLink(this.queryText);
-    if (reset && route !== null) {
-      await this.openDirectLink(route);
+    const target: SearchDirectTopicTarget | null = this.userScope ? null : LinuxDoSiteRules.searchDirectTopicTarget(this.queryText);
+    if (reset && target !== null && target.isExplicit) {
+      await this.openDirectLink(target.route);
       return;
     }
     const composed: string = this.buildComposedQuery();
@@ -1468,7 +1473,7 @@ export struct GlobalSearchOverlay {
         .border({ width: 0.6, color: this.palette.hairline })
         .alignItems(VerticalAlign.Center)
 
-        Text(this.directRoute !== null ? (this.resolvingPost ? '解析中' : '直达') : LinDoCopy.SEARCH)
+        Text((this.directRoute !== null && this.directRouteExplicit) ? (this.resolvingPost ? '解析中' : '直达') : LinDoCopy.SEARCH)
           .constraintSize({ minWidth: 64, minHeight: 48 })
           .textAlign(TextAlign.Center).enabled(this.canSubmitSearch())
           .fontSize(14)
@@ -1503,7 +1508,14 @@ export struct GlobalSearchOverlay {
                   avatarTemplate: this.directPreview.authorAvatarTemplate,
                   username: this.directPreview.authorUsername,
                   sizeVp: 22,
-                  palette: this.palette
+                  palette: this.palette,
+                  onTap: () => {
+                    this.lastAvatarTapAtMs = Date.now();
+                    if (this.directPreview !== null && this.directPreview.authorUsername.length > 0) {
+                      this.dismissKeyboard();
+                      this.onInspectUser(this.directPreview.authorUsername);
+                    }
+                  }
                 })
                 Text('@' + this.directPreview.authorUsername)
                   .fontSize(12)
@@ -1579,7 +1591,14 @@ export struct GlobalSearchOverlay {
           .backgroundColor(this.palette.subtleSurface)
           .alignItems(HorizontalAlign.Start)
           .enabled(!this.resolvingPost)
-          .onClick(() => { this.executeSearch(true); })
+          .onClick(() => {
+            if (Date.now() - this.lastAvatarTapAtMs < 180) {
+              return;
+            }
+            if (this.directRoute !== null) {
+              this.openDirectLink(this.directRoute);
+            }
+          })
         } else {
           Row({ space: 10 }) {
             LinDoIcon({ name: 'Link', sizeVp: 18, color: this.palette.activeChipText })
@@ -1602,7 +1621,11 @@ export struct GlobalSearchOverlay {
           .border({ width: 0.6, color: this.palette.hairline }).borderRadius(12)
           .backgroundColor(this.palette.subtleSurface)
           .enabled(!this.resolvingPost)
-          .onClick(() => { this.executeSearch(true); })
+          .onClick(() => {
+            if (this.directRoute !== null) {
+              this.openDirectLink(this.directRoute);
+            }
+          })
         }
       }
 
@@ -1979,7 +2002,14 @@ export struct GlobalSearchOverlay {
                       username: hit.username.length > 0 ? hit.username : 'L',
                       flairUrl: '',
                       sizeVp: 26,
-                      palette: this.palette
+                      palette: this.palette,
+                      onTap: () => {
+                        this.lastAvatarTapAtMs = Date.now();
+                        if (hit.username.trim().length > 0) {
+                          this.dismissKeyboard();
+                          this.onInspectUser(hit.username);
+                        }
+                      }
                     })
                     Column().width(8)
                     Text(hit.username.length > 0 ? hit.username : 'linux.do')
@@ -2083,6 +2113,9 @@ export struct GlobalSearchOverlay {
                   }
                 })
                 .onClick(() => {
+                  if (Date.now() - this.lastAvatarTapAtMs < 180) {
+                    return;
+                  }
                   this.dismissKeyboard();
                   this.markHitOpened(hit);
                   this.onOpenTopicFloor(hit.topicId, hit.postNumber);

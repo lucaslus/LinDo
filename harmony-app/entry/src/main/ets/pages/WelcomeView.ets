@@ -311,9 +311,7 @@ export struct WelcomeView {
                 ExpandableSettingRow({
                   iconName: 'Globe',
                   title: '网络设置',
-                  valueText: this.echRoutingMode === 'system_default'
-                    ? '跟随系统网络'
-                    : (this.echRoutingMode === 'ech_force_direct' ? '内置直连' : '代理优先'),
+                  valueText: this.echRoutingMode === 'ech_force_direct' ? '内置直连' : '代理优先',
                   palette: this.palette,
                   enableAnimations: this.enableAnimations,
                   contentBuilder: () => {
@@ -390,17 +388,17 @@ struct WelcomeNetworkControls {
       SettingsChoices({
         options: [
           new SettingsChoiceItem('smart_auto', '代理优先'),
-          new SettingsChoiceItem('ech_force_direct', '内置直连'),
-          new SettingsChoiceItem('system_default', '跟随系统网络')
+          new SettingsChoiceItem('ech_force_direct', '内置直连')
         ],
-        selectedKey: this.mode,
+        selectedKey: this.mode === 'ech_force_direct' ? 'ech_force_direct' : 'smart_auto',
         palette: this.palette,
         enableAnimations: this.enableAnimations,
         onSelect: (mode: string) => {
           this.cancelClear();
-          if (mode !== this.mode) {
+          const cur: string = this.mode === 'ech_force_direct' ? 'ech_force_direct' : 'smart_auto';
+          if (mode !== cur || this.mode === 'system_default') {
             if (mode === 'ech_force_direct') {
-              showForceDirectSwitchConfirm(this.getUIContext(), this.mode, () => {
+              showForceDirectSwitchConfirm(this.getUIContext(), cur, () => {
                 this.onSelect('ech_force_direct');
               });
             } else {

@@ -154,6 +154,10 @@ export class SessionStore {
   static saveOpenExternalLinksInAppTab(enabled: boolean): void { PreferencesStore.saveOpenExternalLinksInAppTab(enabled); }
   static saveChatRich(enabled: boolean): void { PreferencesStore.saveChatRich(enabled); }
   static savePendingFeedNewTopicsOnly(onlyNew: boolean): void { PreferencesStore.savePendingFeedNewTopicsOnly(onlyNew); }
+  static saveShowFeedCreatedTime(show: boolean): void { PreferencesStore.saveShowFeedCreatedTime(show); }
+  static saveShowFeedBookmarkBadge(show: boolean): void { PreferencesStore.saveShowFeedBookmarkBadge(show); }
+  static saveShowFeedTopicExcerpt(show: boolean): void { PreferencesStore.saveShowFeedTopicExcerpt(show); }
+  static saveEnableMessageNotifications(enabled: boolean): void { PreferencesStore.saveEnableMessageNotifications(enabled); }
   static loadMiniAppsRaw(ownerKey: string): string { return PreferencesStore.loadMiniAppsRaw(ownerKey); }
   static saveMiniAppsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveMiniAppsRaw(ownerKey, jsonStr); }
   static clearLegacyPendingTimings(ownerKey: string): void { PreferencesStore.clearLegacyPendingTimings(ownerKey); }

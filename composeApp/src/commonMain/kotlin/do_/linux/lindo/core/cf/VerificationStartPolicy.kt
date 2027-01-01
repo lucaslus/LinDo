@@ -439,24 +439,77 @@ internal object AndroidVerificationEnginePolicy {
         !returningFromChallenge &&
         settledDomKind == "origin"
 
+    fun isLinuxDoEcosystemOrChallengeHost(rawHost: String?): Boolean =
+        do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+            "ug_is_linux_do_ecosystem_or_challenge_host",
+            buildJsonObject { put("rawHost", rawHost.orEmpty()) }
+        )
+
+    fun isLinuxDoEcosystemOrChallengeUrl(rawUrl: String?): Boolean =
+        do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+            "ug_is_linux_do_ecosystem_or_challenge_url",
+            buildJsonObject { put("rawUrl", rawUrl.orEmpty()) }
+        )
+
+    /**
+     * Never enable Chromium algorithmic darkening / legacy SDK < 33 `FORCE_DARK_ON` on login,
+     * verification, `*.linux.do` ecosystem pages (LDC red envelopes, CDK, Connect, Mini-Apps —
+     * which natively style dark themes and frequently embed or redirect through Cloudflare
+     * Turnstile), or any modal that encountered a Cloudflare challenge (prevents Turnstile
+     * checkbox/SVG corruption on legacy WebViews such as Huawei WebView 114).
+     */
+    fun shouldAllowModalAlgorithmicDarkening(
+        isDark: Boolean,
+        login: Boolean,
+        purpose: WebPagePurpose,
+        initialUrl: String?,
+        currentHost: String?,
+        sawChallenge: Boolean
+    ): Boolean {
+        if (!isDark || login || purpose == WebPagePurpose.VERIFICATION || sawChallenge) return false
+        if (isLinuxDoEcosystemOrChallengeUrl(initialUrl)) return false
+        if (isLinuxDoEcosystemOrChallengeHost(currentHost)) return false
+        return true
+    }
+
+    fun shouldEnableModalLinuxDoChallengeProtection(
+        login: Boolean,
+        purpose: WebPagePurpose,
+        initialUrl: String?,
+        currentUrl: String?
+    ): Boolean = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+        "ug_should_enable_modal_linux_do_challenge_protection",
+        buildJsonObject {
+            put("isLoginOrVerify", login || purpose == WebPagePurpose.VERIFICATION)
+            put("initialUrl", initialUrl.orEmpty())
+            put("currentUrl", currentUrl.orEmpty())
+        }
+    )
+
+    fun resolveModalPostChallengeReturnUrl(
+        login: Boolean,
+        startUrl: String,
+        prePivotUrl: String?
+    ): String = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncString(
+        "ug_resolve_modal_post_challenge_return_url",
+        buildJsonObject {
+            put("isLogin", login)
+            put("startUrl", startUrl)
+            put("prePivotUrl", prePivotUrl.orEmpty())
+        },
+        default = startUrl
+    )
+
     fun shouldNavigateBackInsideModal(
         login: Boolean,
         canGoBack: Boolean,
         currentUrl: String?
-    ): Boolean {
-        if (!canGoBack) return false
-        if (!login) return true
-        val host = currentUrl
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.substringAfter("://", "")
-            ?.substringBefore('/')
-            ?.substringBefore('?')
-            ?.substringBefore('#')
-            ?.substringBefore(':')
-            ?.lowercase()
-            .orEmpty()
-        if (host.isBlank()) return false
-        return host != "linux.do" && !host.endsWith(".linux.do")
-    }
+    ): Boolean = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+        "ug_should_navigate_back_inside_modal",
+        buildJsonObject {
+            put("isLogin", login)
+            put("canGoBack", canGoBack)
+            put("currentUrl", currentUrl.orEmpty())
+        }
+    )
 }

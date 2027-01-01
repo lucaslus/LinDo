@@ -75,6 +75,7 @@ export interface TopicReaderPaneProps {
   targetJumpNonce: number;
   targetInlineReply?: InlineReplyJumpTarget | null;
   onlyOpFilter: boolean;
+  onlyMeFilter?: boolean;
   summaryFilter?: boolean;
   isAuthorized: boolean;
   currentUser: UserProfile | null;
@@ -94,6 +95,7 @@ export interface TopicReaderPaneProps {
     inPlace?: boolean;
   }) => Promise<{ addedReplies?: number; error?: string } | void> | void;
   onToggleOnlyOp: () => void;
+  onToggleOnlyMe?: () => void;
   onToggleSummaryFilter?: () => void;
   onAppendPosts: (posts: PostItemModel[], position: "before" | "after" | "replace") => void;
   onUpdateDetail?: (updater: (prev: TopicDetailModel) => TopicDetailModel) => void;

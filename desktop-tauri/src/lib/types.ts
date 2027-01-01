@@ -76,6 +76,10 @@ export interface UserPreferences {
   hideMascot?: boolean;
   expandFloorRepliesByDefault?: boolean;
   showExactPostTime?: boolean;
+  showFeedCreatedTime?: boolean;
+  showFeedBookmarkBadge?: boolean;
+  showFeedTopicExcerpt?: boolean;
+  enableMessageNotifications?: boolean;
   compactAdjacentReplyQuote?: boolean;
   flatPostStreamLayout?: boolean;
   quickSilentBookmark?: boolean;
@@ -242,6 +246,8 @@ export interface NetworkPathProbeSummary {
   egressIpMatch?: boolean | null;
   dualStackMismatch: boolean;
   coloMatch?: boolean | null;
+  rawEgressSplitOrBlocked?: boolean;
+  coRouteHealed?: boolean;
 }
 
 export interface NetworkModeRecommendation {
@@ -256,6 +262,8 @@ export interface NetworkModeRecommendation {
   actionLabelZh: string;
   restartRequired: boolean;
   needsProxyGlobalRule: boolean;
+  coRouteHealed?: boolean;
+  rawEgressSplitOrBlocked?: boolean;
   egressSplitDetected: boolean;
   tlsResetDetected: boolean;
   elapsedMs?: number;
@@ -666,6 +674,8 @@ export interface TopicDetailModel {
   opAnimatedAvatar?: string | null;
   streamIds: number[];
   posts: PostItemModel[];
+  relatedTopics?: TopicSummary[];
+  recommendedTopics?: TopicSummary[];
   suggestedTopics?: TopicSummary[];
   allowedUsers?: TopicPoster[];
   canInviteTo?: boolean;
@@ -832,6 +842,17 @@ export interface PublicUserProfile {
   canChatUser?: boolean;
   isFollowedHint?: boolean;
   isFollowing?: boolean;
+  isSuspended?: boolean;
+  isPermanentlySuspended?: boolean;
+  suspendedAt?: string;
+  suspendedTill?: string;
+  suspendReason?: string;
+  isSilenced?: boolean;
+  isPermanentlySilenced?: boolean;
+  silencedTill?: string;
+  silenceReason?: string;
+  profileHidden?: boolean;
+  inactive?: boolean;
 }
 
 export interface UserActivityItem {

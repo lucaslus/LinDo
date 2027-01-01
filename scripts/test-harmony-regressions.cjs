@@ -1442,7 +1442,7 @@ async function repro(){
   const prevSearch=C.searchFullSite, prevDir=C.searchDirectoryUsers, prevLinks=lib.LinuxDoSiteRules
   const prevRecord=lib.SessionStore.recordSearchQuery
   try {
-    lib.LinuxDoSiteRules={pastedTopicLink:()=>null}
+    lib.LinuxDoSiteRules={pastedTopicLink:()=>null,searchDirectTopicTarget:()=>null}
     lib.SessionStore.recordSearchQuery=()=>[]
     const queries=[]
     let stale
@@ -5924,6 +5924,166 @@ async function verifySessionStabilityAndCoreGovernance() {
           decideLoginChallengePivot('https://linux.do/session/otp/tok', 'https://linux.do/optimize-dict/site-v5-123.dict', false, 403, true, false),
           'none'
         )
+
+        // Harmony zero-JS challenge probe guard + browse red-envelope Tier-2 pivot runtime behavior
+        const { HarmonyLindoWebViewHost } = load('core/network/HarmonyLindoWebViewHost')
+        const { HiddenApiWebHost } = load('components/HiddenApiWebHost')
+        const { WebModalOverlay } = load('components/WebModalOverlay')
+        const {
+          shouldEnableModalLinuxDoChallengeProtection,
+          resolveModalPostChallengeReturnUrl,
+          shouldNavigateBackInsideModal,
+        } = load('core/network/WebBridgeContract')
+
+        assert.equal(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/challenge', false), false)
+        assert.equal(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/', true), false)
+        assert.equal(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/login', false), false)
+        assert.equal(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/session/otp/tok', false), false)
+        assert.equal(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/', false), true)
+        assert.equal(
+          shouldEnableModalLinuxDoChallengeProtection(
+            'browse',
+            'https://x.linux.do:80@evil.example/phish',
+            'https://x.linux.do:80@evil.example/phish'
+          ),
+          false,
+          'RFC 3986 userinfo spoofing must never enable Linux.do challenge protection'
+        )
+        assert.equal(
+          resolveModalPostChallengeReturnUrl(
+            'browse',
+            'https://linux.do/apps',
+            'https://linux.do/apps/019a2a58?next=/login#gift'
+          ),
+          'https://linux.do/apps/019a2a58?next=/login#gift'
+        )
+        assert.equal(shouldNavigateBackInsideModal(false, true, 'https://linux.do/challenge?pivot=1'), false)
+        assert.equal(shouldNavigateBackInsideModal(false, true, 'https://linux.do/challenge-topic'), true)
+
+        // Runtime Scenario A: HiddenApiWebHost.probeOrigin zero-JS guard on /challenge & 403 challenge,
+        // while allowing retryIndex >= 1 on non-/challenge HTTP 200 challenge DOMs.
+        {
+          const wvHost = HarmonyLindoWebViewHost.shared()
+          const prevReg = wvHost.registered
+          const prevChl = wvHost.mainFrameChallenge
+          const prevInt = wvHost.interactiveRequired
+          try {
+            let jsCalls = 0
+            let leftHostCalls = 0
+            const fakeHidden = Object.assign(new HiddenApiWebHost(), {
+              pageEpoch: 7,
+              bridge: {
+                markOriginLeftValidHost: () => { leftHostCalls += 1 },
+                markOriginCommitted: () => {},
+              },
+              controller: {
+                runJavaScript: async () => {
+                  jsCalls += 1
+                  return '"interactive"'
+                },
+              },
+            })
+            wvHost.registered = true
+            wvHost.mainFrameChallenge = false
+            await fakeHidden.probeOrigin('https://linux.do/challenge', 0)
+            assert.equal(jsCalls, 0, 'probeOrigin must execute 0 JS calls on /challenge')
+            assert.equal(leftHostCalls, 1)
+
+            wvHost.mainFrameChallenge = true
+            await fakeHidden.probeOrigin('https://linux.do/', 0)
+            assert.equal(jsCalls, 0, 'probeOrigin retryIndex=0 must execute 0 JS calls when HTTP 403 mainFrameChallenge is active')
+            assert.equal(leftHostCalls, 2)
+
+            // Non-/challenge HTTP 200 challenge DOM retry (retryIndex=1) must still promote interactiveRequired.
+            wvHost.interactiveRequired = false
+            await fakeHidden.probeOrigin('https://linux.do/', 1)
+            assert.equal(jsCalls, 1, 'probeOrigin retryIndex=1 on non-/challenge root must execute to promote interactiveRequired')
+            assert.equal(wvHost.interactiveRequired, true)
+          } finally {
+            wvHost.registered = prevReg
+            wvHost.mainFrameChallenge = prevChl
+            wvHost.interactiveRequired = prevInt
+          }
+        }
+
+        // Runtime Scenario B: WebModalOverlay in 'browse' mode (LDC red envelope & mini-app)
+        // marks challenged clearance, purges cookies, blocks Back on /challenge, and restores exact target URL.
+        {
+          const wvHost = HarmonyLindoWebViewHost.shared()
+          const origPurge = wvHost.purgeAllForumClearanceCookies.bind(wvHost)
+          const bridgeInst = B.shared()
+          const origNoteChl = bridgeInst.noteChallengedClearance.bind(bridgeInst)
+          const origNoteRot = bridgeInst.noteVerifyRotatedFromCookieJar.bind(bridgeInst)
+          let purgeCalls = 0
+          let noteChlCalls = 0
+          const loadedUrls = []
+          let backwardCalls = 0
+          wvHost.purgeAllForumClearanceCookies = async () => { purgeCalls += 1 }
+          bridgeInst.noteChallengedClearance = () => { noteChlCalls += 1 }
+          bridgeInst.noteVerifyRotatedFromCookieJar = () => 'cf_fresh_tier2'
+          try {
+            const browseModal = Object.assign(new WebModalOverlay(), {
+              mode: 'browse',
+              url: 'https://credit.linux.do/redenvelope/888',
+              currentUrl: 'https://linux.do/challenge?pivot=1',
+              alreadyPivotedToChallenge: true,
+              pivotedFromUrl: 'https://linux.do/session/sso_provider?sso=1&sig=2',
+              returningFromChallenge: false,
+              controllerAttached: true,
+              renderExited: false,
+              disposed: false,
+              completed: false,
+              pivotEpoch: 1,
+              controller: {
+                accessBackward: () => true,
+                backward: () => { backwardCalls += 1 },
+                stop: () => {},
+                refresh: () => {},
+                loadUrl: (u) => { loadedUrls.push(u) },
+              },
+            })
+            assert.equal(
+              browseModal.handleSystemBack(),
+              false,
+              'Back press while pivoted on /challenge in browse mode must dismiss rather than step back into 403 loop'
+            )
+            assert.equal(backwardCalls, 0)
+
+            browseModal.handleToolbarRefresh()
+            await new Promise((r) => setTimeout(r, 10))
+            assert.equal(noteChlCalls, 1, 'handleToolbarRefresh must mark pre-refresh cf_clearance challenged before purging')
+            assert.equal(purgeCalls, 1, 'handleToolbarRefresh must purge challenged clearance cookies')
+            assert.equal(loadedUrls[loadedUrls.length - 1], 'https://credit.linux.do/redenvelope/888')
+
+            // Direct mini-app tapped inside /apps restores exact mini-app query+fragment after /challenge completion.
+            browseModal.url = 'https://linux.do/apps'
+            browseModal.currentUrl = 'https://linux.do/challenge'
+            browseModal.alreadyPivotedToChallenge = true
+            browseModal.pivotedFromUrl = 'https://linux.do/apps/019a2a58?next=/login#gift'
+            browseModal.returningFromChallenge = false
+            browseModal.completeTier2ChallengeAndReturnToInitialUrl()
+            await new Promise((r) => setTimeout(r, 20))
+            assert.equal(loadedUrls[loadedUrls.length - 1], 'https://linux.do/apps/019a2a58?next=/login#gift')
+
+            // Post-challenge healthy sub-page refresh must NOT purge freshly minted cf_clearance or yank back to pre-pivot URL.
+            let refreshCalls = 0
+            browseModal.controller.refresh = () => { refreshCalls += 1 }
+            browseModal.currentUrl = 'https://linux.do/apps/019a2a58/subpage'
+            browseModal.alreadyPivotedToChallenge = true
+            browseModal.pivotedFromUrl = ''
+            browseModal.returningFromChallenge = false
+            browseModal.challengeCount = 0
+            browseModal.handleToolbarRefresh()
+            await new Promise((r) => setTimeout(r, 10))
+            assert.equal(noteChlCalls, 1, 'healthy sub-page refresh after solving challenge must not mark fresh cf_clearance challenged')
+            assert.equal(purgeCalls, 1, 'healthy sub-page refresh after solving challenge must not purge cookies')
+            assert.equal(refreshCalls, 1, 'healthy sub-page refresh must reload current page in place')
+          } finally {
+            wvHost.purgeAllForumClearanceCookies = origPurge
+            bridgeInst.noteChallengedClearance = origNoteChl
+            bridgeInst.noteVerifyRotatedFromCookieJar = origNoteRot
+          }
+        }
       } finally {
         PreferenceBackend.pref = prevPref
       }
@@ -5934,6 +6094,152 @@ async function verifySessionStabilityAndCoreGovernance() {
       routeMatrixCases,
       singleTrackCoreVerified: true,
     })
+
+    // v1.2.8: Direct Topic ID search, only_me reader filter, suspended profile card & notification toggle contracts
+    {
+      const SR = load('core/site/LinuxDoSiteRules').LinuxDoSiteRules
+      const h1 = SR.searchDirectTopicTarget('#3374964')
+      assert.equal(h1?.isExplicit, true)
+      assert.equal(h1?.route?.topicId, 3374964)
+      const h2 = SR.searchDirectTopicTarget('t/3374964/28')
+      assert.equal(h2?.isExplicit, true)
+      assert.equal(h2?.route?.postNumber, 28)
+      const h3 = SR.searchDirectTopicTarget('p/987654')
+      assert.equal(h3?.isExplicit, true)
+      assert.equal(h3?.route?.kind, 'post')
+      assert.equal(h3?.route?.postId, 987654)
+      const h4 = SR.searchDirectTopicTarget('3374964')
+      assert.equal(h4?.isExplicit, false)
+      assert.equal(h4?.route?.topicId, 3374964)
+      const h5 = SR.searchDirectTopicTarget('80/443')
+      assert.equal(h5?.isExplicit, false)
+      assert.equal(h5?.route?.topicId, 80)
+      assert.equal(h5?.route?.postNumber, 443)
+      assert.equal(SR.searchDirectTopicTarget('0'), null)
+      assert.equal(SR.searchDirectTopicTarget('#3374964/0'), null)
+      assert.equal(SR.searchDirectTopicTarget('t/3374964/0'), null)
+      assert.equal(SR.searchDirectTopicTarget('#3374964/9999999999'), null)
+      assert.equal(SR.searchDirectTopicTarget('9999999999'), null)
+
+      // PublicUserCardModel maps suspended/silenced/profileHidden from Rust Core fetch_public_user_profile
+      const activeDC = lib.DiscourseClient || C
+      const origCallDisc = activeDC.callDiscourse
+      try {
+        activeDC.callDiscourse = async (op) => {
+          assert.equal(op, 'fetch_public_user_profile')
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              id: 77,
+              username: 'banned_demo',
+              rawName: 'Banned User',
+              canChatUser: false,
+              canFollow: false,
+              isSuspended: true,
+              isPermanentlySuspended: true,
+              suspendedTill: '3025-01-01',
+              suspendReason: '违规刷屏广告',
+              profileHidden: true,
+            },
+          }
+        }
+        const cardRes = await activeDC.fetchPublicUserCard('banned_demo')
+        assert.equal(cardRes.ok, true)
+        assert.equal(cardRes.data.isSuspended, true)
+        assert.equal(cardRes.data.isPermanentlySuspended, true)
+        assert.equal(cardRes.data.suspendReason, '违规刷屏广告')
+        assert.equal(cardRes.data.canFollow, false)
+        assert.equal(cardRes.data.canChatUser, false)
+        assert.equal(cardRes.data.profileHidden, true)
+      } finally {
+        activeDC.callDiscourse = origCallDisc
+      }
+
+      // TopicDetailView 'only_me' filter gates unauthenticated guests and filters by currentUsername when logged in
+      const { TopicDetailView: TDV } = load('pages/TopicDetailView')
+      const origFetchDetail = activeDC.fetchTopicDetail
+      try {
+        let loginPrompts = 0
+        let fetchedFilterUsers = []
+        activeDC.fetchTopicDetail = async (_tid, _floor, filterUser, summary) => {
+          fetchedFilterUsers.push([filterUser, summary])
+          const td = new lib.TopicDetail()
+          td.id = 5566
+          td.postsCount = 10
+          const p1 = new lib.PostItem()
+          p1.id = 1
+          p1.postNumber = 1
+          p1.username = 'op_author'
+          const p8 = new lib.PostItem()
+          p8.id = 8
+          p8.postNumber = 8
+          p8.username = 'lucas_me'
+          td.posts = [p1, p8]
+          return new lib.ApiResult(true, td, 200)
+        }
+        const baseDetail = new lib.TopicDetail()
+        baseDetail.id = 5566
+        baseDetail.opUsername = 'op_author'
+        baseDetail.postsCount = 10
+        const readerView = Object.assign(new TDV(), {
+          disposed: false,
+          detail: baseDetail,
+          lastResetTopicId: 5566,
+          filterMode: 'all',
+          isLoggedIn: false,
+          currentUsername: '',
+          onRequireLogin: () => { loginPrompts += 1 },
+          onDetailUpdated: (d) => { readerView.detail = d },
+          emitOpenTopicStateNow: noop,
+        })
+        await readerView.switchFilterMode('only_me')
+        assert.equal(loginPrompts, 1, 'Guest tapping only_me must prompt login')
+        assert.equal(readerView.filterMode, 'all')
+
+        readerView.isLoggedIn = true
+        readerView.currentUsername = 'lucas_me'
+        await readerView.switchFilterMode('only_me')
+        assert.equal(readerView.filterMode, 'only_me')
+        assert.deepEqual(fetchedFilterUsers, [['lucas_me', false]])
+        const { normalizeOpenTopicFilterMode } = load('ui/CommunityCustomization')
+        assert.equal(normalizeOpenTopicFilterMode('only_me'), 'only_me')
+      } finally {
+        activeDC.fetchTopicDetail = origFetchDetail
+      }
+
+      // HarmonyLocalNotificationBridge respects enabled: false by clearing delivered banners via Core
+      const { HarmonyLocalNotificationBridge: NotifyBridge } = load('core/notify/HarmonyLocalNotificationBridge')
+      let clearedCalls = []
+      NotifyBridge.setCustomBadgeClearHook((badge, clearAll, slots) => {
+        clearedCalls.push([badge, clearAll, slots])
+      })
+      try {
+        const disabledDec = NotifyBridge.evaluateAndDeliver({
+          scope: 'harmony_v128_test',
+          owner: 'lucas_me',
+          notifications: 3,
+          privateMessages: 1,
+          chatUnread: 0,
+          appInForeground: false,
+          activeSurface: 'other',
+          enabled: false,
+          forumReady: true,
+          chatReady: true,
+        })
+        assert.equal(disabledDec.shouldNotify, false)
+        assert.equal(disabledDec.clearAllDelivered, true)
+        assert.equal(clearedCalls.length >= 1 && clearedCalls[clearedCalls.length - 1][1], true)
+      } finally {
+        NotifyBridge.setCustomBadgeClearHook(null)
+      }
+      Report('v128_seven_features_parity', {
+        directSearchId: true,
+        suspendedProfile: true,
+        onlyMeFilter: true,
+        notifyToggleDisableClears: true,
+      })
+    }
   } finally {
     B.shared = sharedOrig
     N.resetForTest()

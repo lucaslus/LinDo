@@ -31,3 +31,12 @@ extern int lindo_macos_process_cpu_ms(
 );
 extern int lindo_ech_verify_leaf_der(const uint8_t *der_ptr, size_t der_len, const char *host_utf8);
 
+static inline WKProcessPool * _Nonnull lindoSharedForumProcessPool(void) {
+    static WKProcessPool *pool = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        pool = [WKProcessPool new];
+    });
+    return pool;
+}
+

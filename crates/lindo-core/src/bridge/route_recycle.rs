@@ -55,12 +55,27 @@ pub(crate) fn should_defer_passive_poll_for_lazy_or_evicted_bridge(
 /// - Desktop (`!host_managed_mobile`): keep alive whenever logged in (including hidden/minimized windows).
 /// - Mobile (`host_managed_mobile`): keep alive while logged in and app is in foreground (`window_active`);
 ///   OS-backgrounded mobile sessions may still park after 3 minutes and wake on foreground resume.
+#[cfg(test)]
 pub(crate) fn should_keep_bridge_alive_for_message_sync(
     is_logged_in: bool,
     host_managed_mobile: bool,
     window_active: bool,
 ) -> bool {
-    is_logged_in && (!host_managed_mobile || window_active)
+    should_keep_bridge_alive_for_message_sync_with_pref(
+        is_logged_in,
+        true,
+        host_managed_mobile,
+        window_active,
+    )
+}
+
+pub(crate) fn should_keep_bridge_alive_for_message_sync_with_pref(
+    is_logged_in: bool,
+    notifications_enabled: bool,
+    host_managed_mobile: bool,
+    window_active: bool,
+) -> bool {
+    is_logged_in && (window_active || (!host_managed_mobile && notifications_enabled))
 }
 
 pub(crate) fn is_authenticated_message_sync_url(method: &str, url: &str) -> bool {
@@ -83,6 +98,7 @@ pub(crate) fn is_authenticated_message_sync_url(method: &str, url: &str) -> bool
     )
 }
 
+#[cfg(test)]
 pub(crate) fn should_wake_evicted_bridge_for_message_sync(
     is_logged_in: bool,
     bridge_evicted_idle: bool,
@@ -91,8 +107,33 @@ pub(crate) fn should_wake_evicted_bridge_for_message_sync(
     method: &str,
     url: &str,
 ) -> bool {
+    should_wake_evicted_bridge_for_message_sync_with_pref(
+        is_logged_in,
+        true,
+        bridge_evicted_idle,
+        host_managed_mobile,
+        window_active,
+        method,
+        url,
+    )
+}
+
+pub(crate) fn should_wake_evicted_bridge_for_message_sync_with_pref(
+    is_logged_in: bool,
+    notifications_enabled: bool,
+    bridge_evicted_idle: bool,
+    host_managed_mobile: bool,
+    window_active: bool,
+    method: &str,
+    url: &str,
+) -> bool {
     bridge_evicted_idle
-        && should_keep_bridge_alive_for_message_sync(is_logged_in, host_managed_mobile, window_active)
+        && should_keep_bridge_alive_for_message_sync_with_pref(
+            is_logged_in,
+            notifications_enabled,
+            host_managed_mobile,
+            window_active,
+        )
         && is_authenticated_message_sync_url(method, url)
 }
 
@@ -376,10 +417,18 @@ impl BridgeEngine {
         let Ok(_verify) = self.verify_lock.try_lock() else {
             return false;
         };
-        let has_logged_in_user = self.state.lock().unwrap().current_user.is_some()
-            || self.inner.lock().unwrap().host_user_api_key.is_some();
-        if should_keep_bridge_alive_for_message_sync(
+        let (has_persisted_user, notifications_enabled) = {
+            let st = self.state.lock().unwrap();
+            (
+                st.current_user.is_some(),
+                st.preferences.enable_message_notifications,
+            )
+        };
+        let has_logged_in_user =
+            has_persisted_user || self.inner.lock().unwrap().host_user_api_key.is_some();
+        if should_keep_bridge_alive_for_message_sync_with_pref(
             has_logged_in_user,
+            notifications_enabled,
             crate::ech_desktop::is_host_managed(),
             MAIN_WINDOW_ACTIVE.load(Ordering::Acquire),
         ) {

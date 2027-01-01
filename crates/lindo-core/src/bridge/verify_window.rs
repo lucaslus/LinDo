@@ -2398,6 +2398,7 @@ impl BridgeEngine {
                 );
             }
         }
+        crate::ech_desktop::ensure_co_route_ready_before_verify(app).await;
         native_call("navigate", json!({ "url": target }), 10).await?;
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
         let original_user_target = target.clone();
@@ -2482,6 +2483,7 @@ impl BridgeEngine {
                 evidence["tunnelStartMs"] = json!(tunnel.map(|(t, _)| t.as_millis()));
                 evidence["tunnelAgeMs"] = json!(tunnel.map(|(t, _)| opened_at.elapsed().saturating_sub(t).as_millis()));
                 evidence["echActive"] = json!(ech_snap.active);
+                evidence["coRoute"] = json!(lindo_ech::is_challenge_co_route_via_forum());
                 evidence["tun"] = json!(ech_snap.tun_active);
                 evidence["proxyOrVpn"] = json!(ech_snap.proxy_or_vpn_active);
                 if stalled {

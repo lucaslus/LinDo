@@ -7,13 +7,80 @@ import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
+import coil3.disk.directory
 import do_.linux.lindo.core.diagnostics.DiagnosticCategory
 import do_.linux.lindo.core.diagnostics.LinDoDiagnosticLogger
 import java.time.Instant
 
-class LinDoApplication : Application() {
+/**
+ * Stateful lifecycle coordinator bridging `Application.onCreate`, Coil's
+ * `SingletonImageLoader.Factory.newImageLoader`, and `Application.onTrimMemory`.
+ *
+ * Guarantees that early/re-entrant `onTrimMemory` callbacks (such as `TRIM_MEMORY_BACKGROUND = 40`
+ * firing before `MainActivity.onCreate` or while the `ImageLoader` builder is running) clear AST
+ * caches without ever calling `SingletonImageLoader.get()` prematurely.
+ */
+internal class AndroidCoilLifecycleGate {
+    @Volatile
+    var imageLoaderCreated: Boolean = false
+        private set
+
+    fun markFactoryInstalled() {
+        do_.linux.lindo.ui.components.lindoSingletonImageLoaderConfigured.set(true)
+    }
+
+    fun <T> createImageLoader(build: () -> T): T {
+        markFactoryInstalled()
+        return build().also {
+            imageLoaderCreated = true
+        }
+    }
+
+    fun onTrimMemory(
+        level: Int,
+        clearCoilMemoryCache: () -> Unit,
+        clearAstCache: () -> Unit
+    ): Boolean {
+        @Suppress("DEPRECATION")
+        val shouldTrimCaches = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
+            level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        if (!shouldTrimCaches) return false
+        if (imageLoaderCreated) {
+            runCatching { clearCoilMemoryCache() }
+        }
+        runCatching { clearAstCache() }
+        return true
+    }
+}
+
+class LinDoApplication : Application(), coil3.SingletonImageLoader.Factory {
     @Volatile
     private var lastProcessExitSummary: String? = null
+
+    private val coilLifecycleGate = AndroidCoilLifecycleGate()
+
+    override fun newImageLoader(context: coil3.PlatformContext): coil3.ImageLoader =
+        coilLifecycleGate.createImageLoader {
+            coil3.ImageLoader.Builder(context)
+                .memoryCache {
+                    coil3.memory.MemoryCache.Builder()
+                        .maxSizePercent(context, 0.22)
+                        .build()
+                }
+                .diskCache {
+                    coil3.disk.DiskCache.Builder()
+                        .directory(java.io.File(cacheDir, "lindo_image_cache"))
+                        .maxSizeBytes(128L * 1024L * 1024L)
+                        .build()
+                }
+                .components {
+                    add(coil3.network.ktor3.KtorNetworkFetcherFactory(httpClient = { do_.linux.lindo.core.network.LinuxDoRepository.imageHttpClient }))
+                    add(coil3.svg.SvgDecoder.Factory())
+                    if (Build.VERSION.SDK_INT >= 28) add(coil3.gif.AnimatedImageDecoder.Factory())
+                    else add(coil3.gif.GifDecoder.Factory())
+                }
+                .build()
+        }
 
     override fun attachBaseContext(base: Context) {
         super.attachBaseContext(base)
@@ -33,6 +100,7 @@ class LinDoApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        coilLifecycleGate.markFactoryInstalled()
         // MUST run before any Activity / WebView / CookieManager / WebSettings call initializes Chromium.
         BrowserEnvironmentReset.applyDataDirectorySuffixOnAppStart(this)
         runCatching {
@@ -53,15 +121,12 @@ class LinDoApplication : Application() {
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
         LinDoDiagnosticLogger.recordBreadcrumb("Memory", "trimLevel=$level")
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW &&
-            level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
-        ) {
-            runCatching {
-                coil3.SingletonImageLoader.get(this).memoryCache?.clear()
-            }
-            runCatching {
-                do_.linux.lindo.core.render.DiscourseAstParser.clearCache()
-            }
+        val trimmed = coilLifecycleGate.onTrimMemory(
+            level = level,
+            clearCoilMemoryCache = { coil3.SingletonImageLoader.get(this).memoryCache?.clear() },
+            clearAstCache = { do_.linux.lindo.core.render.DiscourseAstParser.clearCache() }
+        )
+        if (trimmed) {
             LinDoDiagnosticLogger.warn(
                 DiagnosticCategory.SYSTEM,
                 "Memory",

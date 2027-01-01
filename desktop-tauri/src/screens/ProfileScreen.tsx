@@ -1508,6 +1508,40 @@ export const ProfileSettingsView: React.FC<{
               onChange={(showExactPostTime) => onUpdatePreferences({ ...preferences, showExactPostTime })}
             />
 
+            <ToggleSettingRow
+              icon={<LinDoIcons.Calendar size={19} />}
+              title="列表显示话题创建时间"
+              info="在话题列表中额外展示话题首次发布时间（默认仅展示最后回复活跃时间）。"
+              checked={preferences.showFeedCreatedTime === true}
+              onChange={(showFeedCreatedTime) => onUpdatePreferences({ ...preferences, showFeedCreatedTime })}
+            />
+
+            <ToggleSettingRow
+              icon={<LinDoIcons.Bookmark size={19} />}
+              title="列表显示已收藏标记"
+              info="当话题已被你收藏时，在话题列表标题旁显示金色收藏书签标记。"
+              checked={preferences.showFeedBookmarkBadge === true}
+              onChange={(showFeedBookmarkBadge) => onUpdatePreferences({ ...preferences, showFeedBookmarkBadge })}
+            />
+
+            <ToggleSettingRow
+              icon={<LinDoIcons.FileText size={19} />}
+              title="列表显示话题摘要预览"
+              info="在宽松列表模式下，若话题包含正文摘要则展示最多两行摘要预览。"
+              checked={preferences.showFeedTopicExcerpt === true}
+              onChange={(showFeedTopicExcerpt) => onUpdatePreferences({ ...preferences, showFeedTopicExcerpt })}
+            />
+
+            <ToggleSettingRow
+              icon={<LinDoIcons.Bell size={19} />}
+              title="消息系统推送提醒"
+              info="收到新回复、私信或聊天消息时弹出系统通知；关闭后后台不发送通知并自动释放空闲桥接资源。"
+              checked={preferences.enableMessageNotifications !== false}
+              onChange={(enableMessageNotifications) =>
+                onUpdatePreferences({ ...preferences, enableMessageNotifications })
+              }
+            />
+
             <ExpandableSetting
               icon={<LinDoIcons.Edit size={19} />}
               title="楼层个人签名"

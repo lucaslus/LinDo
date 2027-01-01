@@ -158,7 +158,7 @@ export function moveDiscoverSectionItem(order: DiscoverSectionKey[], fromIndex: 
   return next;
 }
 
-export type OpenTopicFilterMode = 'all' | 'summary' | 'only_op' | 'op_only';
+export type OpenTopicFilterMode = 'all' | 'summary' | 'only_op' | 'op_only' | 'only_me';
 
 export function normalizeOpenTopicFilterMode(mode: string): OpenTopicFilterMode {
   if (mode === 'summary') {
@@ -166,6 +166,9 @@ export function normalizeOpenTopicFilterMode(mode: string): OpenTopicFilterMode 
   }
   if (mode === 'only_op' || mode === 'op_only') {
     return 'only_op';
+  }
+  if (mode === 'only_me') {
+    return 'only_me';
   }
   return 'all';
 }

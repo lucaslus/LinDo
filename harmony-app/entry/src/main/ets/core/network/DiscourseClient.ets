@@ -1021,6 +1021,26 @@ export class DiscourseClient {
       }
     }
 
+    const relatedRaw: Object[] = asArray(root['relatedTopics']);
+    for (let i = 0; i < relatedRaw.length && detail.relatedTopics.length < 8; i++) {
+      const rRec: Record<string, Object> | null = asRecord(relatedRaw[i]);
+      if (rRec !== null) {
+        const rTopic: TopicSummary = DiscourseClient.mapDiscourseTopicSummary(rRec);
+        if (rTopic.id > 0 && rTopic.id !== detail.id) {
+          detail.relatedTopics.push(rTopic);
+        }
+      }
+    }
+    const recommendedRaw: Object[] = asArray(root['recommendedTopics']);
+    for (let i = 0; i < recommendedRaw.length && detail.recommendedTopics.length < 8; i++) {
+      const recRec: Record<string, Object> | null = asRecord(recommendedRaw[i]);
+      if (recRec !== null) {
+        const recTopic: TopicSummary = DiscourseClient.mapDiscourseTopicSummary(recRec);
+        if (recTopic.id > 0 && recTopic.id !== detail.id) {
+          detail.recommendedTopics.push(recTopic);
+        }
+      }
+    }
     const suggestedRaw: Object[] = asArray(root['suggestedTopics']);
     for (let i = 0; i < suggestedRaw.length && detail.suggestedTopics.length < 8; i++) {
       const sRec: Record<string, Object> | null = asRecord(suggestedRaw[i]);
@@ -2383,6 +2403,18 @@ export class DiscourseClient {
     card.postCount = readNum(data, 'postCount', 0);
     card.solvedCount = readNum(data, 'solvedCount', 0);
     card.isFollowing = readBool(data, 'isFollowing', false);
+    card.canFollow = readBool(data, 'canFollow', true);
+    card.isSuspended = readBool(data, 'isSuspended', false);
+    card.isPermanentlySuspended = readBool(data, 'isPermanentlySuspended', false);
+    card.suspendedAt = readStr(data, 'suspendedAt', '').slice(0, 10);
+    card.suspendedTill = readStr(data, 'suspendedTill', '').slice(0, 10);
+    card.suspendReason = readStr(data, 'suspendReason', '').trim();
+    card.isSilenced = readBool(data, 'isSilenced', false);
+    card.isPermanentlySilenced = readBool(data, 'isPermanentlySilenced', false);
+    card.silencedTill = readStr(data, 'silencedTill', '').slice(0, 10);
+    card.silenceReason = readStr(data, 'silenceReason', '').trim();
+    card.profileHidden = readBool(data, 'profileHidden', false);
+    card.inactive = readBool(data, 'inactive', false);
     return new ApiResult<PublicUserCardModel>(true, card, res.status);
   }
 

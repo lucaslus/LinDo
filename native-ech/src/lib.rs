@@ -96,6 +96,8 @@ struct GatewayStatusPayload {
     last_ech_accepted: bool,
     #[serde(rename = "lastBindErrno")]
     last_bind_errno: i32,
+    #[serde(rename = "challengeCoRoute")]
+    challenge_co_route: bool,
     #[cfg(any(windows, test))]
     #[serde(rename = "forumProxyStage", skip_serializing_if = "Option::is_none")]
     forum_proxy_stage: Option<&'static str>,
@@ -519,6 +521,7 @@ pub fn get_status_json() -> String {
             ech_handshake_count: tls_upstream::ech_handshake_count(),
             last_ech_accepted: tls_upstream::last_ech_accepted(),
             last_bind_errno: net_bind::last_bind_errno(),
+            challenge_co_route: proxy::is_challenge_co_route_via_forum(),
             last_error: last_error_string(),
         }
     } else {
@@ -536,6 +539,7 @@ pub fn get_status_json() -> String {
             ech_handshake_count: tls_upstream::ech_handshake_count(),
             last_ech_accepted: tls_upstream::last_ech_accepted(),
             last_bind_errno: net_bind::last_bind_errno(),
+            challenge_co_route: proxy::is_challenge_co_route_via_forum(),
             last_error: last_error_string(),
         }
     };
@@ -547,11 +551,38 @@ pub fn set_third_party_proxy_spec(spec: proxy::SystemProxySpec) {
     proxy::set_third_party_proxy_spec(spec);
 }
 
+pub fn set_challenge_co_route_via_forum(enabled: bool) {
+    proxy::set_challenge_co_route_via_forum(enabled);
+}
+
+pub fn is_challenge_co_route_via_forum() -> bool {
+    proxy::is_challenge_co_route_via_forum()
+}
+
+pub fn is_challenge_co_route_circuit_broken() -> bool {
+    proxy::is_challenge_co_route_circuit_broken()
+}
+
+pub fn reset_challenge_co_route_circuit_breaker() {
+    proxy::reset_challenge_co_route_circuit_breaker()
+}
+
 pub fn probe_network_environment_blocking(
     opts: net_probe::NetProbeOptions,
 ) -> Result<net_probe::NetProbeReport, String> {
     let rt = runtime()?;
     rt.block_on(net_probe::probe_network_environment(opts))
+}
+
+pub fn probe_system_co_route_only_blocking(
+    system_proxy_spec: proxy::SystemProxySpec,
+    listen_port: u16,
+) -> Result<net_probe::PathProbeSummary, String> {
+    let rt = runtime()?;
+    rt.block_on(net_probe::probe_system_co_route_only(
+        system_proxy_spec,
+        listen_port,
+    ))
 }
 
 pub fn current_network_handle() -> u64 {

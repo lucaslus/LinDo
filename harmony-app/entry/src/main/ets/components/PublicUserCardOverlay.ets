@@ -473,6 +473,80 @@ export struct PublicUserCardOverlay {
   }
 
   @Builder
+  private renderAccountRestrictionBanners(c: PublicUserCardModel) {
+    Column({ space: 6 }) {
+      if (c.isSuspended || c.isSilenced) {
+        Column({ space: 3 }) {
+          Row({ space: 6 }) {
+            LinDoIcon({
+              name: 'AlertTriangle',
+              sizeVp: 14,
+              color: c.isSuspended
+                ? (this.palette.isDark ? '#F87171' : '#DC2626')
+                : (this.palette.isDark ? '#FBBF24' : '#D97706')
+            })
+            Text(c.isSuspended
+              ? (c.isPermanentlySuspended
+                ? '该账号已被永久封禁'
+                : (c.suspendedTill.length > 0 ? ('该账号已被封禁至 ' + c.suspendedTill) : '该账号已被封禁处理'))
+              : (c.isPermanentlySilenced
+                ? '该账号已被永久禁言'
+                : (c.silencedTill.length > 0 ? ('该账号已被禁言至 ' + c.silencedTill) : '该账号已被禁言处理')))
+              .fontSize(12.5)
+              .fontWeight(600)
+              .fontColor(c.isSuspended
+                ? (this.palette.isDark ? '#F87171' : '#DC2626')
+                : (this.palette.isDark ? '#FBBF24' : '#D97706'))
+          }
+          .alignItems(VerticalAlign.Center)
+
+          if ((c.isSuspended ? c.suspendReason : c.silenceReason).length > 0) {
+            Text('原因：' + (c.isSuspended ? c.suspendReason : c.silenceReason))
+              .fontSize(11.8)
+              .lineHeight(16)
+              .fontColor(this.palette.inkSecondary)
+              .width('100%')
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
+        .padding({ left: 11, right: 11, top: 8, bottom: 8 })
+        .borderRadius(this.palette.isLightweight ? 0 : 8)
+        .backgroundColor(withHexAlpha(
+          c.isSuspended
+            ? (this.palette.isDark ? '#F87171' : '#DC2626')
+            : (this.palette.isDark ? '#FBBF24' : '#D97706'),
+          this.palette.isDark ? '24' : '17'
+        ))
+        .border({
+          width: 0.8,
+          color: withHexAlpha(
+            c.isSuspended
+              ? (this.palette.isDark ? '#F87171' : '#DC2626')
+              : (this.palette.isDark ? '#FBBF24' : '#D97706'),
+            this.palette.isDark ? '52' : '3D'
+          )
+        })
+      }
+
+      if (c.profileHidden) {
+        Row({ space: 6 }) {
+          LinDoIcon({ name: 'Lock', sizeVp: 13, color: this.palette.inkTertiary })
+          Text('该用户已隐藏个人公开资料')
+            .fontSize(12)
+            .fontColor(this.palette.inkSecondary)
+        }
+        .width('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+        .borderRadius(this.palette.isLightweight ? 0 : 8)
+        .backgroundColor(this.palette.subtleSurface)
+      }
+    }
+    .width('100%')
+  }
+
+  @Builder
   private tabPill(tab: UserCardTabKey) {
     Column({ space: 4 }) {
       Text(this.tabLabel(tab))
@@ -618,8 +692,8 @@ export struct PublicUserCardOverlay {
             }
             .width('100%')
 
-            // 专属操作行（对齐 Android PublicUserCardSheet：脱离顶栏，给名字与 @id 充足显示空间）
-            if (this.card !== null && !this.isSelfProfile()) {
+            // 专属操作行（对齐 Android PublicUserCardSheet：脱离顶栏，给名字与 @id 充足显示空间；封禁账号隐藏互动操作）
+            if (this.card !== null && !this.isSelfProfile() && !this.card.isSuspended) {
               Row({ space: 8 }) {
                 Row({ space: 5 }) {
                   Text(this.isFollowingUser ? '已关注' : '+ 关注')
@@ -688,6 +762,10 @@ export struct PublicUserCardOverlay {
               }
               .width('100%')
               .alignItems(VerticalAlign.Center)
+            }
+
+            if (this.card !== null && (this.card.isSuspended || this.card.isSilenced || this.card.profileHidden)) {
+              this.renderAccountRestrictionBanners(this.card)
             }
 
             if (this.loadingCard && this.card === null) {

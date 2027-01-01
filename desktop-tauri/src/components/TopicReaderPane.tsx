@@ -122,6 +122,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   targetJumpNonce,
   targetInlineReply = null,
   onlyOpFilter,
+  onlyMeFilter = false,
   summaryFilter = false,
   isAuthorized,
   currentUser,
@@ -138,6 +139,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   onCloseTopic,
   onRefresh,
   onToggleOnlyOp,
+  onToggleOnlyMe,
   onToggleSummaryFilter,
   onAppendPosts,
   onUpdateDetail,
@@ -200,6 +202,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     return false;
   })();
   const modKey = isNonMacPlatform ? "Ctrl+" : "⌘";
+  const userFilter = Boolean(onlyOpFilter || onlyMeFilter);
   const header = usePaneHeader();
   const headerHeightRef = header.heightRef;
   const replyFetchQueue = useMemo(() => createReplyFetchQueue(), [detail?.id]);
@@ -260,6 +263,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const targetFloorRef = useRef<number | null>(targetFloor);
   targetFloorRef.current = targetFloor;
   const [currentVisibleFloor, setCurrentVisibleFloor] = useState(1);
+  const [footerTopicTab, setFooterTopicTab] = useState<"related" | "recommended">("related");
+  useEffect(() => {
+    setFooterTopicTab("related");
+  }, [detail?.id]);
 
   const cancelActiveJumpWatch = useCallback(() => {
     const cleanup = activeJumpWatchCleanupRef.current;
@@ -519,7 +526,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     jumpSequence.current++;
     cancelActiveJumpWatch();
   }, [
-    summary?.id, detail?.id, onlyOpFilter, summaryFilter, targetJumpNonce, cancelActiveJumpWatch,
+    summary?.id, detail?.id, userFilter, summaryFilter, targetJumpNonce, cancelActiveJumpWatch,
   ]);
   const [loadingMoreBottom, setLoadingMoreBottom] = useState(false);
   const [refreshingTail, setRefreshingTail] = useState(false);
@@ -534,9 +541,9 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   const [loadingEarlier, setLoadingEarlier] = useState(false);
   const [unavailableGapPosts, setUnavailableGapPosts] = useState<Set<number>>(() => new Set());
   const middleGaps = useMemo(() =>
-    detail && !onlyOpFilter && !summaryFilter && !isFilterSwitching
+    detail && !userFilter && !summaryFilter && !isFilterSwitching
       ? middleGapsByNextPost(detail.streamIds, detail.posts, unavailableGapPosts) : new Map<number, number[]>(),
-    [detail?.posts, detail?.streamIds, onlyOpFilter, summaryFilter, isFilterSwitching, unavailableGapPosts]);
+    [detail?.posts, detail?.streamIds, userFilter, summaryFilter, isFilterSwitching, unavailableGapPosts]);
   const gapAnchor = useRef<{ topic: number; floor: number; top: number } | null>(null);
   useLayoutEffect(() => {
     const anchor = gapAnchor.current;
@@ -545,7 +552,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     if (!root || !anchor || detail?.id !== anchor.topic) return;
     const row = root.querySelector<HTMLElement>(`[data-floor="${anchor.floor}"]`);
     if (row) root.scrollTop += row.getBoundingClientRect().top - anchor.top;
-  }, [detail?.id, detail?.posts, onlyOpFilter, summaryFilter]);
+  }, [detail?.id, detail?.posts, userFilter, summaryFilter]);
   useLayoutEffect(() => {
     const container = scrollContainerRef.current;
     if (!container || !pendingScroll || !detail || pendingScroll.sequence !== jumpSequence.current) return;
@@ -744,7 +751,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
   const hiddenInlinedChildPostIds = useMemo(() => {
     const hidden = new Set<number>();
-    if (!detail || flatPostStreamLayout || onlyOpFilter || summaryFilter) return hidden;
+    if (!detail || flatPostStreamLayout || userFilter || summaryFilter) return hidden;
     const loadedParentByFloor = new Map<number, PostItemModel>();
     const localChildCountByFloor = new Map<number, number>();
     for (const p of detail.posts) {
@@ -789,7 +796,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         shouldHideInlinedChildFloor({
           post: p,
           flatPostStreamLayout,
-          filtered: onlyOpFilter || summaryFilter,
+          filtered: userFilter || summaryFilter,
           loadedParentPostByFloor: loadedParentByFloor,
           expandedParentPostIds,
           localChildCountByFloor,
@@ -804,7 +811,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [
     detail,
     flatPostStreamLayout,
-    onlyOpFilter,
+    userFilter,
     summaryFilter,
     directChildRepliesByFloor,
     replyExpansion,
@@ -1129,7 +1136,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   loadingMoreBottomRef.current = loadingMoreBottom;
   const knownAuthorBadgesRef = useRef(knownAuthorBadges);
   knownAuthorBadgesRef.current = knownAuthorBadges;
-  const liveView = !onlyOpFilter && !summaryFilter;
+  const liveView = !userFilter && !summaryFilter;
   const { notice: liveNotice, dismiss: dismissLiveNotice } = useLiveTopicReplies(
     liveView ? summary?.id : undefined, currentUser?.userId ?? 0,
     !pauseLiveUpdates && !isLoading && !isFilterSwitching && !refreshingTail &&
@@ -1154,7 +1161,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       clearTimeout(tailFeedbackTimerRef.current);
       tailFeedbackTimerRef.current = null;
     }
-  }, [detail?.id, onlyOpFilter, summaryFilter]);
+  }, [detail?.id, userFilter, summaryFilter]);
 
   useEffect(() => {
     return () => {
@@ -1177,7 +1184,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     setTailFeedback(null);
     markManualRetryIntent();
     try {
-      if (summaryFilter) {
+      if (summaryFilter || userFilter) {
         const res = await onRefresh({
           currentFloor: visibleFloorRef.current,
           inPlace: true,
@@ -1187,7 +1194,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         } else if (res && typeof res === "object" && res.error) {
           showTransientTailFeedback(res.error, "retry");
         } else {
-          showTransientTailFeedback("已是最新精选回复", "success");
+          showTransientTailFeedback(summaryFilter ? "已是最新精选回复" : "已是最新回复", "success");
         }
         return;
       }
@@ -1206,14 +1213,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       if (onUpdateDetail) {
         onUpdateDetail((prev) => {
           const merged = mergeIncrementalTailPosts(prev, incomingStreamIds, fetchedPosts, {
-            onlyOpFilter,
+            onlyOpFilter: userFilter,
           });
           addedCount = merged.addedCount;
           return merged.detail;
         });
       } else {
         const merged = mergeIncrementalTailPosts(detail, incomingStreamIds, fetchedPosts, {
-          onlyOpFilter,
+          onlyOpFilter: userFilter,
         });
         addedCount = merged.addedCount;
         if (merged.addedCount > 0) {
@@ -1241,7 +1248,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     onAppendPosts,
     onRefresh,
     onUpdateDetail,
-    onlyOpFilter,
+    userFilter,
     refreshingTail,
     showTransientTailFeedback,
     summaryFilter,
@@ -1691,11 +1698,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [summary?.id, cancelActiveJumpWatch]);
 
   useEffect(() => {
-    if (!detail || detail.id !== summary?.id || onlyOpFilter || summaryFilter || isFilterSwitching) return;
+    if (!detail || detail.id !== summary?.id || userFilter || summaryFilter || isFilterSwitching) return;
     for (const p of detail.posts) {
       cachedPostsByIdRef.current.set(p.id, p);
     }
-  }, [detail?.id, detail?.posts, summary?.id, onlyOpFilter, summaryFilter, isFilterSwitching]);
+  }, [detail?.id, detail?.posts, summary?.id, userFilter, summaryFilter, isFilterSwitching]);
 
   useEffect(() => {
     if (activeFloorMorePostId === null && activeFloorCopyPostId === null && activeReactionPickerPostId === null && !aiSummaryOpen && !floorNavOpen && !titleDetailExpanded) return;
@@ -1931,7 +1938,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       !detail ||
       !targetInlineReply ||
       flatPostStreamLayout ||
-      onlyOpFilter ||
+      userFilter ||
       summaryFilter ||
       targetInlineReply.topicId !== detail.id ||
       targetInlineReply.nonce === lastHandledInlineJumpNonceRef.current
@@ -2000,7 +2007,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   }, [
     detail,
     targetInlineReply,
-    onlyOpFilter,
+    userFilter,
     summaryFilter,
     attachJumpSettleWatch,
     cancelActiveJumpWatch,
@@ -2109,7 +2116,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         rawMaxFloor,
         posts: curDetail.posts,
         streamIds: curDetail.streamIds,
-        onlyOpFilter,
+        onlyOpFilter: userFilter,
         summaryFilter,
         topicHighestPostNumber: summary?.highestPostNumber,
         detailHighestPostNumber: curDetail.highestPostNumber,
@@ -2210,7 +2217,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
 
       if (commitReactState) {
         if (visibleNow.length && bestFloor > 0 && container.clientHeight > 0) {
-          const isRegularView = !onlyOpFilter && !summaryFilter;
+          const isRegularView = !userFilter && !summaryFilter;
           const explicitTop = bestFloor <= 1 && userScrolledInTopic;
           viewportFloorCallback.current?.(curDetail.id, bestFloor, isRegularView, explicitTop);
         }
@@ -2226,8 +2233,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         }
       }
 
-      // Auto-load next post stream chunk near bottom
-      if (distBottom < 460 && !loadingMoreBottomRef.current && !onlyOpFilter) {
+      // Auto-load next post stream chunk near bottom (including filtered streams with >19 replies)
+      if (distBottom < 460 && !loadingMoreBottomRef.current) {
         const loadedIds = new Set(curDetail.posts.map((p) => p.id));
         const lastPost = curDetail.posts[curDetail.posts.length - 1];
         if (lastPost) {
@@ -2330,7 +2337,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         seenServerBatch.clear();
       }
     };
-  }, [detail?.id, detail?.posts.length, isAuthorized, onlyOpFilter, summaryFilter, summary?.highestPostNumber, lastFloor]);
+  }, [detail?.id, detail?.posts.length, isAuthorized, userFilter, summaryFilter, summary?.highestPostNumber, lastFloor]);
 
   // Real 1s dwell-time ScreenTrack lifecycle (`P1-2`): pauses timer when hidden, pauses dwell on idle (>3m), flushes on leave/hide
   useEffect(() => {
@@ -2591,7 +2598,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   ) => {
     if (!detail || isFilterSwitching) return;
     if (floorNum <= 1 && mode !== "last") {
-      viewportFloorCallback.current?.(detail.id, 1, !onlyOpFilter && !summaryFilter, true);
+      viewportFloorCallback.current?.(detail.id, 1, !userFilter && !summaryFilter, true);
     }
     const sequence = ++jumpSequence.current;
     cancelActiveJumpWatch();
@@ -2634,8 +2641,8 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       triggerFloorFlash(detail.id, knownFloor);
       return;
     }
-    const unavailable = onlyOpFilter || summaryFilter ? "该楼层不在当前筛选范围内" : `#${floorNum} 楼暂不可见`;
-    const isFilteredJump = Boolean(onlyOpFilter || summaryFilter);
+    const unavailable = userFilter || summaryFilter ? "该楼层不在当前筛选范围内" : `#${floorNum} 楼暂不可见`;
+    const isFilteredJump = Boolean(userFilter || summaryFilter);
     if (!isFilteredJump) {
       for (const p of detail.posts) cachedPostsByIdRef.current.set(p.id, p);
       if (cachedPostsByIdRef.current.size > 0) {
@@ -2710,7 +2717,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           fetchedDetail = await fetchTopicDetail(detail.id, {
             targetPostNumber: floorNum,
             trackVisit: false,
-            onlyOpUsername: onlyOpFilter ? resolvedTopicOp.username : null,
+            onlyOpUsername: onlyMeFilter
+              ? (currentUser?.username || null)
+              : onlyOpFilter
+                ? resolvedTopicOp.username
+                : null,
             filterSummary: summaryFilter,
           });
           posts = fetchedDetail.posts;
@@ -2720,7 +2731,11 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           fetchedDetail = await fetchTopicDetail(detail.id, {
             targetPostNumber: floorNum,
             trackVisit: false,
-            onlyOpUsername: onlyOpFilter ? resolvedTopicOp.username : null,
+            onlyOpUsername: onlyMeFilter
+              ? (currentUser?.username || null)
+              : onlyOpFilter
+                ? resolvedTopicOp.username
+                : null,
             filterSummary: summaryFilter,
           });
           posts = fetchedDetail.posts;
@@ -2747,7 +2762,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
         fetchedDetail && fetchedDetail.streamIds.length >= detail.streamIds.length
           ? fetchedDetail.streamIds
           : detail.streamIds;
-      const filteredIds = (onlyOpFilter || summaryFilter) && effectiveStreamIds.length
+      const filteredIds = (userFilter || summaryFilter) && effectiveStreamIds.length
         ? new Set(effectiveStreamIds)
         : null;
       const candidates = posts.filter(p => !filteredIds || p.postNumber === 1 || filteredIds.has(p.id))
@@ -2790,16 +2805,16 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           );
         }
       }
-      if (!onlyOpFilter && !summaryFilter) {
+      if (!userFilter && !summaryFilter) {
         for (const p of candidates) cachedPostsByIdRef.current.set(p.id, p);
       }
       const win = resolveContiguousJumpWindowPosts({
         existingPosts: detail.posts,
         anchorPosts: candidates,
         streamIds: effectiveStreamIds,
-        cachedPostsById: onlyOpFilter || summaryFilter ? undefined : cachedPostsByIdRef.current,
+        cachedPostsById: userFilter || summaryFilter ? undefined : cachedPostsByIdRef.current,
         unavailableIds: unavailableGapPosts,
-        isFiltered: Boolean(onlyOpFilter || summaryFilter),
+        isFiltered: Boolean(userFilter || summaryFilter),
       });
       onAppendPosts(win.posts, win.replace ? "replace" : "after");
       activeJumpTargetFloorRef.current = destination.postNumber;
@@ -2816,12 +2831,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   jumpToFloorRef.current = jumpToFloor;
 
   const missingEarlierIds = useMemo(() => {
-    if (!detail || detail.id !== summary?.id || detail.posts.length === 0 || onlyOpFilter || isFilterSwitching) return [];
+    if (!detail || detail.id !== summary?.id || detail.posts.length === 0 || userFilter || isFilterSwitching) return [];
     const firstId = detail.posts[0].id;
     const idx = detail.streamIds.indexOf(firstId);
     if (idx <= 0) return [];
     return detail.streamIds.slice(0, idx).filter(id => !unavailableGapPosts.has(id)).slice(-20);
-  }, [detail, summary?.id, onlyOpFilter, isFilterSwitching, unavailableGapPosts]);
+  }, [detail, summary?.id, userFilter, isFilterSwitching, unavailableGapPosts]);
 
   const earlierRequest = useRef(0);
   const handleLoadEarlier = async (_marker: HTMLElement, isCurrent: () => boolean) => {
@@ -3322,7 +3337,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 expanded={titleDetailExpanded}
                 onToggle={() => setTitleDetailExpanded((v) => !v)}
               />
-            ) : !onlyOpFilter && !(summaryFilter && onToggleSummaryFilter) && (
+            ) : !userFilter && !(summaryFilter && onToggleSummaryFilter) && (
               <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] font-semibold text-[var(--ink-primary)]">
                 {isPrivateMessage && <LinDoIcons.Mail size={13.5} />}
                 {readerLabel}
@@ -3340,6 +3355,19 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 }}
               >
                 只看楼主 ×
+              </button>
+            )}
+            {onlyMeFilter && onToggleOnlyMe && (
+              <button
+                type="button"
+                onClick={onToggleOnlyMe}
+                className="lindo-no-drag ml-1 shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold cursor-pointer"
+                style={{
+                  backgroundColor: "var(--active-chip-bg)",
+                  color: "var(--active-chip-text)",
+                }}
+              >
+                只看自己 ×
               </button>
             )}
             {summaryFilter && onToggleSummaryFilter && (
@@ -3541,7 +3569,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     setToastMsg(res.error);
                   } else {
                     cachedPostsByIdRef.current.clear();
-                    if (!onlyOpFilter && !summaryFilter && detailRef.current) {
+                    if (!userFilter && !summaryFilter && detailRef.current) {
                       for (const p of detailRef.current.posts) cachedPostsByIdRef.current.set(p.id, p);
                     }
                     if (res.addedReplies && res.addedReplies > 0) {
@@ -3900,6 +3928,20 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             <LinDoIcons.User size={14} />
             <span>{onlyOpFilter ? "查看全部楼层" : "只看楼主"}</span>
           </button>
+          {onToggleOnlyMe && (
+            <button
+              type="button"
+              onClick={() => {
+                setMoreMenuOpen(false);
+                onToggleOnlyMe();
+              }}
+              className="lindo-interactive flex shrink-0 items-center gap-1.5 rounded-md px-2 py-1"
+              style={{ color: onlyMeFilter ? "var(--brand-gold)" : "var(--ink-primary)" }}
+            >
+              <LinDoIcons.User size={14} />
+              <span>{onlyMeFilter ? "查看全部楼层" : "只看自己"}</span>
+            </button>
+          )}
 
           {/* 4 级通知订阅状态切换 */}
           <div className="relative flex shrink-0 items-center">
@@ -4098,7 +4140,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       !errorMessage &&
       detail &&
       detail.posts.length > 0 &&
-      (detail.posts.length >= 2 || (!onlyOpFilter && !summaryFilter && postCount >= 2))
+      (detail.posts.length >= 2 || (!userFilter && !summaryFilter && postCount >= 2))
   );
 
   return (
@@ -4512,7 +4554,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       post.canDelete
                   ));
               const localChildReplies = directChildRepliesByFloor.get(post.postNumber) ?? [];
-              const includeRemoteReplies = !onlyOpFilter && !summaryFilter;
+              const includeRemoteReplies = !userFilter && !summaryFilter;
               const forcedInlineReply =
                 !flatPostStreamLayout &&
                 includeRemoteReplies &&
@@ -6808,28 +6850,29 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       />
                     )}
 
-                  {post.postNumber === 1 && (postCount > 1 || onlyOpFilter || summaryFilter) ? (
+                  {post.postNumber === 1 && (postCount > 1 || userFilter || summaryFilter) ? (
                     <div
                       data-replies-divider="1"
-                      className="flex items-center justify-between py-2"
+                      className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 py-2"
                       style={{
                         borderTop: "0.5px solid var(--hairline)",
                         borderBottom: "0.5px solid var(--hairline-soft)",
                       }}
                     >
-                    <div className="flex items-center gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
                       <span
-                        className="text-[13px] font-semibold tabular-nums"
+                        className="truncate text-[13px] font-semibold tabular-nums"
                         style={{ color: "var(--ink-secondary)" }}
                       >
                         {describeRepliesFilterBar(detail, {
                           onlyOp: onlyOpFilter,
+                          onlyMe: onlyMeFilter,
                           summary: summaryFilter,
                         }).label}
                       </span>
                       {isFilterSwitching && (
                         <span
-                          className="inline-flex items-center gap-1 text-[11.2px] font-medium"
+                          className="inline-flex shrink-0 items-center gap-1 text-[11.2px] font-medium"
                           style={{ color: "var(--ink-tertiary)" }}
                         >
                           <SmoothRefreshIcon spinning={true} size={11.5} />
@@ -6838,24 +6881,25 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       )}
                     </div>
                     <div
-                      className="inline-flex select-none items-center rounded-lg p-[2px] text-[11.5px]"
+                      className="inline-flex shrink-0 select-none items-center whitespace-nowrap rounded-lg p-[2px] text-[11.5px]"
                       style={{ backgroundColor: "var(--subtle-surface)" }}
                     >
                       <button
                         type="button"
                         onClick={() => {
                           if (onlyOpFilter) onToggleOnlyOp();
+                          else if (onlyMeFilter && onToggleOnlyMe) onToggleOnlyMe();
                           else if (summaryFilter && onToggleSummaryFilter) onToggleSummaryFilter();
                         }}
                         className="rounded-[6px] px-2.5 py-0.5 transition-colors cursor-pointer"
                         style={{
                           backgroundColor:
-                            !onlyOpFilter && !summaryFilter ? "var(--canvas)" : "transparent",
+                            !userFilter && !summaryFilter ? "var(--canvas)" : "transparent",
                           color:
-                            !onlyOpFilter && !summaryFilter
+                            !userFilter && !summaryFilter
                               ? "var(--ink-primary)"
                               : "var(--ink-tertiary)",
-                          fontWeight: !onlyOpFilter && !summaryFilter ? 600 : 400,
+                          fontWeight: !userFilter && !summaryFilter ? 600 : 400,
                         }}
                       >
                         <span className="lindo-tab-label" data-label="全部">
@@ -6896,6 +6940,24 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                           <span>只看楼主</span>
                         </span>
                       </button>
+                      {onToggleOnlyMe && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (!onlyMeFilter) onToggleOnlyMe();
+                          }}
+                          className="rounded-[6px] px-2.5 py-0.5 transition-colors cursor-pointer"
+                          style={{
+                            backgroundColor: onlyMeFilter ? "var(--canvas)" : "transparent",
+                            color: onlyMeFilter ? "var(--active-chip-text)" : "var(--ink-tertiary)",
+                            fontWeight: onlyMeFilter ? 600 : 400,
+                          }}
+                        >
+                          <span className="lindo-tab-label" data-label="只看自己">
+                            <span>只看自己</span>
+                          </span>
+                        </button>
+                      )}
                     </div>
                   </div>
                   ) : post.postNumber === 1 ? (
@@ -6915,12 +6977,35 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               detail &&
               detail.posts.length === 1 &&
               detail.posts[0].postNumber === 1 &&
-              (postCount <= 1 || onlyOpFilter || summaryFilter) && (
+              (postCount <= 1 || userFilter || summaryFilter) && (
                 <div
                   className="flex items-center justify-center gap-2 py-12 text-[12.5px] select-none"
                   style={{ color: "var(--ink-tertiary)" }}
                 >
-                  {onlyOpFilter ? (
+                  {onlyMeFilter && onToggleOnlyMe ? (
+                    <>
+                      <MascotIllustration
+                        pose="rest"
+                        sizePx={20}
+                        className="opacity-80"
+                      />
+                      <span>
+                        {currentUser?.username &&
+                        detail.posts[0].username.toLowerCase() === currentUser.username.toLowerCase()
+                          ? "你在此话题暂无更多发言"
+                          : "你在此话题暂无发言"}
+                      </span>
+                      <span className="opacity-45">·</span>
+                      <button
+                        type="button"
+                        onClick={onToggleOnlyMe}
+                        className="font-medium opacity-90 transition-opacity hover:opacity-100 hover:underline cursor-pointer"
+                        style={{ color: "var(--active-chip-text)" }}
+                      >
+                        查看全部
+                      </button>
+                    </>
+                  ) : onlyOpFilter ? (
                     <>
                       <MascotIllustration
                         pose="rest"
@@ -7025,7 +7110,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               !loadingMoreBottom &&
               !errorMessage &&
               detail &&
-              (detail.posts.length > 1 || (postCount > 1 && !onlyOpFilter && !summaryFilter)) &&
+              (detail.posts.length > 1 || (postCount > 1 && !userFilter && !summaryFilter)) &&
               (() => {
                 const lastPost = detail.posts[detail.posts.length - 1];
                 const lastIdx = lastPost ? detail.streamIds.indexOf(lastPost.id) : -1;
@@ -7080,31 +7165,88 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
             {/* 底部相关推荐话题（所有回复加载完成后展示，点击直接在客户端内阅读） */}
             {!isLoading &&
               !loadingMoreBottom &&
-              !onlyOpFilter &&
+              !userFilter &&
               detail &&
               detail.archetype !== "private_message" &&
-              detail.suggestedTopics &&
-              detail.suggestedTopics.length > 0 &&
+              ((detail.suggestedTopics && detail.suggestedTopics.length > 0) ||
+                (detail.relatedTopics && detail.relatedTopics.length > 0) ||
+                (detail.recommendedTopics && detail.recommendedTopics.length > 0)) &&
               (() => {
                 const lastPost = detail.posts[detail.posts.length - 1];
                 const lastIdx = lastPost ? detail.streamIds.indexOf(lastPost.id) : -1;
                 const atEnd =
                   detail.streamIds.length === 0 ||
                   (lastIdx >= 0 && lastIdx >= detail.streamIds.length - 1);
-                if (!atEnd) return null;
+                if (!atEnd || userFilter || detail.archetype === "private_message") return null;
+                const relatedList = detail.relatedTopics ?? [];
+                const recommendedList = detail.recommendedTopics ?? [];
+                const hasDualTabs = relatedList.length > 0 && recommendedList.length > 0;
+                const activeFooterTopics = hasDualTabs
+                  ? footerTopicTab === "recommended"
+                    ? recommendedList
+                    : relatedList
+                  : relatedList.length > 0
+                    ? relatedList
+                    : recommendedList.length > 0
+                      ? recommendedList
+                      : (detail.suggestedTopics ?? []);
+                if (activeFooterTopics.length === 0) return null;
+                const singleHeadingLabel =
+                  relatedList.length === 0 && recommendedList.length > 0
+                    ? "推荐话题"
+                    : "相关话题";
                 return (
                   <div
                     className="mt-6 pt-4 pb-2"
                     style={{ borderTop: "0.5px solid var(--hairline)" }}
                   >
-                    <div
-                      className="mb-2.5 text-[12.2px] font-semibold"
-                      style={{ color: "var(--ink-tertiary)" }}
-                    >
-                      相关话题
-                    </div>
+                    {hasDualTabs ? (
+                      <div className="mb-2.5 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setFooterTopicTab("related")}
+                          className="min-w-0 overflow-hidden rounded-full px-2.5 py-0.5 text-[12px] font-semibold transition-colors cursor-pointer"
+                          style={{
+                            background:
+                              footerTopicTab === "related"
+                                ? "var(--subtle-surface)"
+                                : "transparent",
+                            color:
+                              footerTopicTab === "related"
+                                ? "var(--ink-primary)"
+                                : "var(--ink-tertiary)",
+                          }}
+                        >
+                          <span className="block truncate">相关话题</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFooterTopicTab("recommended")}
+                          className="min-w-0 overflow-hidden rounded-full px-2.5 py-0.5 text-[12px] font-semibold transition-colors cursor-pointer"
+                          style={{
+                            background:
+                              footerTopicTab === "recommended"
+                                ? "var(--subtle-surface)"
+                                : "transparent",
+                            color:
+                              footerTopicTab === "recommended"
+                                ? "var(--ink-primary)"
+                                : "var(--ink-tertiary)",
+                          }}
+                        >
+                          <span className="block truncate">推荐</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        className="mb-2.5 text-[12.2px] font-semibold"
+                        style={{ color: "var(--ink-tertiary)" }}
+                      >
+                        {singleHeadingLabel}
+                      </div>
+                    )}
                     <div className="space-y-1">
-                      {detail.suggestedTopics.map((st) => {
+                      {activeFooterTopics.map((st) => {
                         const sCat = resolveCategoryVisual(
                           st.categoryName || "",
                           st.categoryColorHex
@@ -7118,7 +7260,22 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                             }
                             className="lindo-interactive flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left cursor-pointer"
                           >
-                            <div className="shrink-0">
+                            <div
+                              className="shrink-0"
+                              onClick={
+                                st.originalPoster.username.trim()
+                                  ? (e) => {
+                                      e.stopPropagation();
+                                      onInspectUser(st.originalPoster.username.trim());
+                                    }
+                                  : undefined
+                              }
+                              title={
+                                st.originalPoster.username.trim()
+                                  ? `查看 @${st.originalPoster.username.trim()} 的主页`
+                                  : undefined
+                              }
+                            >
                               <AvatarWithFlair
                                 username={st.originalPoster.username}
                                 avatarTemplate={st.originalPoster.avatarTemplate}

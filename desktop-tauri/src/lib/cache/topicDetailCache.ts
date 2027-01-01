@@ -514,6 +514,25 @@ export function putCachedTopicDetail(detail: TopicDetailModel): void {
   }
 }
 
+/**
+ * Releases non-active cached `TopicDetailModel` payloads and short feed snapshots when the
+ * desktop window is hidden to tray or minimized, reducing idle JS heap retention.
+ */
+export function pruneTopicDetailCacheForBackground(keepTopicIds?: Iterable<number>): void {
+  const keep = new Set<number>();
+  if (keepTopicIds) {
+    for (const id of keepTopicIds) {
+      if (id > 0) keep.add(id);
+    }
+  }
+  for (const key of Array.from(topicDetailMemoryCache.keys())) {
+    if (!keep.has(key)) {
+      topicDetailMemoryCache.delete(key);
+    }
+  }
+  shortFeedCache.clear();
+}
+
 
 const LOCAL_HISTORY_STORAGE_KEY = "lindo.reading_history.v1";
 

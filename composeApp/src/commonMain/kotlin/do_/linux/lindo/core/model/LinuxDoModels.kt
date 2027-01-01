@@ -211,6 +211,7 @@ data class TopicSummary(
     val unseen: Boolean = false,
     val unreadPosts: Int = 0,
     val hasAcceptedAnswer: Boolean = false,
+    val bookmarked: Boolean = false,
     val lastPostedAt: String = LinDoCommonCopy.ONE_MINUTE.text,
     val createdAtIso: String = "",
     val lastPostedAtIso: String = "",
@@ -524,6 +525,8 @@ data class TopicDetailModel(
     val categoryId: Int = 4,
     val hasSummary: Boolean = false,
     val archetype: String = "regular",
+    val relatedTopics: List<TopicSummary> = emptyList(),
+    val recommendedTopics: List<TopicSummary> = emptyList(),
     val suggestedTopics: List<TopicSummary> = emptyList(),
     val allowedUsers: List<TopicUser> = emptyList(),
     val canInviteTo: Boolean = false,
@@ -579,7 +582,18 @@ data class UserFullProfileSummary(
     val statusEmoji: String? = null,
     val canChatUser: Boolean = true,
     val canFollow: Boolean = true,
-    val isFollowing: Boolean = false
+    val isFollowing: Boolean = false,
+    val isSuspended: Boolean = false,
+    val isPermanentlySuspended: Boolean = false,
+    val suspendedAt: String = "",
+    val suspendedTill: String = "",
+    val suspendReason: String = "",
+    val isSilenced: Boolean = false,
+    val isPermanentlySilenced: Boolean = false,
+    val silencedTill: String = "",
+    val silenceReason: String = "",
+    val profileHidden: Boolean = false,
+    val inactive: Boolean = false
 ) {
     val trustLevelName: String
         get() = trustLevel?.let { DiscourseTrustLevel.displayLabel(it) } ?: ""

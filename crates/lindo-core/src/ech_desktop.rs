@@ -288,7 +288,257 @@ impl FakeIpProbe {
 
 const DNS_PROBE_TTL: Duration = Duration::from_secs(15);
 const DNS_STARTUP_WAIT: Duration = Duration::from_millis(250);
+const CO_ROUTE_VERIFY_WAIT: Duration = Duration::from_millis(2800);
 static SYSTEM_DNS_PROBE: OnceLock<(Mutex<FakeIpProbe>, Condvar)> = OnceLock::new();
+
+#[derive(Default)]
+struct CoRouteProbeCache {
+    signature: String,
+    generation: u64,
+    in_flight: bool,
+    applied: bool,
+    healed: Option<bool>,
+}
+
+impl CoRouteProbeCache {
+    fn reset(&mut self, signature: String) {
+        *self = Self {
+            signature,
+            generation: self.generation.wrapping_add(1),
+            in_flight: false,
+            applied: false,
+            healed: None,
+        };
+    }
+}
+
+static SYSTEM_CO_ROUTE_PROBE: OnceLock<(Mutex<CoRouteProbeCache>, Condvar)> = OnceLock::new();
+
+fn co_route_probe_lock() -> &'static (Mutex<CoRouteProbeCache>, Condvar) {
+    SYSTEM_CO_ROUTE_PROBE.get_or_init(|| (Mutex::default(), Condvar::new()))
+}
+
+fn system_proxy_spec_for_env(env: &NetEnv) -> SystemProxySpec {
+    match build_system_route_for_env(env) {
+        GatewayRouteMode::SystemPassThroughSpec { spec } => spec,
+        GatewayRouteMode::SystemPassThrough {
+            http_proxy: Some(addr),
+        } => SystemProxySpec::Proxy {
+            proxy: UpstreamProxy::from_socket_addr(addr),
+            bypass: parse_proxy_bypass_list(&env.proxy_bypass),
+        },
+        _ => SystemProxySpec::Direct,
+    }
+}
+
+fn windows_gateway_unpinned() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        windows_webview_gateway_port() == Some(0)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        false
+    }
+}
+
+fn spawn_background_co_route_probe(
+    target_sig: String,
+    probe_gen: u64,
+    spec: SystemProxySpec,
+    listen_port: u16,
+) {
+    let _ = std::thread::Builder::new()
+        .name("lindo-coroute-probe".into())
+        .spawn(move || {
+            let healed = lindo_ech::probe_system_co_route_only_blocking(spec, listen_port)
+                .map(|summary| summary.co_route_healed)
+                .unwrap_or(false);
+            let cur_mode = EchRoutingMode::from_pref(&last_snapshot_lock().lock().unwrap().mode);
+            let should_apply_runtime = healed
+                && !HOST_MANAGED_ECH.load(Ordering::Acquire)
+                && !DESIRED_ECH.load(Ordering::Acquire)
+                && cur_mode == EchRoutingMode::SmartAuto
+                && !windows_gateway_unpinned()
+                && !lindo_ech::is_challenge_co_route_circuit_broken();
+            let mut need_reconcile = false;
+            {
+                let (lock, cvar) = co_route_probe_lock();
+                let mut cache = lock.lock().unwrap();
+                if cache.generation == probe_gen && cache.signature == target_sig {
+                    cache.healed = Some(healed);
+                    if should_apply_runtime {
+                        lindo_ech::set_challenge_co_route_via_forum(true);
+                        need_reconcile = true;
+                    } else {
+                        cache.applied = true;
+                        cache.in_flight = false;
+                        cvar.notify_all();
+                    }
+                } else {
+                    cvar.notify_all();
+                }
+            }
+            if !need_reconcile {
+                return;
+            }
+            crate::bridge::record_native_diag_ring(
+                "INFO",
+                "NET",
+                "CoRoute",
+                "检测到代理分流，已自动对齐 challenges.cloudflare.com 与论坛同一代理出口",
+                None,
+            );
+            let _ = reconcile_with_mode(cur_mode);
+            let (lock, cvar) = co_route_probe_lock();
+            let mut cache = lock.lock().unwrap();
+            if cache.generation == probe_gen && cache.signature == target_sig {
+                cache.applied = true;
+                cache.in_flight = false;
+            }
+            cvar.notify_all();
+        });
+}
+
+/// Ensures the self-verifying challenge co-route check has settled before opening a verification
+/// or login navigation on a proxied `smart_auto` route. Returns immediately in 0ms once cached &
+/// applied for the active network signature or when `ech_force_direct` / `system_default` / unproxied.
+pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
+    if HOST_MANAGED_ECH.load(Ordering::Acquire)
+        || !is_platform_supported()
+        || DESIRED_ECH.load(Ordering::Acquire)
+        || windows_gateway_unpinned()
+        || lindo_ech::is_challenge_co_route_circuit_broken()
+    {
+        return;
+    }
+    let snap = current_snapshot();
+    let mode = EchRoutingMode::from_pref(&snap.mode);
+    if mode != EchRoutingMode::SmartAuto
+        || snap.active
+        || !(snap.proxy_or_vpn_active || snap.upstream_fake_ip)
+    {
+        return;
+    }
+    {
+        let expected_sig = last_env_sig_lock().lock().unwrap().clone();
+        let (lock, _) = co_route_probe_lock();
+        let cache = lock.lock().unwrap();
+        if !expected_sig.is_empty()
+            && cache.signature == expected_sig
+            && cache.healed.is_some()
+            && cache.applied
+        {
+            return;
+        }
+    }
+    let _ = tokio::task::spawn_blocking(move || {
+        let mut env = detect_net_env();
+        env.upstream_fake_ip = system_fake_ip(mode, &env, false);
+        if !(env.has_proxy_or_vpn() || env.upstream_fake_ip) {
+            return;
+        }
+        let sig = env.signature();
+        let mut cached_reconcile_gen: Option<u64> = None;
+        let to_spawn = {
+            let (lock, cvar) = co_route_probe_lock();
+            let mut cache = lock.lock().unwrap();
+            if cache.signature != sig {
+                cache.reset(sig.clone());
+                lindo_ech::reset_challenge_co_route_circuit_breaker();
+            }
+            if cache.healed.is_some() && cache.applied {
+                return;
+            }
+            if cache.in_flight {
+                let gen = cache.generation;
+                if let Ok((waited, _)) = cvar.wait_timeout_while(
+                    cache,
+                    CO_ROUTE_VERIFY_WAIT,
+                    |c| c.generation == gen && (c.in_flight || (c.healed == Some(true) && !c.applied)),
+                ) {
+                    drop(waited);
+                }
+                None
+            } else if let Some(already) = cache.healed {
+                let should_apply_cached = already
+                    && !DESIRED_ECH.load(Ordering::Acquire)
+                    && !lindo_ech::is_challenge_co_route_circuit_broken();
+                if should_apply_cached {
+                    lindo_ech::set_challenge_co_route_via_forum(true);
+                    cache.in_flight = true;
+                    cached_reconcile_gen = Some(cache.generation);
+                } else {
+                    cache.applied = true;
+                    cvar.notify_all();
+                }
+                None
+            } else {
+                cache.in_flight = true;
+                Some((
+                    cache.generation,
+                    system_proxy_spec_for_env(&env),
+                    lindo_ech::current_gateway_port(),
+                ))
+            }
+        };
+        if let Some(reconcile_gen) = cached_reconcile_gen {
+            let _ = reconcile_with_mode(mode);
+            let (lock, cvar) = co_route_probe_lock();
+            let mut cache = lock.lock().unwrap();
+            if cache.generation == reconcile_gen && cache.signature == sig {
+                cache.applied = true;
+                cache.in_flight = false;
+            }
+            cvar.notify_all();
+        } else if let Some((probe_gen, spec, listen_port)) = to_spawn {
+            let healed = lindo_ech::probe_system_co_route_only_blocking(spec, listen_port)
+                .map(|summary| summary.co_route_healed)
+                .unwrap_or(false);
+            let should_apply_runtime = healed
+                && !DESIRED_ECH.load(Ordering::Acquire)
+                && EchRoutingMode::from_pref(&last_snapshot_lock().lock().unwrap().mode)
+                    == EchRoutingMode::SmartAuto
+                && !lindo_ech::is_challenge_co_route_circuit_broken();
+            let mut need_reconcile = false;
+            {
+                let (lock, cvar) = co_route_probe_lock();
+                let mut cache = lock.lock().unwrap();
+                if cache.generation == probe_gen && cache.signature == sig {
+                    cache.healed = Some(healed);
+                    if should_apply_runtime {
+                        lindo_ech::set_challenge_co_route_via_forum(true);
+                        need_reconcile = true;
+                    } else {
+                        cache.applied = true;
+                        cache.in_flight = false;
+                        cvar.notify_all();
+                    }
+                } else {
+                    cvar.notify_all();
+                }
+            }
+            if need_reconcile {
+                crate::bridge::record_native_diag_ring(
+                    "INFO",
+                    "NET",
+                    "CoRoute",
+                    "验证前检测到代理分流，已自动对齐 challenges.cloudflare.com 与论坛同一代理出口",
+                    None,
+                );
+                let _ = reconcile_with_mode(mode);
+                let (lock, cvar) = co_route_probe_lock();
+                let mut cache = lock.lock().unwrap();
+                if cache.generation == probe_gen && cache.signature == sig {
+                    cache.applied = true;
+                    cache.in_flight = false;
+                }
+                cvar.notify_all();
+            }
+        }
+    })
+    .await;
+}
 
 fn history() -> &'static Mutex<crate::network_memory::History> {
     static HISTORY: OnceLock<Mutex<crate::network_memory::History>> = OnceLock::new();
@@ -302,6 +552,15 @@ pub fn clear_network_memory() -> Result<(), String> {
     history().lock().unwrap().clear().map_err(|_| "网络记忆清除失败".to_owned())?;
     probe.memory_key = None;
     probe.provisional = false;
+    drop(probe);
+    {
+        let (co_lock, co_cvar) = co_route_probe_lock();
+        let mut co = co_lock.lock().unwrap();
+        co.reset(String::new());
+        co_cvar.notify_all();
+    }
+    lindo_ech::reset_challenge_co_route_circuit_breaker();
+    lindo_ech::set_challenge_co_route_via_forum(false);
     crate::bridge::notify_system_dns_changed();
     Ok(())
 }
@@ -418,8 +677,8 @@ pub fn build_system_route_for_env(env: &NetEnv) -> GatewayRouteMode {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        // Match WinINET/Chromium precedence: evaluate AutoConfigURL (PAC) first,
-        // falling back to manual ProxyServer (with ProxyOverride bypass) if PAC fails.
+        // Match WinINET/Chromium precedence on Windows: evaluate AutoConfigURL (PAC) via
+        // WinHTTP first, falling back to manual ProxyServer (with ProxyOverride bypass) if PAC fails.
         return GatewayRouteMode::SystemPassThroughSpec {
             spec: SystemProxySpec::WindowsPac {
                 pac_url: pac_url.to_string(),
@@ -603,7 +862,7 @@ pub fn detect_net_env() -> NetEnv {
     let Ok(ip_c) = std::ffi::CString::new(local_ip.as_str()) else {
         return env;
     };
-    let mut buf = [0u8; 2048];
+    let mut buf = vec![0u8; 16384];
     unsafe {
         lindo_macos_detect_proxy_json(ip_c.as_ptr(), buf.as_mut_ptr(), buf.len());
     }
@@ -617,6 +876,23 @@ pub fn detect_net_env() -> NetEnv {
             env.http_proxy = parse_http_proxy_addr(proxy_raw);
             env.upstream_proxy = parse_upstream_proxy(proxy_raw);
             env.raw_proxy_server = redact_proxy_string(proxy_raw);
+            // Note: `env.pac_url` is reserved for Windows WinHTTP PAC evaluation (`SystemProxySpec::WindowsPac`).
+            // On macOS, incorporate any PAC URL into `network_identity` so PAC switches invalidate cached probes
+            // without constructing a `WindowsPac` route on Darwin.
+            if let Some(mac_pac) = v
+                .get("pacUrl")
+                .and_then(|x| x.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                env.network_identity
+                    .push_str(&format!("|pac={}", redact_proxy_string(mac_pac)));
+            }
+            env.proxy_bypass = v
+                .get("proxyBypass")
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string();
             env.route_iface = v
                 .get("routeIface")
                 .and_then(|x| x.as_str())
@@ -1268,6 +1544,9 @@ pub fn format_status_subtitle_with_yield(
         return "当前没有 IPv4 出站路由 · 跟随系统网络".into();
     }
     if mode == EchRoutingMode::SmartAuto && !active {
+        if lindo_ech::is_challenge_co_route_via_forum() {
+            return "检测到代理分流 · 已自动对齐验证码与论坛代理出口".to_string();
+        }
         if env.has_proxy_or_vpn() {
             return "检测到代理/VPN · 已优先走代理通道".to_string();
         }
@@ -1360,12 +1639,15 @@ pub fn windows_webview_proxy_args(initial_mode: &str) -> Option<(String, std::pa
         let args = if pinned_port > 0 {
             format!(
                 "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+                 --renderer-process-limit=2 --process-per-site \
                  --proxy-server=http://127.0.0.1:{port} \
                  --proxy-bypass-list=<-loopback> \
                  --ignore-certificate-errors-spki-list={spki}"
             )
         } else {
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection".to_string()
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
+             --renderer-process-limit=2 --process-per-site"
+                .to_string()
         };
         (args, data_dir)
     });
@@ -1415,7 +1697,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         let mut sig_guard = last_env_sig_lock().lock().unwrap();
         let changed = !sig_guard.is_empty() && *sig_guard != cur_sig;
         if *sig_guard != cur_sig || mode_changed {
-            *sig_guard = cur_sig;
+            *sig_guard = cur_sig.clone();
             PROXY_TUNNEL_UNREACHABLE.store(false, Ordering::Release);
         }
         changed
@@ -1486,8 +1768,46 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
     let bind_changed = prev_bind != (target_handle, target_bypass);
 
     DESIRED_ECH.store(should_ech, Ordering::SeqCst);
-    if should_ech || cfg!(all(target_os = "linux", not(target_env = "ohos"))) {
-        // Cancel any pending delayed gateway shutdown from a rapid `ech -> system_default -> ech` toggle.
+    let mut pending_bg_co_route: Option<(String, u64, SystemProxySpec)> = None;
+    let co_route_active = {
+        let (co_lock, co_cvar) = co_route_probe_lock();
+        let mut co = co_lock.lock().unwrap();
+        if co.signature != cur_sig {
+            co.reset(cur_sig.clone());
+            lindo_ech::reset_challenge_co_route_circuit_breaker();
+            co_cvar.notify_all();
+        }
+        let eligible_for_runtime_co_route = supported
+            && !should_ech
+            && mode == EchRoutingMode::SmartAuto
+            && !windows_gateway_unpinned()
+            && !lindo_ech::is_challenge_co_route_circuit_broken()
+            && (env.has_proxy_or_vpn() || env.upstream_fake_ip);
+        if !eligible_for_runtime_co_route {
+            lindo_ech::set_challenge_co_route_via_forum(false);
+            false
+        } else if let Some(healed) = co.healed {
+            lindo_ech::set_challenge_co_route_via_forum(healed);
+            healed
+        } else {
+            lindo_ech::set_challenge_co_route_via_forum(false);
+            if !co.in_flight && !cfg!(test) {
+                co.in_flight = true;
+                pending_bg_co_route = Some((
+                    cur_sig.clone(),
+                    co.generation,
+                    system_proxy_spec_for_env(&env),
+                ));
+            }
+            false
+        }
+    };
+
+    if should_ech
+        || co_route_active
+        || cfg!(all(target_os = "linux", not(target_env = "ohos")))
+    {
+        // Cancel any pending delayed gateway shutdown from a rapid mode toggle.
         STOP_SEQ.fetch_add(1, Ordering::AcqRel);
     }
     let mut last_err = String::new();
@@ -1529,11 +1849,13 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
                 lindo_ech::notify_network_changed();
             }
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
-            crate::host::set_linux_webkit_proxy_port(if should_ech || env.sys_proxy {
-                port
-            } else {
-                0
-            });
+            crate::host::set_linux_webkit_proxy_port(
+                if should_ech || env.sys_proxy || co_route_active {
+                    port
+                } else {
+                    0
+                },
+            );
         } else {
             #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
             crate::host::set_linux_webkit_proxy_port(0);
@@ -1570,6 +1892,43 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
                     lindo_macos_set_webkit_proxy(0);
                 }
             }
+        } else if supported && co_route_active {
+            // Positively-compatible pure TCP `SystemPassThroughSpec` gateway on macOS:
+            // attached ONLY when an upstream proxy/VPN egress split was detected and verified
+            // healable via co-routing (`uses_local_tls_mitm() == false`, 100% native WKWebView TLS).
+            let target_route = build_system_route_for_env(&env);
+            let mut passthrough_ok = true;
+            if lindo_ech::current_gateway_port() == 0 {
+                if let Err(e) = ensure_ca_material().and_then(|(cert, key)| {
+                    lindo_ech::start_gateway_with_mode(&cert, &key, 0, false, target_route.clone())
+                }) {
+                    last_err = e;
+                    passthrough_ok = false;
+                }
+            } else if bind_changed {
+                lindo_ech::update_network(0, false);
+            }
+            let gw_port = lindo_ech::current_gateway_port();
+            if passthrough_ok && gw_port > 0 {
+                lindo_ech::set_gateway_route_mode(target_route.clone());
+                if had_running_gateway
+                    && (mode_changed
+                        || env_changed
+                        || bind_changed
+                        || prev_gw_route.as_ref() != Some(&target_route))
+                {
+                    lindo_ech::notify_network_changed();
+                }
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                unsafe {
+                    lindo_macos_set_webkit_proxy(gw_port);
+                }
+            } else {
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                unsafe {
+                    lindo_macos_set_webkit_proxy(0);
+                }
+            }
         } else if supported {
             if lindo_ech::current_gateway_port() > 0 {
                 if bind_changed {
@@ -1589,6 +1948,7 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
                         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
                         if STOP_SEQ.load(Ordering::Acquire) == seq
                             && !DESIRED_ECH.load(Ordering::Acquire)
+                            && !lindo_ech::is_challenge_co_route_via_forum()
                         {
                             lindo_ech::stop_gateway();
                         }
@@ -1712,6 +2072,9 @@ pub fn reconcile_with_mode(mode: EchRoutingMode) -> EchDesktopSnapshot {
         diag_line,
     };
     *last_snapshot_lock().lock().unwrap() = snap.clone();
+    if let Some((sig_bg, gen_bg, spec_bg)) = pending_bg_co_route {
+        spawn_background_co_route_probe(sig_bg, gen_bg, spec_bg, listen_port);
+    }
     snap
 }
 
@@ -1744,10 +2107,17 @@ fn format_diag_line(
         vpn_yielded,
         ech_handshake_count,
         last_ech_accepted,
-        if last_err.is_empty() {
-            String::new()
-        } else {
-            format!(" err={last_err}")
+        {
+            let co_suffix = if lindo_ech::is_challenge_co_route_via_forum() {
+                " coRoute=true"
+            } else {
+                ""
+            };
+            if last_err.is_empty() {
+                co_suffix.to_string()
+            } else {
+                format!("{co_suffix} err={last_err}")
+            }
         }
     )
 }
@@ -1995,7 +2365,11 @@ pub fn probe_and_recommend_desktop_network(
     force: bool,
 ) -> Result<Value, String> {
     let mode = EchRoutingMode::from_pref(current_mode_pref);
-    let env = detect_net_env();
+    let supported = is_platform_supported();
+    let mut env = detect_net_env();
+    if supported {
+        env.upstream_fake_ip = system_fake_ip(mode, &env, false);
+    }
     let sig = env.signature();
     let cache_lock = LAST_NETWORK_PROBE_ADVICE.get_or_init(|| Mutex::new(None));
     if !force {
@@ -2026,6 +2400,7 @@ pub fn probe_and_recommend_desktop_network(
         true
     };
     let listen_port = lindo_ech::current_gateway_port();
+    let allow_co_route_heal = supported && (env.has_proxy_or_vpn() || env.upstream_fake_ip);
     let report = lindo_ech::probe_network_environment_blocking(
         lindo_ech::net_probe::NetProbeOptions {
             phys_handle,
@@ -2034,6 +2409,7 @@ pub fn probe_and_recommend_desktop_network(
             system_proxy_spec: system_proxy_spec.clone(),
             third_party_proxy_spec: system_proxy_spec,
             listen_port,
+            allow_co_route_heal,
         },
     )?;
 
@@ -2042,11 +2418,55 @@ pub fn probe_and_recommend_desktop_network(
     #[cfg(not(target_os = "windows"))]
     let windows_pinned_port = 1u64;
 
+    if !HOST_MANAGED_ECH.load(Ordering::Acquire) {
+        if force {
+            lindo_ech::reset_challenge_co_route_circuit_breaker();
+        }
+        let healed = allow_co_route_heal && report.system_route.co_route_healed;
+        let should_enable = !DESIRED_ECH.load(Ordering::Acquire)
+            && mode == EchRoutingMode::SmartAuto
+            && !(cfg!(target_os = "windows") && windows_pinned_port == 0)
+            && !lindo_ech::is_challenge_co_route_circuit_broken()
+            && healed;
+        let prev_co = lindo_ech::is_challenge_co_route_via_forum();
+        lindo_ech::set_challenge_co_route_via_forum(should_enable);
+        let need_reconcile = prev_co != should_enable;
+        let reconc_gen = {
+            let (co_lock, co_cvar) = co_route_probe_lock();
+            let mut co = co_lock.lock().unwrap();
+            if co.signature != sig {
+                co.reset(sig.clone());
+            }
+            co.healed = Some(healed);
+            if need_reconcile {
+                co.applied = false;
+                co.in_flight = true;
+            } else {
+                co.applied = true;
+                co.in_flight = false;
+                co_cvar.notify_all();
+            }
+            co.generation
+        };
+        if need_reconcile {
+            let _ = reconcile_with_mode(mode);
+            let (co_lock, co_cvar) = co_route_probe_lock();
+            let mut co = co_lock.lock().unwrap();
+            if co.generation == reconc_gen && co.signature == sig {
+                co.applied = true;
+                co.in_flight = false;
+            }
+            co_cvar.notify_all();
+        }
+    }
+
     let input = serde_json::json!({
         "currentMode": mode.as_str(),
         "hasSysProxy": env.sys_proxy,
         "tunActive": env.tun_active,
         "hasProxyOrVpn": env.has_proxy_or_vpn(),
+        "upstreamFakeIp": env.upstream_fake_ip,
+        "echSupported": supported,
         "canBindPhys": can_bind_phys,
         "isWindows": cfg!(target_os = "windows"),
         "windowsPinnedPort": windows_pinned_port,

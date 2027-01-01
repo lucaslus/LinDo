@@ -818,4 +818,207 @@ class AndroidVerifyHostAndBindRecoveryTest {
             )
         )
     }
+
+    @Test
+    fun coilStartupTrimMemoryGuardAndBrowseModalRedEnvelopeChallengeProtection() {
+        // 1. Cold-start / re-entrant onTrimMemory(40 = TRIM_MEMORY_BACKGROUND) before ImageLoader
+        // construction completes MUST clear AST caches without calling SingletonImageLoader.get(),
+        // then clear both caches once newImageLoader finishes.
+        val gate = AndroidCoilLifecycleGate()
+        var coilClears = 0
+        var astClears = 0
+        assertFalse(gate.imageLoaderCreated)
+        assertTrue(
+            gate.onTrimMemory(
+                level = android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+                clearCoilMemoryCache = { coilClears++ },
+                clearAstCache = { astClears++ }
+            )
+        )
+        assertEquals(0, coilClears)
+        assertEquals(1, astClears)
+
+        val built = gate.createImageLoader {
+            // Re-entrant trimMemory during builder execution must still skip SingletonImageLoader.get().
+            gate.onTrimMemory(
+                level = android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+                clearCoilMemoryCache = { coilClears++ },
+                clearAstCache = { astClears++ }
+            )
+            "configured_coil_loader"
+        }
+        assertEquals("configured_coil_loader", built)
+        assertTrue(gate.imageLoaderCreated)
+        assertEquals(0, coilClears)
+        assertEquals(2, astClears)
+
+        assertFalse(
+            gate.onTrimMemory(
+                level = android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN,
+                clearCoilMemoryCache = { coilClears++ },
+                clearAstCache = { astClears++ }
+            )
+        )
+        assertEquals(0, coilClears)
+        assertTrue(
+            gate.onTrimMemory(
+                level = android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND,
+                clearCoilMemoryCache = { coilClears++ },
+                clearAstCache = { astClears++ }
+            )
+        )
+        assertEquals(1, coilClears)
+        assertEquals(3, astClears)
+
+        val policy = do_.linux.lindo.core.cf.AndroidVerificationEnginePolicy
+        val browse = do_.linux.lindo.core.network.WebPagePurpose.BROWSE
+
+        // 2. Algorithmic darkening / SDK < 33 FORCE_DARK_ON must stay OFF on all *.linux.do ecosystem
+        // modals (red envelopes, CDK, Connect, Mini-Apps) and any modal that hit Cloudflare Turnstile,
+        // while rejecting RFC 3986 userinfo host-spoofing (`https://x.linux.do:80@evil.com/...`).
+        assertFalse(
+            policy.shouldAllowModalAlgorithmicDarkening(
+                isDark = true,
+                login = false,
+                purpose = browse,
+                initialUrl = "https://credit.linux.do/redenvelope/123456",
+                currentHost = "credit.linux.do",
+                sawChallenge = false
+            )
+        )
+        assertFalse(
+            policy.shouldAllowModalAlgorithmicDarkening(
+                isDark = true,
+                login = false,
+                purpose = browse,
+                initialUrl = "https://linux.do/apps/019a2a58-0000-7000-8000-000000000001",
+                currentHost = "linux.do",
+                sawChallenge = false
+            )
+        )
+        assertFalse(
+            policy.shouldAllowModalAlgorithmicDarkening(
+                isDark = true,
+                login = false,
+                purpose = browse,
+                initialUrl = "https://cdk.linux.do/receive/gift-1",
+                currentHost = "connect.linux.do",
+                sawChallenge = false
+            )
+        )
+        assertFalse(
+            policy.shouldAllowModalAlgorithmicDarkening(
+                isDark = true,
+                login = false,
+                purpose = browse,
+                initialUrl = "https://example.com/post",
+                currentHost = "example.com",
+                sawChallenge = true
+            )
+        )
+        assertTrue(
+            policy.shouldAllowModalAlgorithmicDarkening(
+                isDark = true,
+                login = false,
+                purpose = browse,
+                initialUrl = "https://example.com/post",
+                currentHost = "example.com",
+                sawChallenge = false
+            )
+        )
+        assertTrue(
+            policy.shouldAllowModalAlgorithmicDarkening(
+                isDark = true,
+                login = false,
+                purpose = browse,
+                initialUrl = "https://credit.linux.do:80@evil.example/phish",
+                currentHost = "evil.example",
+                sawChallenge = false
+            )
+        )
+        assertFalse(
+            policy.shouldAllowModalAlgorithmicDarkening(
+                isDark = false,
+                login = false,
+                purpose = browse,
+                initialUrl = "https://example.com/post",
+                currentHost = "example.com",
+                sawChallenge = false
+            )
+        )
+
+        // 3. Single-track Core challenge protection & post-challenge return URL resolution for BROWSE modals.
+        assertTrue(
+            policy.shouldEnableModalLinuxDoChallengeProtection(
+                login = false,
+                purpose = browse,
+                initialUrl = "https://credit.linux.do/redenvelope/123456",
+                currentUrl = "https://linux.do/session/sso_provider?sso=abc&sig=def"
+            )
+        )
+        assertTrue(
+            policy.shouldEnableModalLinuxDoChallengeProtection(
+                login = false,
+                purpose = browse,
+                initialUrl = "https://linux.do/apps/019a",
+                currentUrl = "https://linux.do/apps/019a"
+            )
+        )
+        assertFalse(
+            policy.shouldEnableModalLinuxDoChallengeProtection(
+                login = false,
+                purpose = browse,
+                initialUrl = "https://github.com/lucaslus/LinDo",
+                currentUrl = "https://github.com/lucaslus/LinDo"
+            )
+        )
+        assertFalse(
+            policy.shouldEnableModalLinuxDoChallengeProtection(
+                login = false,
+                purpose = browse,
+                initialUrl = "https://foo.linux.do:80@evil.example/phish",
+                currentUrl = "https://foo.linux.do:80@evil.example/phish"
+            )
+        )
+
+        // OAuth/SSO/cloudflare/spoofed hops restart cleanly from startUrl; non-ephemeral pages preserve query+hash.
+        assertEquals(
+            "https://credit.linux.do/redenvelope/123456",
+            policy.resolveModalPostChallengeReturnUrl(
+                login = false,
+                startUrl = "https://credit.linux.do/redenvelope/123456",
+                prePivotUrl = "https://linux.do/session/sso_provider?sso=abc&sig=def"
+            )
+        )
+        assertEquals(
+            "https://linux.do/apps/019a2a58?next=/login&id=7#session",
+            policy.resolveModalPostChallengeReturnUrl(
+                login = false,
+                startUrl = "https://linux.do/apps",
+                prePivotUrl = "https://linux.do/apps/019a2a58?next=/login&id=7#session"
+            )
+        )
+        assertEquals(
+            "https://credit.linux.do/redenvelope/123456",
+            policy.resolveModalPostChallengeReturnUrl(
+                login = false,
+                startUrl = "https://credit.linux.do/redenvelope/123456",
+                prePivotUrl = "https://x.linux.do:80@evil.example/apps/1"
+            )
+        )
+        assertFalse(
+            policy.shouldNavigateBackInsideModal(
+                login = false,
+                canGoBack = true,
+                currentUrl = "https://linux.do/challenge?pivot=1#mask"
+            )
+        )
+        assertTrue(
+            policy.shouldNavigateBackInsideModal(
+                login = false,
+                canGoBack = true,
+                currentUrl = "https://linux.do/challenge-topic"
+            )
+        )
+    }
 }

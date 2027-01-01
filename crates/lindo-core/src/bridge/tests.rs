@@ -2736,6 +2736,18 @@
         assert!(!crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(false, true, true));
         assert!(crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, false, true));
         assert!(crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, false, false));
+        assert!(
+            !crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync_with_pref(
+                true, false, false, false
+            ),
+            "desktop hidden/minimized window with message notifications disabled must allow idle bridge parking"
+        );
+        assert!(
+            crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync_with_pref(
+                true, false, false, true
+            ),
+            "active foreground window stays alive even when message notifications are disabled"
+        );
         assert!(crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, true, true));
         assert!(!crate::bridge::route_recycle::should_keep_bridge_alive_for_message_sync(true, true, false));
         assert!(crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync(

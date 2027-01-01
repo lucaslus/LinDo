@@ -1541,6 +1541,7 @@ internal fun LinDoApp(
                     categoryName = updated.categoryName.ifBlank { cur.categoryName },
                     categoryColorHex = updated.categoryColorHex.ifBlank { cur.categoryColorHex },
                     tags = updated.tags,
+                    bookmarked = updated.bookmarked,
                     postsCount = maxOf(cur.postsCount, updated.postsCount)
                 )
             }
@@ -1553,6 +1554,7 @@ internal fun LinDoApp(
                     categoryName = updated.categoryName.ifBlank { item.categoryName },
                     categoryColorHex = updated.categoryColorHex.ifBlank { item.categoryColorHex },
                     tags = updated.tags,
+                    bookmarked = updated.bookmarked,
                     postsCount = maxOf(item.postsCount, updated.postsCount)
                 )
             } else item
@@ -3141,6 +3143,81 @@ internal fun LinDoApp(
     }
 
     val isAppForeground = UserPresenceService.isForegroundState
+    val enableMessageNotifications = CommunityCustomization.preferences.enableMessageNotifications
+    LaunchedEffect(isAppForeground) {
+        if (!isAppForeground && topicDetailUiCache.size > 1) {
+            val keepId = feed.activeTopicSummary?.id
+            val kept = keepId?.let { topicDetailUiCache[it] }
+            topicDetailUiCache.clear()
+            if (keepId != null && kept != null) {
+                topicDetailUiCache[keepId] = kept
+            }
+        }
+    }
+    LaunchedEffect(isAuthorized, homeReady, isAppForeground, enableMessageNotifications, chatUserId) {
+        if (!isAuthorized || !homeReady || isAppForeground || !enableMessageNotifications) return@LaunchedEffect
+        var bgDelayMs = 45_000L
+        while (isActive && !UserPresenceService.isForeground) {
+            delay(bgDelayMs)
+            if (!isActive || UserPresenceService.isForeground || !UserApiKeyAuthManager.isAuthorized()) break
+            if (!CommunityCustomization.preferences.enableMessageNotifications) break
+            if (overlays.activeWebLoginUrl != null || overlays.showSiteVerifySheet ||
+                authCompleting || SavedAccounts.busy ||
+                LinuxDoRepository.isChallengeCooldownActive() ||
+                LinuxDoRepository.hasActiveServerRateLimitWait()
+            ) {
+                bgDelayMs = (bgDelayMs * 2L).coerceAtMost(300_000L)
+                continue
+            }
+            val owner = (fullUserProfile?.username ?: currentUser?.username.orEmpty()).trim()
+            if (owner.isEmpty()) break
+            val startGen = UserApiKeyAuthManager.sessionGeneration
+            val prevChatUnread = community.directUnreadCount
+            val outcome = runCatching {
+                LinuxDoRepository.refreshUnreadNotificationsOutcome(background = true)
+            }.getOrDefault(LinuxDoRepository.UnreadRefreshOutcome.Failed)
+            val chatUpdated = if (chatUserId != null && !LinuxDoRepository.isDirectChatSnapshotLocallyDeferred()) {
+                val snap = runCatching { community.readChannels(chatUserId, interactive = false) }.getOrNull()
+                snap != null && community.directUnreadCount != prevChatUnread
+            } else {
+                false
+            }
+            if (!isActive || UserPresenceService.isForeground || UserApiKeyAuthManager.sessionGeneration != startGen) break
+            if (outcome is LinuxDoRepository.UnreadRefreshOutcome.Updated) {
+                liveUnreadNotificationCount = outcome.total
+                fullUserProfile = fullUserProfile?.copy(unreadNotifications = outcome.total)
+                lastUnreadSyncedAtMs = System.currentTimeMillis()
+            }
+            if (outcome is LinuxDoRepository.UnreadRefreshOutcome.Updated || chatUpdated) {
+                val counts = forumUnread.counts.value
+                val totalForum = (outcome as? LinuxDoRepository.UnreadRefreshOutcome.Updated)?.total
+                    ?: counts?.total
+                    ?: liveUnreadNotificationCount
+                val pmCount = counts?.privateMessages ?: 0
+                val notifCount = (totalForum - pmCount).coerceAtLeast(0)
+                val cachedNotif = if (notifCount > 0) {
+                    LinuxDoRepository.getCachedRecentNotifications(owner)
+                        .firstOrNull { !it.read && !it.isPrivateMessage }
+                } else null
+                do_.linux.lindo.core.notify.LocalMessageNotificationBridge.evaluateAndDeliver(
+                    owner = owner,
+                    notifications = notifCount,
+                    privateMessages = pmCount,
+                    chatUnread = community.directUnreadCount,
+                    appInForeground = false,
+                    activeSurface = "other",
+                    enabled = CommunityCustomization.preferences.enableMessageNotifications,
+                    forumReady = counts != null || outcome is LinuxDoRepository.UnreadRefreshOutcome.Updated,
+                    chatReady = community.channels != null,
+                    latestNotificationId = cachedNotif?.id?.toLong() ?: 0L,
+                    latestActor = cachedNotif?.actorUsername.orEmpty(),
+                    latestTitle = cachedNotif?.title.orEmpty(),
+                    fromLivePush = false
+                )
+            }
+            bgDelayMs = (bgDelayMs * 2L).coerceAtMost(300_000L)
+        }
+    }
     var wasAppForegroundForUnread by remember { mutableStateOf(isAppForeground) }
     LaunchedEffect(isAuthorized, isAppForeground, canSyncMessages, community) {
         if (!isAppForeground) wasAppForegroundForUnread = false
@@ -4163,6 +4240,7 @@ internal fun LinDoApp(
                                                             onClearLoadMoreError = { feed.loadMoreError = false },
                                                             onOpenWebUrl = { openWebPage(it) },
                                                             onOpenTopicById = { tid, title -> openTopicById(tid, title) },
+                                                            onInspectUser = { overlays.openUserCard(it) },
                                                             onSelectTopic = { openTopic(it, resumeTab = true) },
                                                             onAvatarClick = { switchMainTabSafely(MainTab.PROFILE) }
                                                         )
@@ -4489,6 +4567,7 @@ internal fun LinDoApp(
                                                 onClearLoadMoreError = { feed.loadMoreError = false },
                                                 onOpenWebUrl = { openWebPage(it) },
                                                 onOpenTopicById = { tid, title -> openTopicById(tid, title) },
+                                                onInspectUser = { overlays.openUserCard(it) },
                                                 onSelectTopic = { openTopic(it, resumeTab = true) },
                                                 onAvatarClick = { feed.currentTab = MainTab.PROFILE }
                                             )

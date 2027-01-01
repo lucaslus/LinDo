@@ -307,7 +307,7 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
           const rawMode = siteWindowRescue.recommendedMode;
           const targetMode =
             rawMode === "smart_auto" || rawMode === "system_default"
-              ? rawMode
+              ? "smart_auto"
               : null;
           // macOS native sheet already displays `_forceDirectBtn` in its header bar for
           // verify/login/otp windows; suppress duplicate background clickable card on macOS
@@ -315,28 +315,19 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
           if (isMacos && siteWindowRescue.mode !== "browser_callback" && Boolean(targetMode)) {
             return null;
           }
-          const targetLabel =
-            targetMode === "smart_auto"
-              ? "切换代理优先"
-              : targetMode === "system_default"
-                ? "跟随系统网络"
-                : null;
+          const targetLabel = targetMode === "smart_auto" ? "切换代理优先" : null;
           const summaryText =
             siteWindowRescue.reason === "challenge_loop"
               ? siteWindowRescue.vpnYielded
                 ? "验证反复跳转，可切换代理为全局模式重试"
                 : targetMode === "smart_auto"
                   ? "直连验证反复跳转，可切换代理优先重试"
-                  : targetMode === "system_default"
-                    ? "直连验证反复跳转，可切换跟随系统网络重试"
-                    : "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
+                  : "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
               : siteWindowRescue.vpnYielded
                 ? "验证码加载受阻，可切换代理为全局模式重试"
                 : targetMode === "smart_auto"
                   ? "直连验证码受阻，可切换代理优先重试"
-                  : targetMode === "system_default"
-                    ? "直连验证码受阻，可切换跟随系统网络重试"
-                    : "验证码加载较慢，请检查代理节点后刷新重试";
+                  : "验证码加载较慢，请检查代理节点后刷新重试";
           return createPortal(
             <div
               role="status"

@@ -1822,6 +1822,100 @@ export function extractPastedLinuxDoTopicLink(rawInput: string): PastedLinuxDoLi
   return null;
 }
 
+export type SearchDirectTopicTarget = PastedLinuxDoLinkTarget & {
+  isExplicit: boolean;
+};
+
+export function extractSearchDirectTopicTarget(rawInput: string): SearchDirectTopicTarget | null {
+  const urlTarget = extractPastedLinuxDoTopicLink(rawInput);
+  if (urlTarget) {
+    return { ...urlTarget, isExplicit: true };
+  }
+  const clean = (rawInput || "").trim();
+  if (!clean) return null;
+
+  const postShort = clean.match(/^\/?p\/([1-9]\d{0,9})\/?$/i);
+  if (postShort) {
+    const postId = Number(postShort[1]);
+    if (Number.isSafeInteger(postId) && postId > 0 && postId <= 2147483647) {
+      return {
+        kind: "post",
+        postId,
+        matchedUrl: `https://linux.do/p/${postId}`,
+        isExplicit: true,
+      };
+    }
+  }
+
+  const explicitTopic = clean.match(
+    /^(?:#([1-9]\d{0,9})(?:\/([1-9]\d{0,9}|last)|#post_([1-9]\d{0,9}))?|\/?t\/(?:(?!\d+(?:\/|#|$))[^/\s]+\/)?([1-9]\d{0,9})(?:\/([1-9]\d{0,9}|last))?\/?(?:#post_([1-9]\d{0,9}))?|([1-9]\d{0,9})(?:\/(last)|#post_([1-9]\d{0,9})))$/i
+  );
+  if (explicitTopic) {
+    const idRaw = explicitTopic[1] || explicitTopic[4] || explicitTopic[7] || "";
+    const floorRaw =
+      explicitTopic[2] ||
+      explicitTopic[3] ||
+      explicitTopic[5] ||
+      explicitTopic[6] ||
+      explicitTopic[8] ||
+      explicitTopic[9] ||
+      "";
+    const topicId = Number(idRaw);
+    if (!Number.isSafeInteger(topicId) || topicId <= 0 || topicId > 2147483647) {
+      return null;
+    }
+    let postNumber: number | undefined;
+    if (floorRaw) {
+      if (floorRaw.toLowerCase() === "last") {
+        postNumber = 999_999;
+      } else {
+        const parsedFloor = Number(floorRaw);
+        if (!Number.isSafeInteger(parsedFloor) || parsedFloor <= 0 || parsedFloor > 2147483647) {
+          return null;
+        }
+        postNumber = parsedFloor;
+      }
+    }
+    const matchedUrl = postNumber
+      ? `https://linux.do/t/topic/${topicId}/${postNumber === 999_999 ? "last" : postNumber}`
+      : `https://linux.do/t/topic/${topicId}`;
+    return {
+      kind: "topic",
+      topicId,
+      ...(postNumber ? { postNumber } : {}),
+      matchedUrl,
+      isExplicit: true,
+    };
+  }
+
+  const bareNumeric = clean.match(/^([1-9]\d{0,9})(?:\/([1-9]\d{0,9}))?$/);
+  if (bareNumeric) {
+    const topicId = Number(bareNumeric[1]);
+    if (!Number.isSafeInteger(topicId) || topicId <= 0 || topicId > 2147483647) {
+      return null;
+    }
+    let postNumber: number | undefined;
+    if (bareNumeric[2]) {
+      const parsedFloor = Number(bareNumeric[2]);
+      if (!Number.isSafeInteger(parsedFloor) || parsedFloor <= 0 || parsedFloor > 2147483647) {
+        return null;
+      }
+      postNumber = parsedFloor;
+    }
+    const matchedUrl = postNumber
+      ? `https://linux.do/t/topic/${topicId}/${postNumber}`
+      : `https://linux.do/t/topic/${topicId}`;
+    return {
+      kind: "topic",
+      topicId,
+      ...(postNumber ? { postNumber } : {}),
+      matchedUrl,
+      isExplicit: false,
+    };
+  }
+  return null;
+}
+
 export type InternalForumLinkTarget =
   | { kind: "topic"; topicId: number; postNumber?: number }
   | { kind: "post"; postId: number }

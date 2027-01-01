@@ -1285,7 +1285,9 @@ pub async fn download_and_open_site_attachment(
     let ech_active = lindo_ech::current_gateway_port() > 0;
     // macOS detaches WebKit before its gateway finishes draining.
     #[cfg(target_os = "macos")]
-    let ech_active = ech_active && ech_desktop::current_snapshot().active;
+    let ech_active = ech_active
+        && (ech_desktop::current_snapshot().active
+            || lindo_ech::is_challenge_co_route_via_forum());
     // Windows: WebView2's `--proxy-server` is pinned at its first launch. Follow the route it was
     // actually launched with, so `cf_clearance` minted by WebView2 is never replayed from another
     // exit IP (see `ech_desktop::attachment_route_via_gateway`).

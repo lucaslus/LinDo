@@ -538,6 +538,108 @@ fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_r
     .unwrap();
     assert_eq!(win_unproxied["recommendedMode"], "smart_auto");
     assert_eq!(win_unproxied["restartRequired"], false);
+
+    // 6. Proxy split / challenge block automatically healed by Challenge Egress Co-Routing ->
+    // recommends smart_auto with `proxy_split_auto_healed`, clears `egressSplitDetected` &
+    // `needsProxyGlobalRule` so user needs zero manual Clash rule changes!
+    let auto_healed = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "isWindows": true,
+            "windowsPinnedPort": 23079,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "NRT",
+                "challengeColo": "NRT",
+                "egressIpMatch": true,
+                "rawEgressSplitOrBlocked": true,
+                "coRouteHealed": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(auto_healed["recommendedMode"], "smart_auto");
+    assert_eq!(auto_healed["reasonCode"], "proxy_split_auto_healed");
+    assert_eq!(auto_healed["coRouteHealed"], true);
+    assert_eq!(auto_healed["rawEgressSplitOrBlocked"], true);
+    assert_eq!(auto_healed["egressSplitDetected"], false);
+    assert_eq!(auto_healed["needsProxyGlobalRule"], false);
+    assert_eq!(auto_healed["alreadyOptimal"], true);
+
+    // 7. Windows launched without gateway (`windowsPinnedPort: 0`) + healable split ->
+    // requires restart once (`restartRequired: true`, `alreadyOptimal: false`)
+    let win_unpinned_heal = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "isWindows": true,
+            "windowsPinnedPort": 0,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "egressIpMatch": true,
+                "rawEgressSplitOrBlocked": true,
+                "coRouteHealed": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(win_unpinned_heal["recommendedMode"], "smart_auto");
+    assert_eq!(win_unpinned_heal["reasonCode"], "proxy_split_auto_healed");
+    assert_eq!(win_unpinned_heal["restartRequired"], true);
+    assert_eq!(win_unpinned_heal["alreadyOptimal"], false);
+
+    // 8. Unhealable split (`rawEgressSplitOrBlocked: true, coRouteHealed: false`) ->
+    // honestly reports `proxy_split_requires_global_rule`
+    let unhealable = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "egressIpMatch": false,
+                "rawEgressSplitOrBlocked": true,
+                "coRouteHealed": false
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(unhealable["reasonCode"], "proxy_split_requires_global_rule");
+    assert_eq!(unhealable["egressSplitDetected"], true);
+    assert_eq!(unhealable["needsProxyGlobalRule"], true);
+
+    // 9. Ineligible unproxied / unsupported platform never claims `proxy_split_auto_healed`
+    let ineligible = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasProxyOrVpn": false,
+            "upstreamFakeIp": false,
+            "echSupported": false,
+            "directEch": { "forumOk": true, "challengeOk": true, "egressIpMatch": true },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "egressIpMatch": true,
+                "coRouteHealed": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_ne!(ineligible["reasonCode"], "proxy_split_auto_healed");
+    assert_eq!(ineligible["coRouteHealed"], false);
 }
 
 #[test]

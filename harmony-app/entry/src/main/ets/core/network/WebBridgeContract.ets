@@ -167,6 +167,55 @@ export function decideLoginChallengePivot(
   );
 }
 
+export function isLinuxDoEcosystemOrChallengeUrl(rawUrl: string): boolean {
+  return HarmonyRustSync.callBool(
+    'ug_is_linux_do_ecosystem_or_challenge_url',
+    '{"rawUrl":' + HarmonyRustSync.encodeStr(rawUrl) + '}'
+  );
+}
+
+export function shouldEnableModalLinuxDoChallengeProtection(
+  mode: string,
+  initialUrl: string,
+  currentUrl: string
+): boolean {
+  const isLoginOrVerify: boolean = mode === 'login' || mode === 'verify';
+  return HarmonyRustSync.callBool(
+    'ug_should_enable_modal_linux_do_challenge_protection',
+    '{"isLoginOrVerify":' + (isLoginOrVerify ? 'true' : 'false') +
+      ',"initialUrl":' + HarmonyRustSync.encodeStr(initialUrl) +
+      ',"currentUrl":' + HarmonyRustSync.encodeStr(currentUrl) + '}'
+  );
+}
+
+export function resolveModalPostChallengeReturnUrl(
+  mode: string,
+  startUrl: string,
+  prePivotUrl: string
+): string {
+  const isLogin: boolean = mode === 'login';
+  return HarmonyRustSync.callStr(
+    'ug_resolve_modal_post_challenge_return_url',
+    '{"isLogin":' + (isLogin ? 'true' : 'false') +
+      ',"startUrl":' + HarmonyRustSync.encodeStr(startUrl) +
+      ',"prePivotUrl":' + HarmonyRustSync.encodeStr(prePivotUrl) + '}',
+    startUrl.trim()
+  );
+}
+
+export function shouldNavigateBackInsideModal(
+  isLogin: boolean,
+  canGoBack: boolean,
+  currentUrl: string
+): boolean {
+  return HarmonyRustSync.callBool(
+    'ug_should_navigate_back_inside_modal',
+    '{"isLogin":' + (isLogin ? 'true' : 'false') +
+      ',"canGoBack":' + (canGoBack ? 'true' : 'false') +
+      ',"currentUrl":' + HarmonyRustSync.encodeStr(currentUrl) + '}'
+  );
+}
+
 export class ColdStartSessionRescueDecision {
   readonly shouldAttempt: boolean;
   readonly preferredOwner: string;

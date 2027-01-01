@@ -438,6 +438,9 @@ private fun NetworkSystemSettingsGroupContent(
     val palette = LocalPalette.current
 
     if (!isAuthorized) GuestPreferenceRow()
+    if (isAuthorized) {
+        do_.linux.lindo.ui.MessageNotificationSettingsSection()
+    }
     NetworkRoutingSetting()
 
     var showClearCacheDialog by remember { mutableStateOf(false) }

@@ -2402,6 +2402,126 @@ fn bdd_muted_category_new_feed_falls_back_to_created_order_and_quota_429_formats
 }
 
 #[test]
+fn bdd_official_discourse_related_priority_floor_jump_include_suggested_unpinned_and_category_latest() {
+    let scope = "bdd_official_align";
+
+    // 1. Floor jump (`/t/700/18.json`) passes `include_suggested=true` on foreground opens,
+    // prioritizes `related_topics` ("相关性") over random `suggested_topics` ("推荐"), and exposes both arrays.
+    let mut seen_detail_url = String::new();
+    let detail = run_sans_io_script(
+        scope,
+        "fetch_topic_detail",
+        json!({ "topicId": 700, "targetPostNumber": 18, "trackVisit": true, "background": false }),
+        |req| {
+            seen_detail_url = req.url.clone();
+            HttpResponseInput {
+                status: 200,
+                body: json!({
+                    "id": 700,
+                    "title": "Rust ECH Anycast",
+                    "slug": "rust-ech-anycast",
+                    "posts_count": 20,
+                    "highest_post_number": 20,
+                    "category_id": 4,
+                    "users": [
+                        { "id": 11, "username": "ai_rel", "avatar_template": "/rel.png" },
+                        { "id": 22, "username": "rand_sug", "avatar_template": "/sug.png" }
+                    ],
+                    "related_topics": [{
+                        "id": 701,
+                        "title": "Cloudflare ECH 同出口技术解析",
+                        "slug": "cf-ech",
+                        "category_id": 4,
+                        "posts_count": 6,
+                        "posters": [{ "user_id": 11, "description": "Original Poster" }]
+                    }],
+                    "suggested_topics": [{
+                        "id": 899,
+                        "title": "今天中午吃什么",
+                        "slug": "lunch",
+                        "category_id": 11,
+                        "posts_count": 30,
+                        "posters": [{ "user_id": 22, "description": "Original Poster" }]
+                    }],
+                    "post_stream": {
+                        "stream": [1801],
+                        "posts": [{
+                            "id": 1801,
+                            "post_number": 18,
+                            "username": "author",
+                            "cooked": "<p>floor 18</p>",
+                            "created_at": "2027-01-01T00:00:00Z"
+                        }]
+                    }
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert!(
+        seen_detail_url.contains("/t/700/18.json")
+            && seen_detail_url.contains("track_visit=true")
+            && seen_detail_url.contains("include_suggested=true"),
+        "unexpected floor jump detail url: {seen_detail_url}"
+    );
+    assert_eq!(detail["suggestedTopics"][0]["id"], 701, "primary suggestedTopics must prioritize AI related_topics");
+    assert_eq!(detail["relatedTopics"][0]["id"], 701);
+    assert_eq!(detail["recommendedTopics"][0]["id"], 899);
+
+    // 2. Category `latest` uses explicit `/c/{slug}/{cid}/l/latest.json`, `maxPosts` maps to `max_posts=1`,
+    // and already-read auto-unpinned announcements (`pinned: true, unpinned: true`) resolve to `pinned = false`.
+    let mut seen_feed_url = String::new();
+    let feed = run_sans_io_script(
+        scope,
+        "fetch_topic_feed",
+        json!({ "sort": "latest", "categoryId": 4, "categorySlug": "develop", "maxPosts": 1, "page": 0 }),
+        |req| {
+            seen_feed_url = req.url.clone();
+            HttpResponseInput {
+                status: 200,
+                body: json!({
+                    "users": [{ "id": 1, "username": "admin", "avatar_template": "/a.png" }],
+                    "topic_list": {
+                        "topics": [
+                            {
+                                "id": 100,
+                                "title": "已读自动解置顶的旧公告",
+                                "slug": "old-pinned",
+                                "pinned": true,
+                                "pinned_globally": true,
+                                "unpinned": true,
+                                "posts_count": 1,
+                                "posters": [{ "user_id": 1, "description": "Original Poster" }]
+                            },
+                            {
+                                "id": 101,
+                                "title": "未读仍置顶的新公告",
+                                "slug": "active-pinned",
+                                "pinned": true,
+                                "unpinned": false,
+                                "posts_count": 1,
+                                "posters": [{ "user_id": 1, "description": "Original Poster" }]
+                            }
+                        ]
+                    }
+                })
+                .to_string(),
+                ..Default::default()
+            }
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        seen_feed_url,
+        "https://linux.do/c/develop/4/l/latest.json?no_definitions=true&max_posts=1"
+    );
+    assert_eq!(feed["topics"][0]["pinned"], false, "unpinned=true must clear pinned flag");
+    assert_eq!(feed["topics"][1]["pinned"], true);
+}
+
+#[test]
 fn bdd_header_only_retry_after_429_formats_daily_quota_hours_through_step_discourse_op() {
     use std::collections::BTreeMap;
 
@@ -2522,4 +2642,120 @@ fn bdd_post_challenge_404_close_followed_by_non_cf_403_distinguishes_forbidden_v
     assert_eq!(unauth.code, "unauthenticated");
     assert!(!unauth.is_challenge);
     assert!(unauth.is_unauthenticated);
+}
+
+#[test]
+fn bdd_public_user_profile_exposes_suspension_permanent_ban_silence_and_hidden_profile_fields() {
+    let scope = "bdd_suspended_profile";
+    let banned = run_sans_io_script(
+        scope,
+        "fetch_public_user_profile",
+        json!({ "username": "banned_actor", "includeSummary": false }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "user": {
+                    "id": 9901,
+                    "username": "banned_actor",
+                    "name": "Banned User",
+                    "avatar_template": "/user_avatar/linux.do/banned_actor/{size}/1_2.png",
+                    "trust_level": 1,
+                    "suspended_at": "2026-12-30T10:00:00.000Z",
+                    "suspended_till": "3026-12-30T10:00:00.000Z",
+                    "suspend_reason": "违反社区规定：批量刷帖滥用",
+                    "profile_hidden": true,
+                    "can_follow": true,
+                    "can_chat_user": true
+                }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(banned["isSuspended"], true);
+    assert_eq!(banned["isPermanentlySuspended"], true);
+    assert_eq!(banned["suspendReason"], "违反社区规定：批量刷帖滥用");
+    assert_eq!(banned["profileHidden"], true);
+    assert_eq!(banned["canFollow"], false, "suspended accounts must disable follow CTA");
+    assert_eq!(banned["canChatUser"], false, "suspended accounts must disable chat CTA");
+
+    let active_silence_till = (chrono::Utc::now() + chrono::Duration::days(30)).to_rfc3339();
+    let silenced = run_sans_io_script(
+        scope,
+        "fetch_public_user_profile",
+        json!({ "username": "muted_actor", "includeSummary": false }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "user": {
+                    "id": 9902,
+                    "username": "muted_actor",
+                    "avatar_template": "/a.png",
+                    "silenced_till": active_silence_till,
+                    "silence_reason": "临时禁言处理"
+                }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(silenced["isSuspended"], false);
+    assert_eq!(silenced["isSilenced"], true);
+    assert_eq!(silenced["isPermanentlySilenced"], false);
+    assert_eq!(silenced["silenceReason"], "临时禁言处理");
+
+    let expired_ban_till = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc3339();
+    let naive_future_date = (chrono::Utc::now() + chrono::Duration::days(15))
+        .format("%Y-%m-%d")
+        .to_string();
+    let expired_and_naive = run_sans_io_script(
+        scope,
+        "fetch_public_user_profile",
+        json!({ "username": "recovered_actor", "includeSummary": false }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "user": {
+                    "id": 9903,
+                    "username": "recovered_actor",
+                    "avatar_template": "/a.png",
+                    "suspended_till": expired_ban_till,
+                    "silenced_till": naive_future_date,
+                    "can_follow": true,
+                    "can_chat_user": true
+                }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(expired_and_naive["isSuspended"], false);
+    assert_eq!(expired_and_naive["isPermanentlySuspended"], false);
+    assert_eq!(expired_and_naive["canFollow"], true);
+    assert_eq!(expired_and_naive["canChatUser"], true);
+    assert_eq!(expired_and_naive["isSilenced"], true);
+
+    let multibyte_malformed = run_sans_io_script(
+        scope,
+        "fetch_public_user_profile",
+        json!({ "username": "multibyte_actor", "includeSummary": false }),
+        |_| HttpResponseInput {
+            status: 200,
+            body: json!({
+                "user": {
+                    "id": 9904,
+                    "username": "multibyte_actor",
+                    "avatar_template": "/a.png",
+                    "suspended_till": "永久封禁"
+                }
+            })
+            .to_string(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(multibyte_malformed["isSuspended"], false);
 }

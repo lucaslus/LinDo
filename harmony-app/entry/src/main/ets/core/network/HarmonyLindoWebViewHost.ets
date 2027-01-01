@@ -461,6 +461,16 @@ export class HarmonyLindoWebViewHost {
     return /^https:\/\/(?:www\.)?linux\.do\/(?:challenge|login|session\/otp)(?:\/|\?|#|$)/i.test(trimmed);
   }
 
+  static shouldRunBridgeDocumentJsProbes(rawUrl: string, mainFrameChallenge: boolean): boolean {
+    if (mainFrameChallenge) {
+      return false;
+    }
+    if (HarmonyLindoWebViewHost.isChallengeOrAuthPathUrl(rawUrl)) {
+      return false;
+    }
+    return true;
+  }
+
   private updateAsyncCoreReady(): void {
     LindoDiscourseClient.markAsyncCoreReady(this.registered && this.controller !== null);
   }

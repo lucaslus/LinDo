@@ -123,14 +123,16 @@ internal class CommunityPanelState(val owner: String) {
                 channels = result.channels
                 lastSnapshot = result
                 lastSnapshotAtMs = System.currentTimeMillis()
-            } else if (interactive || !LinuxDoRepository.isDirectChatSnapshotLocallyDeferred()) {
+            } else if ((interactive || lastSnapshot == null) && !LinuxDoRepository.isDirectChatSnapshotLocallyDeferred()) {
                 listFailed = true
             }
             return result
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (_: Exception) {
-            listFailed = true
+            if (interactive || lastSnapshot == null) {
+                listFailed = true
+            }
             return null
         } finally {
             lookingUp = false

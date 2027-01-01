@@ -699,7 +699,7 @@ export const PublicUserCardModal: React.FC<{
                 </div>
 
                 {/* 右侧操作组：主操作按钮 + 统一纯图标次操作按钮 */}
-                {!isSelf && (
+                {!isSelf && !profile.isSuspended && (
                   <div className="flex shrink-0 items-center gap-1.5 pt-0.5">
                     {profile.canFollow !== false && (
                       <button
@@ -756,6 +756,56 @@ export const PublicUserCardModal: React.FC<{
                   </div>
                 )}
               </div>
+
+              {/* 1.5 被封禁 / 禁言处理状态与隐藏资料提示 */}
+              {(profile.isSuspended || profile.isSilenced) && (
+                <div
+                  data-testid="public-user-restriction-banner"
+                  className="mt-3 rounded-xl px-3 py-2.5 text-[12.2px] leading-relaxed"
+                  style={{
+                    backgroundColor: profile.isSuspended
+                      ? "color-mix(in srgb, #EF4444 11%, var(--subtle-surface))"
+                      : "color-mix(in srgb, #F59E0B 12%, var(--subtle-surface))",
+                    border: profile.isSuspended
+                      ? "0.5px solid color-mix(in srgb, #EF4444 38%, var(--hairline))"
+                      : "0.5px solid color-mix(in srgb, #F59E0B 40%, var(--hairline))",
+                  }}
+                >
+                  <div
+                    className="flex items-center gap-1.5 font-semibold"
+                    style={{ color: profile.isSuspended ? "var(--error-fg)" : "#D97706" }}
+                  >
+                    <LinDoIcons.AlertTriangle size={13.5} className="shrink-0" />
+                    <span>
+                      {profile.isSuspended
+                        ? profile.isPermanentlySuspended
+                          ? "该账号已被永久封禁"
+                          : `该账号已被封禁${profile.suspendedTill ? `至 ${profile.suspendedTill.slice(0, 10)}` : ""}`
+                        : profile.isPermanentlySilenced
+                          ? "该账号已被永久禁言"
+                          : `该账号已被禁言${profile.silencedTill ? `至 ${profile.silencedTill.slice(0, 10)}` : ""}`}
+                    </span>
+                  </div>
+                  {(profile.suspendReason || profile.silenceReason) && (
+                    <div className="mt-1 text-[11.8px]" style={{ color: "var(--ink-secondary)" }}>
+                      原因：{profile.isSuspended ? profile.suspendReason || profile.silenceReason : profile.silenceReason || profile.suspendReason}
+                    </div>
+                  )}
+                </div>
+              )}
+              {profile.profileHidden && (
+                <div
+                  data-testid="public-user-hidden-banner"
+                  className="mt-2.5 flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11.8px]"
+                  style={{
+                    backgroundColor: "var(--subtle-surface)",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  <LinDoIcons.Lock size={12.5} className="shrink-0" style={{ color: "var(--ink-tertiary)" }} />
+                  <span>该用户已隐藏个人公开资料</span>
+                </div>
+              )}
 
               {/* 2. 个人简介（安全拦截 <a> 点击） */}
               {profile.bioExcerptHtml && (

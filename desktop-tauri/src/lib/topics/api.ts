@@ -125,7 +125,7 @@ export async function fetchTopicFeed(params: {
   username?: string;
   background?: boolean;
   bypassShortCache?: boolean;
-}): Promise<{ topics: TopicSummary[]; hasMore: boolean }> {
+}): Promise<{ topics: TopicSummary[]; hasMore: boolean; mutedCategoryNewFallback?: boolean }> {
   const page = Math.max(0, params.page ?? 0);
   const sort = params.sort || "latest";
 
@@ -223,7 +223,11 @@ export async function fetchTopicFeed(params: {
     const topics = (res?.topics ?? []).map((t) =>
       LindoDiscourseClient.toDesktopTopicSummary(t, findCategoryMeta)
     );
-    const result = { topics, hasMore: Boolean(res?.hasMore) };
+    const result: { topics: TopicSummary[]; hasMore: boolean; mutedCategoryNewFallback?: boolean } = {
+      topics,
+      hasMore: Boolean(res?.hasMore),
+      ...(res?.mutedCategoryNewFallback ? { mutedCategoryNewFallback: true } : {}),
+    };
     if (page === 0 && topics.length > 0) {
       const nowMs = Date.now();
       for (const [k, v] of shortFeedCache.entries()) {
@@ -411,11 +415,15 @@ export async function fetchTopicDetail(
       ? Number(data.acceptedAnswerPostNumber)
       : posts.find((p) => p.acceptedAnswer)?.postNumber ?? null;
 
-  const suggestedTopics: TopicSummary[] = Array.isArray(data.suggestedTopics)
-    ? data.suggestedTopics.map((st: any) =>
-        LindoDiscourseClient.toDesktopTopicSummary(st, (cid) => findCategoryMeta(cid ?? undefined))
-      )
-    : [];
+  const mapFooterTopicList = (raw: unknown): TopicSummary[] =>
+    Array.isArray(raw)
+      ? raw.map((st: any) =>
+          LindoDiscourseClient.toDesktopTopicSummary(st, (cid) => findCategoryMeta(cid ?? undefined))
+        )
+      : [];
+  const relatedTopics: TopicSummary[] = mapFooterTopicList(data.relatedTopics);
+  const recommendedTopics: TopicSummary[] = mapFooterTopicList(data.recommendedTopics);
+  const suggestedTopics: TopicSummary[] = mapFooterTopicList(data.suggestedTopics);
 
   const allowedUsers: TopicPoster[] = Array.isArray(data.allowedUsers)
     ? data.allowedUsers
@@ -537,6 +545,8 @@ export async function fetchTopicDetail(
     opAnimatedAvatar,
     streamIds,
     posts,
+    relatedTopics,
+    recommendedTopics,
     suggestedTopics,
     allowedUsers,
     canInviteTo: Boolean(data.canInviteTo),
@@ -862,6 +872,17 @@ export async function fetchPublicUserProfile(username: string): Promise<PublicUs
         : typeof data.isFollowedHint === "boolean"
           ? data.isFollowedHint
           : undefined,
+    isSuspended: Boolean(data.isSuspended),
+    isPermanentlySuspended: Boolean(data.isPermanentlySuspended),
+    suspendedAt: data.suspendedAt ? String(data.suspendedAt) : undefined,
+    suspendedTill: data.suspendedTill ? String(data.suspendedTill) : undefined,
+    suspendReason: data.suspendReason ? String(data.suspendReason).trim() : undefined,
+    isSilenced: Boolean(data.isSilenced),
+    isPermanentlySilenced: Boolean(data.isPermanentlySilenced),
+    silencedTill: data.silencedTill ? String(data.silencedTill) : undefined,
+    silenceReason: data.silenceReason ? String(data.silenceReason).trim() : undefined,
+    profileHidden: Boolean(data.profileHidden),
+    inactive: Boolean(data.inactive),
   };
 }
 

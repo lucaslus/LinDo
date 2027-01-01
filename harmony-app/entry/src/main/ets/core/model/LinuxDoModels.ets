@@ -469,6 +469,8 @@ export class TopicDetail {
   archetype: string = '';
   streamIds: number[] = [];
   posts: PostItem[] = [];
+  relatedTopics: TopicSummary[] = [];
+  recommendedTopics: TopicSummary[] = [];
   suggestedTopics: TopicSummary[] = [];
   topicMap: TopicMapInfo | null = null;
 
@@ -504,6 +506,8 @@ export class TopicDetail {
     copy.archetype = this.archetype;
     copy.streamIds = this.streamIds.slice();
     copy.posts = nextPosts;
+    copy.relatedTopics = this.relatedTopics.slice();
+    copy.recommendedTopics = this.recommendedTopics.slice();
     copy.suggestedTopics = this.suggestedTopics.slice();
     copy.topicMap = this.topicMap;
     return copy;
@@ -584,7 +588,19 @@ export class PublicUserCardModel {
   postCount: number = 0;
   solvedCount: number = 0;
   isFollowing: boolean = false;
+  canFollow: boolean = true;
   canChatUser: boolean = true;
+  isSuspended: boolean = false;
+  isPermanentlySuspended: boolean = false;
+  suspendedAt: string = '';
+  suspendedTill: string = '';
+  suspendReason: string = '';
+  isSilenced: boolean = false;
+  isPermanentlySilenced: boolean = false;
+  silencedTill: string = '';
+  silenceReason: string = '';
+  profileHidden: boolean = false;
+  inactive: boolean = false;
   featuredBadges: GrantedBadgeItem[] = [];
 }
 

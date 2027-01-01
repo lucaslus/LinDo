@@ -100,6 +100,16 @@ export class LinuxDoInternalRoute {
   }
 }
 
+export class SearchDirectTopicTarget {
+  route: LinuxDoInternalRoute;
+  isExplicit: boolean;
+
+  constructor(route: LinuxDoInternalRoute, isExplicit: boolean) {
+    this.route = route;
+    this.isExplicit = isExplicit;
+  }
+}
+
 const SQUARE_AVATAR_USERS: Set<string> = new Set<string>(['neo']);
 const BLUE_GLOW_USERS: Set<string> = new Set<string>([
   'neo',
@@ -349,6 +359,66 @@ export class LinuxDoSiteRules {
         return route;
       }
       match = token.exec(text);
+    }
+    return null;
+  }
+
+  static searchDirectTopicTarget(rawInput: string): SearchDirectTopicTarget | null {
+    const pasted: LinuxDoInternalRoute | null = LinuxDoSiteRules.pastedTopicLink(rawInput);
+    if (pasted !== null) {
+      return new SearchDirectTopicTarget(pasted, true);
+    }
+    const clean: string = rawInput.trim();
+    if (clean.length === 0) {
+      return null;
+    }
+    const postShort: RegExpExecArray | null = /^\/?p\/([1-9]\d{0,9})\/?$/i.exec(clean);
+    if (postShort !== null) {
+      const postId: number = Number(postShort[1]);
+      if (Number.isSafeInteger(postId) && postId > 0 && postId <= 2147483647) {
+        return new SearchDirectTopicTarget(new LinuxDoInternalRoute('post', 0, 0, postId), true);
+      }
+    }
+    const explicitTopic: RegExpExecArray | null =
+      /^(?:#([1-9]\d{0,9})(?:\/([1-9]\d{0,9}|last)|#post_([1-9]\d{0,9}))?|\/?t\/(?:(?!\d+(?:\/|#|$))[^/\s]+\/)?([1-9]\d{0,9})(?:\/([1-9]\d{0,9}|last))?\/?(?:#post_([1-9]\d{0,9}))?|([1-9]\d{0,9})(?:\/(last)|#post_([1-9]\d{0,9})))$/i.exec(clean);
+    if (explicitTopic !== null) {
+      const idRaw: string = (explicitTopic[1] ?? '') || (explicitTopic[4] ?? '') || (explicitTopic[7] ?? '');
+      const floorRaw: string = (explicitTopic[2] ?? '') || (explicitTopic[3] ?? '') ||
+        (explicitTopic[5] ?? '') || (explicitTopic[6] ?? '') ||
+        (explicitTopic[8] ?? '') || (explicitTopic[9] ?? '');
+      const topicId: number = Number(idRaw);
+      if (!Number.isSafeInteger(topicId) || topicId <= 0 || topicId > 2147483647) {
+        return null;
+      }
+      let floor: number = 0;
+      if (floorRaw.length > 0) {
+        if (floorRaw.toLowerCase() === 'last') {
+          floor = 999999;
+        } else {
+          const parsedFloor: number = Number(floorRaw);
+          if (!Number.isSafeInteger(parsedFloor) || parsedFloor <= 0 || parsedFloor > 2147483647) {
+            return null;
+          }
+          floor = parsedFloor;
+        }
+      }
+      return new SearchDirectTopicTarget(new LinuxDoInternalRoute('topic', topicId, floor), true);
+    }
+    const bareNumeric: RegExpExecArray | null = /^([1-9]\d{0,9})(?:\/([1-9]\d{0,9}))?$/.exec(clean);
+    if (bareNumeric !== null) {
+      const topicId: number = Number(bareNumeric[1]);
+      if (!Number.isSafeInteger(topicId) || topicId <= 0 || topicId > 2147483647) {
+        return null;
+      }
+      let floor: number = 0;
+      if ((bareNumeric[2] ?? '').length > 0) {
+        const parsedFloor: number = Number(bareNumeric[2]);
+        if (!Number.isSafeInteger(parsedFloor) || parsedFloor <= 0 || parsedFloor > 2147483647) {
+          return null;
+        }
+        floor = parsedFloor;
+      }
+      return new SearchDirectTopicTarget(new LinuxDoInternalRoute('topic', topicId, floor), false);
     }
     return null;
   }

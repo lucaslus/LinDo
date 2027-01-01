@@ -85,10 +85,6 @@ export class LinDoJsBridgeProxy {
   onCoreEvalReject(reqIdStr: string, errorMsg: string): void {
     HarmonyLindoWebViewHost.shared().rejectCoreEval(reqIdStr, errorMsg);
   }
-
-  onCfInteractive(): void {
-    HarmonyLindoWebViewHost.shared().noteModalChallengeDetected(true);
-  }
 }
 
 /**
@@ -112,7 +108,6 @@ export class ArkWebApiBridge {
     'onBinaryResult',
     'onCoreEvalResolve',
     'onCoreEvalReject',
-    'onCfInteractive',
   ];
 
   private static readonly COOKIE_MAX_AGE_ATTR: string = '; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=5184000';

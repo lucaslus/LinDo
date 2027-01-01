@@ -260,6 +260,10 @@ struct Index {
   @State private verticalFloorScrubber: boolean = true;
   @State private openExternalLinksInAppTab: boolean = true;
   @State private pendingFeedNewTopicsOnly: boolean = false;
+  @State private showFeedCreatedTime: boolean = false;
+  @State private showFeedBookmarkBadge: boolean = false;
+  @State private showFeedTopicExcerpt: boolean = false;
+  @State private enableMessageNotifications: boolean = true;
   @State private navOrderCsv: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   @State private parsedNavOrder: NavigationItemKey[] = parseNavOrder('HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
   @State private discoverSectionOrderCsv: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';
@@ -338,6 +342,8 @@ struct Index {
   private pendingFeedHasMore: boolean = true;
   private pendingFeedPollTimerId: number = -1;
   private notifChatPollTimerId: number = -1;
+  private bgUnreadProbeTimerId: number = -1;
+  private bgUnreadProbeDelayMs: number = 45000;
   private lastPendingInstantApplyAtMs: number = 0;
   private unsubscribeReadRecovery: (() => void) | null = null;
   private pendingWebLoginFloorSync: boolean = false;
@@ -824,7 +830,9 @@ struct Index {
       return;
     }
     if (this.currentUser !== null) {
-      HarmonyLocalNotificationBridge.requestPermissionIfNeeded();
+      if (this.enableMessageNotifications) {
+        HarmonyLocalNotificationBridge.requestPermissionIfNeeded();
+      }
       HarmonyMessageBusClient.shared().syncAccount(this.currentUser.id, true);
     }
     const mbLive: boolean = HarmonyMessageBusClient.shared().isLiveConnected;
@@ -1287,14 +1295,79 @@ struct Index {
     this.recoverSingleVisibleSurface(false);
   }
 
+  private stopBackgroundUnreadProbe(): void {
+    if (this.bgUnreadProbeTimerId >= 0) {
+      clearTimeout(this.bgUnreadProbeTimerId);
+      this.bgUnreadProbeTimerId = -1;
+    }
+    this.bgUnreadProbeDelayMs = 45000;
+  }
+
+  private scheduleNextBackgroundUnreadProbe(): void {
+    if (this.bgUnreadProbeTimerId >= 0) {
+      clearTimeout(this.bgUnreadProbeTimerId);
+      this.bgUnreadProbeTimerId = -1;
+    }
+    if (
+      this.appInForeground && this.lastHiddenAtMs === 0 ||
+      !this.enableMessageNotifications ||
+      this.currentUser === null ||
+      !this.homeReadyForSession ||
+      this.showWelcome ||
+      this.isAnyWebModalActive()
+    ) {
+      return;
+    }
+    const waitMs: number = this.bgUnreadProbeDelayMs;
+    this.bgUnreadProbeDelayMs = Math.min(300000, waitMs * 2);
+    this.bgUnreadProbeTimerId = setTimeout(() => {
+      this.bgUnreadProbeTimerId = -1;
+      if (
+        (this.appInForeground && this.lastHiddenAtMs === 0) ||
+        !this.enableMessageNotifications ||
+        this.currentUser === null ||
+        !this.homeReadyForSession ||
+        this.showWelcome ||
+        this.isAnyWebModalActive()
+      ) {
+        return;
+      }
+      const nowMs: number = Date.now();
+      if (
+        !ArkWebApiBridge.shared().isBackgroundChallengeCooldownActive() &&
+        DiscourseClient.getServerRateLimitUntilMs() <= nowMs
+      ) {
+        this.refreshUnreadNotificationsQuietly();
+        this.refreshDirectChatUnread(false, true);
+      }
+      this.scheduleNextBackgroundUnreadProbe();
+    }, waitMs);
+  }
+
+  private pruneTopicDetailCacheForBackground(): void {
+    if (this.topicDetailUiCache.size <= 1) {
+      return;
+    }
+    const keepId: number = this.activeTopicId;
+    const kept: CachedTopicDetailEntry | undefined = keepId > 0 ? this.topicDetailUiCache.get(keepId) : undefined;
+    this.topicDetailUiCache.clear();
+    if (keepId > 0 && kept !== undefined) {
+      this.topicDetailUiCache.set(keepId, kept);
+    }
+  }
+
   onPageHide(): void {
     this.updateOpenSeq++;
     this.lastHiddenAtMs = Date.now();
     this.stopForegroundPollTimers();
+    this.pruneTopicDetailCacheForBackground();
     TopicLastViewedFloorStore.flushPendingPersist();
+    this.bgUnreadProbeDelayMs = 45000;
+    this.scheduleNextBackgroundUnreadProbe();
   }
 
   onPageShow(): void {
+    this.stopBackgroundUnreadProbe();
     DiscourseClient.resumeNotificationReads();
     const nowMs: number = Date.now();
     const pausedMs: number = this.lastHiddenAtMs > 0 ? Math.max(0, nowMs - this.lastHiddenAtMs) : 0;
@@ -1403,6 +1476,7 @@ struct Index {
     }
     BackNavigationBridge.clear();
     this.stopForegroundPollTimers();
+    this.stopBackgroundUnreadProbe();
     this.clearWarmupTimers();
     if (this.refreshUpToDateTimerId >= 0) {
       clearTimeout(this.refreshUpToDateTimerId);
@@ -2010,6 +2084,10 @@ struct Index {
     this.verticalFloorScrubber = snap.verticalFloorScrubber;
     this.openExternalLinksInAppTab = snap.openExternalLinksInAppTab;
     this.pendingFeedNewTopicsOnly = snap.pendingFeedNewTopicsOnly;
+    this.showFeedCreatedTime = snap.showFeedCreatedTime;
+    this.showFeedBookmarkBadge = snap.showFeedBookmarkBadge;
+    this.showFeedTopicExcerpt = snap.showFeedTopicExcerpt;
+    this.enableMessageNotifications = snap.enableMessageNotifications;
     EntryAbility.syncPreferredOrientation(snap.lockPhonePortrait);
     this.navOrderCsv = snap.navOrder;
     this.parsedNavOrder = parseNavOrder(snap.navOrder);
@@ -2379,10 +2457,10 @@ struct Index {
     return copy;
   }
 
-  private refreshDirectChatUnread(force: boolean = false): void {
+  private refreshDirectChatUnread(force: boolean = false, allowBackground: boolean = false): void {
     const nowMs: number = Date.now();
-    if (this.currentUser === null || !this.appInForeground ||
-      this.lastHiddenAtMs > 0 || this.showWelcome || this.isAnyWebModalActive()) {
+    if (this.currentUser === null || (!allowBackground && (!this.appInForeground ||
+      this.lastHiddenAtMs > 0)) || this.showWelcome || this.isAnyWebModalActive()) {
       return;
     }
     if (this.chatPollInFlight) {
@@ -2593,9 +2671,9 @@ struct Index {
       notifications: notifCount,
       privateMessages: pmCount,
       chatUnread: Math.max(0, this.chatUnreadCount),
-      appInForeground: this.appInForeground,
+      appInForeground: this.appInForeground && this.lastHiddenAtMs === 0,
       activeSurface: activeSurface,
-      enabled: true,
+      enabled: this.enableMessageNotifications,
       forumReady: true,
       chatReady: chatReady,
       latestNotificationId: latestNotifId,
@@ -6240,6 +6318,9 @@ struct Index {
         selectedParentCategory: this.selectedParentCategory,
         selectedTag: this.selectedTag,
         showHomeMotto: this.showHomeMotto,
+        showFeedCreatedTime: this.showFeedCreatedTime,
+        showFeedBookmarkBadge: this.showFeedBookmarkBadge,
+        showFeedTopicExcerpt: this.showFeedTopicExcerpt,
         hideMascot: this.lightweight,
         appIconArtwork: this.appIconArtwork,
         keepOpenTopics: this.keepOpenTopics,
@@ -6349,10 +6430,7 @@ struct Index {
             this.pendingNewCount = 0;
           }
           const sameBackendQuery: boolean =
-            (prevSort === 'new' && targetSort === 'new') ||
-            (prevSort === 'latest' && targetSort === 'latest' &&
-              ((prevSub === 'created' && sub === 'unanswered') ||
-                (prevSub === 'unanswered' && sub === 'created')));
+            prevSort === 'new' && targetSort === 'new' && prevSub === sub;
           if (!sameBackendQuery || this.topics.length === 0) {
             this.loadFeed(true, false, true);
           }
@@ -6727,6 +6805,10 @@ struct Index {
           showPostSignatures: this.showPostSignatures,
           playAnimatedSignatures: this.playAnimatedSignatures,
           pendingFeedNewTopicsOnly: this.pendingFeedNewTopicsOnly,
+          showFeedCreatedTime: this.showFeedCreatedTime,
+          showFeedBookmarkBadge: this.showFeedBookmarkBadge,
+          showFeedTopicExcerpt: this.showFeedTopicExcerpt,
+          enableMessageNotifications: this.enableMessageNotifications,
           lockPhonePortrait: this.lockPhonePortrait,
           floatingRefreshButton: this.floatingRefreshButton,
           verticalFloorScrubber: this.verticalFloorScrubber,
@@ -6938,6 +7020,28 @@ struct Index {
             SessionStore.savePendingFeedNewTopicsOnly(val);
             this.pendingFeedSnapshot = this.buildBaselinePendingSnapshot(this.topics);
             this.pendingNewCount = 0;
+          },
+          onToggleShowFeedCreatedTime: (val: boolean) => {
+            this.showFeedCreatedTime = val;
+            SessionStore.saveShowFeedCreatedTime(val);
+          },
+          onToggleShowFeedBookmarkBadge: (val: boolean) => {
+            this.showFeedBookmarkBadge = val;
+            SessionStore.saveShowFeedBookmarkBadge(val);
+          },
+          onToggleShowFeedTopicExcerpt: (val: boolean) => {
+            this.showFeedTopicExcerpt = val;
+            SessionStore.saveShowFeedTopicExcerpt(val);
+          },
+          onToggleEnableMessageNotifications: (val: boolean) => {
+            this.enableMessageNotifications = val;
+            SessionStore.saveEnableMessageNotifications(val);
+            this.evaluateLocalMessageNotifications();
+            if (val) {
+              HarmonyLocalNotificationBridge.requestOrOpenNotificationSettings();
+            } else {
+              this.stopBackgroundUnreadProbe();
+            }
           },
           onToggleLockPhonePortrait: (val: boolean) => {
             this.lockPhonePortrait = val;
