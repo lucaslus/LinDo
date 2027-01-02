@@ -221,6 +221,8 @@ internal data class CustomizationPreferences(
     val showFeedCreatedTime: Boolean = false,
     val showFeedBookmarkBadge: Boolean = false,
     val showFeedTopicExcerpt: Boolean = false,
+    val hideAvatars: Boolean = false,
+    val focusScrollAutoHide: Boolean = false,
     val enableMessageNotifications: Boolean = true
 )
 
@@ -262,6 +264,8 @@ internal object CommunityCustomization {
         showFeedCreatedTime: Boolean = false,
         showFeedBookmarkBadge: Boolean = false,
         showFeedTopicExcerpt: Boolean = false,
+        hideAvatars: Boolean = false,
+        focusScrollAutoHide: Boolean = false,
         enableMessageNotifications: Boolean = true
     ) {
         preferences = CustomizationPreferences(
@@ -297,6 +301,8 @@ internal object CommunityCustomization {
             showFeedCreatedTime = showFeedCreatedTime,
             showFeedBookmarkBadge = showFeedBookmarkBadge,
             showFeedTopicExcerpt = showFeedTopicExcerpt,
+            hideAvatars = hideAvatars,
+            focusScrollAutoHide = focusScrollAutoHide,
             enableMessageNotifications = enableMessageNotifications
         )
     }
@@ -527,10 +533,26 @@ internal fun FeedListDisplaySettingsSection() {
         icon = LinDoIcons.Quote,
         title = "列表显示话题摘要预览",
         checked = prefs.showFeedTopicExcerpt,
-        info = "开启后在宽松卡片列表模式下展示话题正文摘要预览（有摘要数据时生效，默认关闭）。",
-        showDivider = false
+        info = "开启后在宽松卡片列表模式下展示话题正文摘要预览（有摘要数据时生效，默认关闭）。"
     ) {
         CommunityCustomization.update(prefs.copy(showFeedTopicExcerpt = it))
+    }
+    SettingsToggleRow(
+        icon = LinDoIcons.Eye,
+        title = "专注浏览模式",
+        checked = prefs.focusScrollAutoHide,
+        info = "向下滚动列表或帖子时自动收起顶栏与底栏悬浮控件，向上滚动或回到顶部时恢复显示（默认关闭）。"
+    ) {
+        CommunityCustomization.update(prefs.copy(focusScrollAutoHide = it))
+    }
+    SettingsToggleRow(
+        icon = LinDoIcons.User,
+        title = "不加载用户头像",
+        checked = prefs.hideAvatars,
+        info = "隐藏话题列表与帖子楼层中的用户头像且不加载头像图片，省流并专注纯文本阅读（默认关闭）。",
+        showDivider = false
+    ) {
+        CommunityCustomization.update(prefs.copy(hideAvatars = it))
     }
 }
 

@@ -292,10 +292,12 @@ class MessageBusAndRichContentPolicyTest {
         assertTrue(requestedUrls.any { it.contains("period=daily") })
         assertTrue(requestedUrls.any { it.contains("period=weekly") })
 
-        // Verify 4 search sort orders including VIEWS
-        assertEquals(4, SearchSortOrder.entries.size)
+        // Verify 6 search sort orders including VIEWS, LATEST_TOPIC, and READ
+        assertEquals(6, SearchSortOrder.entries.size)
         assertEquals("views", SearchSortOrder.VIEWS.wireOrder)
         assertEquals("最多浏览", SearchSortOrder.VIEWS.labelCopy.text)
+        assertEquals("latest_topic", SearchSortOrder.LATEST_TOPIC.wireOrder)
+        assertEquals("read", SearchSortOrder.READ.wireOrder)
 
         // Verify advanced search query construction
         val q = buildAdvancedSearchQuery(

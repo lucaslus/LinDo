@@ -92,6 +92,57 @@ import org.json.JSONObject
 import kotlinx.coroutines.cancel
 
 
+@Composable
+private fun rememberVerifyLoopEgressHint(
+    modalKey: String,
+    probeEpoch: Long,
+    active: Boolean,
+    echActive: Boolean,
+    vpnLockdownYielded: Boolean
+): String? {
+    var hint by remember(modalKey, probeEpoch) { mutableStateOf<String?>(null) }
+    var probed by remember(modalKey, probeEpoch) { mutableStateOf(false) }
+    LaunchedEffect(modalKey, probeEpoch, active, echActive, vpnLockdownYielded) {
+        if (!active || probeEpoch <= 0L || echActive || vpnLockdownYielded || probed) return@LaunchedEffect
+        val hasSysProxy = runCatching {
+            do_.linux.lindo.ech.EchGatewayManager.isSystemHttpProxySet()
+        }.getOrDefault(false)
+        val proxyPair = if (hasSysProxy) {
+            runCatching {
+                do_.linux.lindo.ech.EchGatewayManager.resolveSystemHttpProxyEndpoint()
+            }.getOrNull()
+        } else {
+            null
+        }
+        if (hasSysProxy && (proxyPair == null || proxyPair.first.isBlank() || proxyPair.second <= 0)) {
+            probed = true
+            return@LaunchedEffect
+        }
+        val args = kotlinx.serialization.json.buildJsonObject {
+            put("hasSysProxy", kotlinx.serialization.json.JsonPrimitive(hasSysProxy))
+            if (proxyPair != null && proxyPair.first.isNotBlank() && proxyPair.second > 0) {
+                put("proxyHost", kotlinx.serialization.json.JsonPrimitive(proxyPair.first))
+                put("proxyPort", kotlinx.serialization.json.JsonPrimitive(proxyPair.second))
+            }
+        }
+        val diagnosed = do_.linux.lindo.core.NativeLindoCoreBridge
+            .invokeAsync("diagnose_verify_loop_egress", args)
+            .getOrNull()
+        probed = true
+        val resolved = (diagnosed as? kotlinx.serialization.json.JsonObject)
+            ?.get("hintZh")
+            ?.let { it as? kotlinx.serialization.json.JsonPrimitive }
+            ?.takeIf { it.isString }
+            ?.content
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (resolved != null) {
+            hint = resolved
+        }
+    }
+    return hint
+}
+
 internal fun applyModalWebViewTheme(view: WebView, backgroundArgb: Int, isDark: Boolean) {
     runCatching { view.setBackgroundColor(backgroundArgb) }
     runCatching {
@@ -596,6 +647,14 @@ internal fun AndroidWebLoginModal(
             val showWidgetBlocked = isVerificationOrLogin && challengeWidgetBlocked
             val showChallengeLoop = isVerificationOrLogin && challengeLooping
             val curEchMode = do_.linux.lindo.core.network.EchRoutingPolicy.mode
+            val loopEgressHint = rememberVerifyLoopEgressHint(
+                modalKey = initialUrl,
+                probeEpoch = firstChallengeAtMs,
+                active = showChallengeLoop && !showWidgetBlocked && pageError == null && proxyOrVpnPresent &&
+                    curEchMode != do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT,
+                echActive = echSnap.active,
+                vpnLockdownYielded = echSnap.vpnLockdownYielded
+            )
             val coreRescue = if ((showWidgetBlocked || showChallengeLoop) && pageError == null) {
                 do_.linux.lindo.core.network.decideRescueBannerFromCore(
                     reason = if (showChallengeLoop && !showWidgetBlocked) "challenge_loop" else "widget_blocked",
@@ -629,7 +688,8 @@ internal fun AndroidWebLoginModal(
                 } else {
                     AndroidVerificationEnginePolicy.describeChallengeLooping(
                         canSwitchForceDirect = false,
-                        vpnLockdownYielded = echSnap.vpnLockdownYielded
+                        vpnLockdownYielded = echSnap.vpnLockdownYielded,
+                        egressHint = loopEgressHint
                     )
                 }
             } else null

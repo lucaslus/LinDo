@@ -168,6 +168,7 @@ internal fun GlobalSearchResultRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val canInspectAuthor = onInspectUser != null && item.username.isNotBlank()
+                val hideAvatars = CommunityCustomization.preferences.hideAvatars
                 Row(
                     modifier = if (canInspectAuthor) {
                         Modifier
@@ -181,7 +182,8 @@ internal fun GlobalSearchResultRow(
                 ) {
                     if (avatarOverride != null) {
                         avatarOverride()
-                    } else {
+                        Spacer(modifier = Modifier.width(8.dp))
+                    } else if (!hideAvatars) {
                         SmartAvatar(
                             username = item.username.ifBlank { "L" },
                             avatarTemplate = item.avatarTemplate,
@@ -191,8 +193,8 @@ internal fun GlobalSearchResultRow(
                             size = 26.dp,
                             enableAnimations = false
                         )
+                        Spacer(modifier = Modifier.width(8.dp))
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
                     if (item.username.isNotBlank()) {
                         Text(
                             text = item.username,
@@ -1168,13 +1170,14 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
 
-                // 排序切换栏（仅综合模式显示：相关性 / 最新发帖 / 最多获赞 / 最多浏览）
+                // 排序切换栏（仅综合模式显示：相关性 / 最新发帖 / 最新话题 / 最多获赞 / 最多浏览 / 最近阅读）
                 if (searchScope == GlobalSearchScope.ALL) {
                     val sortOrders = SearchSortOrder.entries
                     LinDoSectionTabs(
                         labels = sortOrders.map { it.labelCopy.text },
                         selectedIndex = sortOrder.ordinal,
-                        fontSize = 13.4.sp
+                        fontSize = 13.4.sp,
+                        spacing = 14.dp
                     ) { idx ->
                         val nextOrd = sortOrders.getOrNull(idx) ?: SearchSortOrder.RELEVANCE
                         if (sortOrder != nextOrd) {

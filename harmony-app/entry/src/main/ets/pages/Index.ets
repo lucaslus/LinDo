@@ -88,7 +88,9 @@ import {
 import { PinnedTopicEntry, PinnedTopicsStore } from '../core/site/PinnedTopicsStore';
 import {
   AppearanceMode,
+  FOCUS_SCROLL_AUTO_HIDE_KEY,
   HEAVY_EFFECTS_ENABLED_KEY,
+  HIDE_AVATARS_ENABLED_KEY,
   LIGHTWEIGHT_STYLE_KEY,
   BrandThemeKey,
   ColorSchemePreset,
@@ -263,6 +265,9 @@ struct Index {
   @State private showFeedCreatedTime: boolean = false;
   @State private showFeedBookmarkBadge: boolean = false;
   @State private showFeedTopicExcerpt: boolean = false;
+  @State private hideAvatars: boolean = false;
+  @State private focusScrollAutoHide: boolean = false;
+  @State private homeFocusChromeVisible: boolean = true;
   @State private enableMessageNotifications: boolean = true;
   @State private navOrderCsv: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   @State private parsedNavOrder: NavigationItemKey[] = parseNavOrder('HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE');
@@ -1780,6 +1785,9 @@ struct Index {
     if (this.showPinnedTopicsSheet || this.communityDirectoryMode !== 'none') {
       return false;
     }
+    if (this.focusScrollAutoHide && this.activeTab === 'home' && !this.homeFocusChromeVisible && this.topics.length > 0) {
+      return false;
+    }
     return true;
   }
 
@@ -2087,6 +2095,11 @@ struct Index {
     this.showFeedCreatedTime = snap.showFeedCreatedTime;
     this.showFeedBookmarkBadge = snap.showFeedBookmarkBadge;
     this.showFeedTopicExcerpt = snap.showFeedTopicExcerpt;
+    this.hideAvatars = snap.hideAvatars;
+    this.focusScrollAutoHide = snap.focusScrollAutoHide;
+    this.homeFocusChromeVisible = true;
+    AppStorage.setOrCreate<boolean>(HIDE_AVATARS_ENABLED_KEY, snap.hideAvatars);
+    AppStorage.setOrCreate<boolean>(FOCUS_SCROLL_AUTO_HIDE_KEY, snap.focusScrollAutoHide);
     this.enableMessageNotifications = snap.enableMessageNotifications;
     EntryAbility.syncPreferredOrientation(snap.lockPhonePortrait);
     this.navOrderCsv = snap.navOrder;
@@ -6353,6 +6366,11 @@ struct Index {
         networkTestRunning: this.networkTestRunning,
         networkTestResult: this.networkTestResult,
         pinnedTopicCount: this.pinnedTopics.length,
+        onFocusChromeVisibleChange: (visible: boolean) => {
+          if (this.homeFocusChromeVisible !== visible) {
+            this.homeFocusChromeVisible = visible;
+          }
+        },
         activeAnnouncement: this.activeAnnouncement,
         onOpenAnnouncementTopic: (tid: number) => {
           if (tid > 0) {
@@ -6808,6 +6826,8 @@ struct Index {
           showFeedCreatedTime: this.showFeedCreatedTime,
           showFeedBookmarkBadge: this.showFeedBookmarkBadge,
           showFeedTopicExcerpt: this.showFeedTopicExcerpt,
+          hideAvatars: this.hideAvatars,
+          focusScrollAutoHide: this.focusScrollAutoHide,
           enableMessageNotifications: this.enableMessageNotifications,
           lockPhonePortrait: this.lockPhonePortrait,
           floatingRefreshButton: this.floatingRefreshButton,
@@ -7032,6 +7052,17 @@ struct Index {
           onToggleShowFeedTopicExcerpt: (val: boolean) => {
             this.showFeedTopicExcerpt = val;
             SessionStore.saveShowFeedTopicExcerpt(val);
+          },
+          onToggleHideAvatars: (val: boolean) => {
+            this.hideAvatars = val;
+            AppStorage.setOrCreate<boolean>(HIDE_AVATARS_ENABLED_KEY, val);
+            SessionStore.saveHideAvatars(val);
+          },
+          onToggleFocusScrollAutoHide: (val: boolean) => {
+            this.focusScrollAutoHide = val;
+            this.homeFocusChromeVisible = true;
+            AppStorage.setOrCreate<boolean>(FOCUS_SCROLL_AUTO_HIDE_KEY, val);
+            SessionStore.saveFocusScrollAutoHide(val);
           },
           onToggleEnableMessageNotifications: (val: boolean) => {
             this.enableMessageNotifications = val;

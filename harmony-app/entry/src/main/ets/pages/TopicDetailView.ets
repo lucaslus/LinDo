@@ -44,6 +44,7 @@ import { TopicLastViewedFloorStore } from '../core/site/TopicLastViewedFloorStor
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
 import {
   DEFAULT_LIGHT_PALETTE,
+  FOCUS_SCROLL_AUTO_HIDE_KEY,
   formatCompactNumber,
   LinDoPalette,
   resolveOfficialCategoryVisual,
@@ -336,6 +337,7 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private inspectedBadge: GrantedBadgeItem | null = null;
   @State @Watch('syncPostDataSource') private immersiveReaderActive: boolean = false;
   @State private immersiveChromeVisible: boolean = true;
+  @StorageProp(FOCUS_SCROLL_AUTO_HIDE_KEY) @Watch('onFocusAutoHideChanged') private focusScrollAutoHide: boolean = false;
   @State @Watch('syncPostDataSource') private inlineExpandedPostIds: number[] = [];
   private userInlineExpandedIds: Set<number> = new Set<number>();
   private prevPostNumberByNumber: Map<number, number> = new Map<number, number>();
@@ -343,6 +345,13 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private showTopicExportSheet: boolean = false;
   private wasFeedCollapsedBeforeImmersive: boolean = false;
   private immersiveScrollAccumVp: number = 0;
+
+  private onFocusAutoHideChanged(): void {
+    this.immersiveScrollAccumVp = 0;
+    if (!this.focusScrollAutoHide && !this.immersiveReaderActive) {
+      this.immersiveChromeVisible = true;
+    }
+  }
   private listScrolling: boolean = false;
   @State private measuredPaneWidthVp: number = 0;
   @State private measuredPaneHeightVp: number = 0;
@@ -1672,6 +1681,8 @@ export struct TopicDetailView {
       this.aiSummaryLoading = false;
       this.inlineExpandedPostIds = [];
       this.userInlineExpandedIds.clear();
+      this.immersiveChromeVisible = true;
+      this.immersiveScrollAccumVp = 0;
       this.setImmersiveReaderActive(newId > 0 && this.defaultImmersiveReader);
       this.showImmersiveTypographySheet = false;
       this.showTopicExportSheet = false;
@@ -4563,7 +4574,7 @@ export struct TopicDetailView {
               }
             })
             .onScrollFrameBegin((offset: number, _state: ScrollState) => {
-              if (this.immersiveReaderActive && Math.abs(offset) > 0.5) {
+              if ((this.immersiveReaderActive || this.focusScrollAutoHide) && Math.abs(offset) > 0.5) {
                 if ((offset > 0 && this.immersiveScrollAccumVp < 0) || (offset < 0 && this.immersiveScrollAccumVp > 0)) {
                   this.immersiveScrollAccumVp = 0;
                 }
@@ -4584,7 +4595,7 @@ export struct TopicDetailView {
               }
               this.markUserScrolled();
               this.firstVisibleIdx = firstIdx;
-              if (this.immersiveReaderActive && firstIdx === 0 && !this.immersiveChromeVisible) {
+              if ((this.immersiveReaderActive || this.focusScrollAutoHide) && firstIdx === 0 && !this.immersiveChromeVisible) {
                 this.immersiveChromeVisible = true;
               }
               const curEarlierLen: number = this.earlierUnloadedIds().length;
@@ -5195,6 +5206,17 @@ export struct TopicDetailView {
           }
           .width('100%')
           .id('reader_top_toolbar')
+          .visibility(
+            this.focusScrollAutoHide &&
+              this.detail !== null &&
+              this.errorMessage.length === 0 &&
+              !this.immersiveReaderActive &&
+              !this.immersiveChromeVisible &&
+              !this.showSecondaryStrip &&
+              !this.showSearchStrip
+              ? Visibility.None
+              : Visibility.Visible
+          )
           .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
             const h: number = Number(newS.height);
             if (Number.isFinite(h) && h > 0 && Math.abs(h - this.measuredTopBarHeightVp) > 1.5) {
@@ -5481,7 +5503,7 @@ export struct TopicDetailView {
             }
           }
           .alignItems(HorizontalAlign.End)
-          .visibility(this.immersiveReaderActive && !this.immersiveChromeVisible ? Visibility.None : Visibility.Visible)
+          .visibility((this.immersiveReaderActive || this.focusScrollAutoHide) && !this.immersiveChromeVisible ? Visibility.None : Visibility.Visible)
           .margin({ right: 12, bottom: this.controlsBottomVp() })
           .id('reader_action_group')
           .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {

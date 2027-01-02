@@ -50,6 +50,9 @@ export interface SiteWindowRescueEvent {
   vpnYielded?: boolean;
   proxyOrVpnActive?: boolean;
   tunActive?: boolean;
+  dualStackSplit?: boolean;
+  crossRouteSplit?: boolean;
+  egressHint?: string | null;
 }
 
 export type ThemeStylePref = "standard" | "lightweight";
@@ -79,6 +82,8 @@ export interface UserPreferences {
   showFeedCreatedTime?: boolean;
   showFeedBookmarkBadge?: boolean;
   showFeedTopicExcerpt?: boolean;
+  hideAvatars?: boolean;
+  focusScrollAutoHide?: boolean;
   enableMessageNotifications?: boolean;
   compactAdjacentReplyQuote?: boolean;
   flatPostStreamLayout?: boolean;
@@ -239,6 +244,7 @@ export interface NetworkPathProbeSummary {
   challengeOk: boolean;
   challengeRttMs?: number | null;
   challengeColo?: string | null;
+  challengeLoc?: string | null;
   challengeErr?: string | null;
   challengeTlsReset: boolean;
   githubOk: boolean;
@@ -246,6 +252,7 @@ export interface NetworkPathProbeSummary {
   egressIpMatch?: boolean | null;
   dualStackMismatch: boolean;
   coloMatch?: boolean | null;
+  sameColoDualStack?: boolean;
   rawEgressSplitOrBlocked?: boolean;
   coRouteHealed?: boolean;
 }
@@ -262,6 +269,9 @@ export interface NetworkModeRecommendation {
   actionLabelZh: string;
   restartRequired: boolean;
   needsProxyGlobalRule: boolean;
+  needsProxyIpv4Only?: boolean;
+  sameColoDualStack?: boolean;
+  dualStackSplitDetected?: boolean;
   coRouteHealed?: boolean;
   rawEgressSplitOrBlocked?: boolean;
   egressSplitDetected: boolean;

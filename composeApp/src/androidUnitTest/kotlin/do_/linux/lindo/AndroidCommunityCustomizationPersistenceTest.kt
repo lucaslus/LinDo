@@ -144,7 +144,9 @@ class AndroidCommunityCustomizationPersistenceTest {
             pendingFeedNewTopicsOnly = true,
             colorSchemePreset = LinDoColorSchemePreset.LINUXDO_WEB,
             quickImmersiveReader = false,
-            defaultImmersiveReader = true
+            defaultImmersiveReader = true,
+            hideAvatars = true,
+            focusScrollAutoHide = true
         )
 
         persistAndroidCommunityCustomization(prefs, persistedInput)
@@ -169,6 +171,8 @@ class AndroidCommunityCustomizationPersistenceTest {
         assertEquals("linuxdo_web", prefs.getString("ui_color_scheme_preset", null))
         assertEquals(false, prefs.getBoolean("ui_quick_immersive_reader", true))
         assertEquals(true, prefs.getBoolean("ui_default_immersive_reader", false))
+        assertEquals(true, prefs.getBoolean("ui_hide_avatars", false))
+        assertEquals(true, prefs.getBoolean("ui_focus_scroll_auto_hide", false))
 
         // Reset in-memory state to defaults, then verify restore normalizes retired mobile flags
         CommunityCustomization.restore(false, false, null, false, true, null, false)

@@ -675,22 +675,58 @@ pub fn recommend_network_mode(input: &Value) -> Value {
         .unwrap_or("")
         .trim()
         .to_ascii_uppercase();
+    let s_chl_loc = system
+        .get("challengeLoc")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_ascii_uppercase();
+    let s_colo_match = system.get("coloMatch").and_then(Value::as_bool).or_else(|| {
+        let fc = system.get("forumColo").and_then(Value::as_str)?.trim();
+        let cc = system.get("challengeColo").and_then(Value::as_str)?.trim();
+        (!fc.is_empty() && !cc.is_empty()).then(|| fc.eq_ignore_ascii_case(cc))
+    });
     let s_github_ok = system.get("githubOk").and_then(Value::as_bool).unwrap_or(false);
+    let verify_loop_detected = input
+        .get("verifyLoopDetected")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let co_route_eligible = ech_supported && (has_proxy_or_vpn || upstream_fake_ip);
     let s_co_route_healed = co_route_eligible
         && system
             .get("coRouteHealed")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+    let s_same_colo_dual_stack = system
+        .get("sameColoDualStack")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| {
+            s_both_ok
+                && s_dual_stack
+                && s_colo_match == Some(true)
+                && !s_loc.is_empty()
+                && !s_chl_loc.is_empty()
+                && s_loc == s_chl_loc
+        });
     let s_raw_split_or_blocked = system
         .get("rawEgressSplitOrBlocked")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let s_egress_split = (!s_co_route_healed && s_raw_split_or_blocked && s_both_ok)
-        || (!s_co_route_healed && s_both_ok && (s_ip_match == Some(false) || s_dual_stack));
-    let s_consistent = s_both_ok && !s_egress_split;
+    let s_dual_stack_loop_blocked =
+        !s_co_route_healed && s_same_colo_dual_stack && verify_loop_detected;
+    let s_true_cross_route_split = (!s_co_route_healed
+        && s_raw_split_or_blocked
+        && s_both_ok
+        && !s_same_colo_dual_stack)
+        || (!s_co_route_healed
+            && s_both_ok
+            && ((!s_dual_stack && s_ip_match == Some(false))
+                || (s_dual_stack && !s_same_colo_dual_stack)));
+    let s_egress_split = s_true_cross_route_split;
+    let s_consistent = s_both_ok && !s_egress_split && !s_dual_stack_loop_blocked;
 
     let win_gateway_restart_for_co_route = is_windows && windows_pinned_port == 0 && s_co_route_healed;
+    let needs_proxy_ipv4_only = s_dual_stack_loop_blocked;
 
     let (recommended_mode, confidence, reason_code, title_zh, detail_zh, needs_proxy_global_rule) =
         if s_co_route_healed {
@@ -709,6 +745,15 @@ pub fn recommend_network_mode(input: &Value) -> Value {
                     "推荐：代理优先（已自动对齐验证码出口）"
                 },
                 detail,
+                false,
+            )
+        } else if s_dual_stack_loop_blocked {
+            (
+                "smart_auto",
+                "high",
+                "proxy_dual_stack_verify_loop",
+                "推荐：代理优先（并在代理中关闭 IPv6）",
+                "检测到当前同一代理节点下 linux.do 走 IPv4、challenges.cloudflare.com 走 IPv6，且触发了重复验证（切换全局模式无效）。请在代理软件中关闭 IPv6（如 ipv6: false / ipv4_only）或更换纯 IPv4 节点。",
                 false,
             )
         } else if s_consistent && !has_proxy_or_vpn && !s_loc.is_empty() && s_loc != "CN" {
@@ -832,7 +877,10 @@ pub fn recommend_network_mode(input: &Value) -> Value {
         "recommendedMode": recommended_mode,
         "recommendedLabel": mode_label,
         "currentMode": current_mode,
-        "alreadyOptimal": recommended_mode == current_mode && !needs_proxy_global_rule && !restart_required,
+        "alreadyOptimal": recommended_mode == current_mode
+            && !needs_proxy_global_rule
+            && !needs_proxy_ipv4_only
+            && !restart_required,
         "confidence": confidence,
         "reasonCode": reason_code,
         "titleZh": title_zh,
@@ -840,10 +888,13 @@ pub fn recommend_network_mode(input: &Value) -> Value {
         "actionLabelZh": action_label_zh,
         "restartRequired": restart_required,
         "needsProxyGlobalRule": needs_proxy_global_rule,
+        "needsProxyIpv4Only": needs_proxy_ipv4_only,
+        "sameColoDualStack": s_same_colo_dual_stack,
+        "dualStackSplitDetected": s_dual_stack_loop_blocked,
         "coRouteHealed": s_co_route_healed,
         "rawEgressSplitOrBlocked": s_raw_split_or_blocked,
         "egressSplitDetected": !s_co_route_healed
-            && (s_egress_split || (!s_consistent && d_both_ok && (d_ip_match == Some(false) || d_dual_stack))),
+            && (s_egress_split || (!s_consistent && !s_dual_stack_loop_blocked && d_both_ok && (d_ip_match == Some(false) || d_dual_stack))),
         "tlsResetDetected": d_tls_reset || s_tls_reset,
         "directEch": direct,
         "systemRoute": system

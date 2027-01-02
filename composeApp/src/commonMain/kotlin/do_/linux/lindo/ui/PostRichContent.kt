@@ -2,6 +2,8 @@ package do_.linux.lindo.ui
 
 import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.theme.*
+import do_.linux.lindo.ui.components.PostCodeBlockBase64Section
+import do_.linux.lindo.ui.components.PostRichRunsBase64Section
 import do_.linux.lindo.core.links.resolveFeature
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloat
@@ -48,6 +50,7 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -66,6 +69,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.PointerIcon
+import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -73,6 +77,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.*
@@ -323,6 +328,39 @@ internal val LocalOnJumpToFloorNumber = compositionLocalOf<((Int) -> Unit)?> { n
 private val isAndroidSelectionRuntime: Boolean =
     System.getProperty("java.vm.name")?.contains("Dalvik", ignoreCase = true) == true
 
+/**
+ * Isolates a subwindow (`Dialog` / `Popup`) from any ancestor `SelectionContainer` / `FloorSelectionHost`.
+ *
+ * Compose `Dialog` and `Popup` create a separate window `LayoutNode` root while inheriting all parent
+ * `CompositionLocal`s — including `LocalSelectionRegistrar`. Clearing `LocalSelectionRegistrar` via
+ * `DisableSelection` and resetting floor-host locals at the subwindow boundary prevents `Text` nodes inside
+ * the subwindow from subscribing to the parent window's `SelectionManager` (`IllegalArgumentException:
+ * layouts are not part of the same hierarchy`). Subwindows that need selectable body text declare their own
+ * local `SelectionContainer` inside their own window hierarchy.
+ */
+@Composable
+internal fun IsolateSubwindowSelection(
+    clearParentFloorSelectionOnOpen: Boolean = false,
+    content: @Composable () -> Unit
+) {
+    val parentSelectionOwner = LocalActiveSelectionOwner.current
+    if (clearParentFloorSelectionOnOpen && parentSelectionOwner != null) {
+        LaunchedEffect(parentSelectionOwner) {
+            if (parentSelectionOwner.value != null) {
+                parentSelectionOwner.value = null
+            }
+        }
+    }
+    DisableSelection {
+        CompositionLocalProvider(
+            LocalInsideFloorSelectionHost provides false,
+            LocalActiveSelectionOwner provides null,
+            LocalOnQuoteSelectedText provides null,
+            content = content
+        )
+    }
+}
+
 private object NoOpQuoteTextToolbar : TextToolbar {
     override val status: TextToolbarStatus = TextToolbarStatus.Hidden
     override fun showMenu(
@@ -388,12 +426,18 @@ private fun extractMultiBlockFloorSelection(
             val startBox = runCatching { selectable.getBoundingBox(lo.coerceAtMost((raw.length - 1).coerceAtLeast(0))) }.getOrNull()
             val endBox = runCatching { selectable.getBoundingBox(endChar) }.getOrNull()
             if (startBox != null && endBox != null) {
-                val tl = hostCoords.localPositionOf(childCoords, Offset(minOf(startBox.left, endBox.left), minOf(startBox.top, endBox.top)))
-                val br = hostCoords.localPositionOf(childCoords, Offset(maxOf(startBox.right, endBox.right), maxOf(startBox.bottom, endBox.bottom)))
-                minLeft = minOf(minLeft, tl.x, br.x)
-                maxRight = maxOf(maxRight, tl.x, br.x)
-                minTop = minOf(minTop, tl.y, br.y)
-                maxBottom = maxOf(maxBottom, tl.y, br.y)
+                val boundsInHost = runCatching {
+                    val tl = hostCoords.localPositionOf(childCoords, Offset(minOf(startBox.left, endBox.left), minOf(startBox.top, endBox.top)))
+                    val br = hostCoords.localPositionOf(childCoords, Offset(maxOf(startBox.right, endBox.right), maxOf(startBox.bottom, endBox.bottom)))
+                    tl to br
+                }.getOrNull()
+                if (boundsInHost != null) {
+                    val (tl, br) = boundsInHost
+                    minLeft = minOf(minLeft, tl.x, br.x)
+                    maxRight = maxOf(maxRight, tl.x, br.x)
+                    minTop = minOf(minTop, tl.y, br.y)
+                    maxBottom = maxOf(maxBottom, tl.y, br.y)
+                }
             }
         }
     }
@@ -419,12 +463,15 @@ private fun FloorSelectionHost(
     val palette = LocalPalette.current
     val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val ownerToken = remember { Any() }
     val activeOwner = LocalActiveSelectionOwner.current
     var selection by remember {
         mutableStateOf<androidx.compose.foundation.text.selection.Selection?>(null)
     }
     var isPointerPressed by remember(ownerToken) { mutableStateOf(false) }
+    var lastPointerWasTouch by remember(ownerToken) { mutableStateOf(isAndroidSelectionRuntime) }
+    var descendantHasFocus by remember(ownerToken) { mutableStateOf(false) }
     var hostCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var hostWidthPx by remember { mutableIntStateOf(0) }
     var pillWidthPx by remember { mutableIntStateOf(with(density) { 168.dp.roundToPx() }) }
@@ -456,14 +503,15 @@ private fun FloorSelectionHost(
     }
     val activeSelectedText = extracted?.text
 
-    val pillAnchorOffset = remember(extracted, hostCoords, hostWidthPx, pillWidthPx, density) {
+    val pillAnchorOffset = remember(extracted, hostCoords, hostWidthPx, pillWidthPx, density, lastPointerWasTouch) {
         val sel = extracted ?: return@remember IntOffset.Zero
         val pillHeightPx = with(density) { 40.dp.toPx() }
         val aboveGapPx = with(density) { 10.dp.toPx() }
-        val belowHandleSafeGapPx = with(density) { if (isAndroidSelectionRuntime) 32.dp.toPx() else 8.dp.toPx() }
+        val belowHandleSafeGapPx = with(density) { if (isAndroidSelectionRuntime || lastPointerWasTouch) 32.dp.toPx() else 8.dp.toPx() }
         val safeTopWindowPx = with(density) { 96.dp.toPx() }
-        val minTopInWindow = hostCoords?.takeIf { it.isAttached }?.localToWindow(Offset(0f, sel.minTopPx))?.y
-            ?: sel.minTopPx
+        val minTopInWindow = runCatching {
+            hostCoords?.takeIf { it.isAttached }?.localToWindow(Offset(0f, sel.minTopPx))?.y
+        }.getOrNull() ?: sel.minTopPx
         val yPx = if (minTopInWindow - pillHeightPx - aboveGapPx >= safeTopWindowPx) {
             (sel.minTopPx - pillHeightPx - aboveGapPx).roundToInt()
         } else {
@@ -484,7 +532,18 @@ private fun FloorSelectionHost(
                     awaitPointerEventScope {
                         while (true) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
-                            isPointerPressed = ev.changes.any { it.pressed }
+                            val anyPressed = ev.changes.any { it.pressed }
+                            if (anyPressed) {
+                                lastPointerWasTouch = ev.changes.any { it.type == PointerType.Touch }
+                            }
+                            if (anyPressed && !isPointerPressed && selection == null && descendantHasFocus) {
+                                // Clear descendant button focus before SelectionManager begins a new selection;
+                                // otherwise SelectionManager sits in ActiveParent (hasFocus=true) and its own
+                                // focusRequester.requestFocus() during startSelection briefly passes through Inactive,
+                                // triggering SelectionManager.onFocusChanged -> onRelease() and wiping the selection.
+                                focusManager.clearFocus()
+                            }
+                            isPointerPressed = anyPressed
                         }
                     }
                 }
@@ -507,10 +566,16 @@ private fun FloorSelectionHost(
             ) {
                 registrarRef[0] = androidx.compose.foundation.text.selection.LocalSelectionRegistrar.current
                     as? androidx.compose.foundation.text.selection.SelectionRegistrarImpl
-                content()
+                Box(
+                    modifier = Modifier.onFocusChanged { descendantHasFocus = it.hasFocus },
+                    propagateMinConstraints = true
+                ) {
+                    content()
+                }
             }
 
             if (activeSelectedText != null && !isPointerPressed && latestQuoteAction != null) {
+                IsolateSubwindowSelection {
                 Popup(
                     alignment = Alignment.TopStart,
                     offset = pillAnchorOffset,
@@ -598,6 +663,7 @@ private fun FloorSelectionHost(
                         }
                     }
                 }
+                }
             }
         }
     }
@@ -626,12 +692,15 @@ private fun SelectablePostText(
     val palette = LocalPalette.current
     val clipboard = LocalClipboardManager.current
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
     val ownerToken = remember { Any() }
     val activeOwner = LocalActiveSelectionOwner.current
     var selection by remember(text) {
         mutableStateOf<androidx.compose.foundation.text.selection.Selection?>(null)
     }
     var isPointerPressed by remember(ownerToken) { mutableStateOf(false) }
+    var lastPointerWasTouch by remember(ownerToken) { mutableStateOf(isAndroidSelectionRuntime) }
+    var descendantHasFocus by remember(ownerToken) { mutableStateOf(false) }
     val latestCallback by rememberUpdatedState(onSelectionChange)
     val latestQuoteAction by rememberUpdatedState(onQuoteAction)
     LaunchedEffect(activeOwner?.value) {
@@ -657,12 +726,12 @@ private fun SelectablePostText(
         text.substring(start, end).takeIf { it.isNotBlank() }
     }
 
-    val pillAnchorOffset = remember(selection, textLayoutResult, density, text) {
+    val pillAnchorOffset = remember(selection, textLayoutResult, density, text, lastPointerWasTouch) {
         val sel = selection
         val layout = textLayoutResult
         val pillHalfWidthPx = with(density) { 84.dp.toPx() }
         val pillHeightPx = with(density) { 40.dp.toPx() }
-        val verticalGapPx = with(density) { 6.dp.toPx() }
+        val verticalGapPx = with(density) { if (isAndroidSelectionRuntime || lastPointerWasTouch) 32.dp.toPx() else 6.dp.toPx() }
         if (sel != null && layout != null && text.isNotEmpty()) {
             val maxIdx = (text.length - 1).coerceAtLeast(0)
             val minOff = minOf(sel.start.offset, sel.end.offset).coerceIn(0, maxIdx)
@@ -673,7 +742,7 @@ private fun SelectablePostText(
                 val topPx = minOf(startBox.top, endBox.top)
                 val bottomPx = maxOf(startBox.bottom, endBox.bottom)
                 val centerX = ((startBox.left + endBox.right) * 0.5f).coerceAtLeast(0f)
-                val yPx = if (isAndroidSelectionRuntime || topPx < pillHeightPx + 2f) {
+                val yPx = if (isAndroidSelectionRuntime || lastPointerWasTouch || topPx < pillHeightPx + 2f) {
                     (bottomPx + verticalGapPx).roundToInt()
                 } else {
                     (topPx - pillHeightPx - verticalGapPx).roundToInt()
@@ -692,7 +761,14 @@ private fun SelectablePostText(
             awaitPointerEventScope {
                 while (true) {
                     val ev = awaitPointerEvent(PointerEventPass.Initial)
-                    isPointerPressed = ev.changes.any { it.pressed }
+                    val anyPressed = ev.changes.any { it.pressed }
+                    if (anyPressed) {
+                        lastPointerWasTouch = ev.changes.any { it.type == PointerType.Touch }
+                    }
+                    if (anyPressed && !isPointerPressed && selection == null && descendantHasFocus) {
+                        focusManager.clearFocus()
+                    }
+                    isPointerPressed = anyPressed
                 }
             }
         }
@@ -719,11 +795,18 @@ private fun SelectablePostText(
                         latestCallback?.invoke(null)
                     }
                 }
-            },
-            children = content
-        )
+            }
+        ) {
+            Box(
+                modifier = Modifier.onFocusChanged { descendantHasFocus = it.hasFocus },
+                propagateMinConstraints = true
+            ) {
+                content()
+            }
+        }
 
         if (activeSelectedText != null && !isPointerPressed && latestQuoteAction != null) {
+            IsolateSubwindowSelection {
             Popup(
                 alignment = Alignment.TopStart,
                 offset = pillAnchorOffset,
@@ -809,6 +892,7 @@ private fun SelectablePostText(
                         )
                     }
                 }
+            }
             }
         }
     }
@@ -917,7 +1001,10 @@ private fun PostRichContentBody(
                         onOpenLink = onOpenLink
                     )
                 } else {
-                    RichPostText(node.rich, palette, onOpenLink, onSelectionChange = onSelectionChange)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        RichPostText(node.rich, palette, onOpenLink, onSelectionChange = onSelectionChange)
+                        PostRichRunsBase64Section(node.rich, palette, onOpenLink)
+                    }
                 }
             }
             is PostBlockNode.Heading -> {
@@ -1194,6 +1281,7 @@ private fun PostRichContentBody(
                             modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp)
                         )
                     }
+                    PostCodeBlockBase64Section(node.code, palette, onOpenLink)
                 }
             }
             is PostBlockNode.BulletList -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2657,6 +2745,7 @@ internal fun PostImageLightboxDialog(
     val backdropAlpha = (0.92f * (1f - (dismissDragY / 720f).coerceIn(0f, 0.7f))).coerceIn(0.28f, 0.92f)
     val isLightweight = LocalPalette.current.isLightweight
 
+    IsolateSubwindowSelection(clearParentFloorSelectionOnOpen = true) {
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(
@@ -2930,6 +3019,7 @@ internal fun PostImageLightboxDialog(
                 }
             }
         }
+    }
     }
 }
 

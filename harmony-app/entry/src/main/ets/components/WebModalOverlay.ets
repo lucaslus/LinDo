@@ -16,6 +16,7 @@ import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { DiscourseClient } from '../core/network/DiscourseClient';
+import { DiscourseCallResult, LindoDiscourseClient } from '../core/network/LindoDiscourseClient';
 import { EchGatewayBridge, EchStatusSnapshot } from '../core/network/EchGatewayBridge';
 import { HarmonyLindoWebViewHost } from '../core/network/HarmonyLindoWebViewHost';
 import { HarmonyRustSync } from '../core/network/LindoCoreSyncDispatcher';
@@ -24,13 +25,16 @@ import {
   BridgeHttpResponse,
   CHALLENGE_LOOP_MIN_ELAPSED_MS,
   CHALLENGE_LOOP_MIN_RESPONSES,
+  ParsedProxyEndpoint,
   canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
   decideLoginChallengePivot,
+  describeChallengeLoopingHint,
   describeChallengeWidgetSubresourceBlocked,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
   isVerificationChallengeLooping,
+  parseProxyHostPort,
   resolveModalPostChallengeReturnUrl,
   shouldEnableModalLinuxDoChallengeProtection,
   shouldNavigateBackInsideModal
@@ -113,6 +117,9 @@ export struct WebModalOverlay {
   private settleRtRotated: boolean = false;
   private settleTimerId: number = -1;
   @State private challengeLooping: boolean = false;
+  @State private loopEgressHint: string = '';
+  private loopEgressProbed: boolean = false;
+  private loopEgressCancelFn: (() => void) | null = null;
   @State private rescueBannerDismissed: boolean = false;
   @State private showVerifyFaqDialog: boolean = false;
   @State private transitionMaskMessage: string = '';
@@ -154,6 +161,8 @@ export struct WebModalOverlay {
     this.navEpoch = 0;
     this.firstChallengeAtMs = 0;
     this.challengeLooping = false;
+    this.loopEgressHint = '';
+    this.loopEgressProbed = false;
     this.transitionMaskMessage = '';
     this.alreadyPivotedToChallenge = false;
     this.pivotedFromUrl = '';
@@ -185,6 +194,7 @@ export struct WebModalOverlay {
 
   aboutToDisappear(): void {
     this.clearChallengeLoopTimer();
+    this.cancelInFlightLoopEgressDiagnosis();
     const visibleMs: number = this.openedAtMs > 0 ? Math.max(0, Date.now() - this.openedAtMs) : 0;
     if (this.mode === 'login') {
       DiagnosticLogger.info(
@@ -412,6 +422,7 @@ export struct WebModalOverlay {
     if (isVerificationChallengeLooping(this.challengeCount, elapsedMs)) {
       this.challengeLooping = true;
       this.clearChallengeLoopTimer();
+      this.triggerVerifyLoopEgressDiagnosis();
       return;
     }
     if (this.challengeCount >= CHALLENGE_LOOP_MIN_RESPONSES && this.challengeLoopTimerId < 0) {
@@ -420,9 +431,95 @@ export struct WebModalOverlay {
         this.challengeLoopTimerId = -1;
         if (!this.disposed && !this.completed && this.challengeCount >= CHALLENGE_LOOP_MIN_RESPONSES) {
           this.challengeLooping = true;
+          this.triggerVerifyLoopEgressDiagnosis();
         }
       }, remainMs);
     }
+  }
+
+  private cancelInFlightLoopEgressDiagnosis(): void {
+    const cancelFn: (() => void) | null = this.loopEgressCancelFn;
+    this.loopEgressCancelFn = null;
+    if (cancelFn !== null) {
+      try {
+        cancelFn();
+      } catch (_err) {
+        // ignore
+      }
+    }
+  }
+
+  private resetLoopEgressDiagnosisState(): void {
+    this.cancelInFlightLoopEgressDiagnosis();
+    this.loopEgressHint = '';
+    this.loopEgressProbed = false;
+  }
+
+  private triggerVerifyLoopEgressDiagnosis(): void {
+    if (
+      this.loopEgressProbed ||
+      this.disposed ||
+      this.completed ||
+      this.challengeWidgetBlocked ||
+      !this.isChallengeProtectedModal() ||
+      EchGatewayBridge.getRoutingMode() === 'ech_force_direct'
+    ) {
+      return;
+    }
+    const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
+    if (snap.active || snap.vpnLockdownYielded || !this.hasSystemTunnel()) {
+      return;
+    }
+    const hasSysProxy: boolean = EchGatewayBridge.hasSystemHttpProxyDetected();
+    const parsedProxy: ParsedProxyEndpoint | null = hasSysProxy
+      ? parseProxyHostPort(EchGatewayBridge.getActiveSystemProxyKey())
+      : null;
+    if (hasSysProxy && parsedProxy === null) {
+      this.loopEgressProbed = true;
+      return;
+    }
+    this.loopEgressProbed = true;
+    const args: Record<string, Object> = {
+      'hasSysProxy': hasSysProxy
+    };
+    if (parsedProxy !== null) {
+      args['proxyHost'] = parsedProxy.host;
+      args['proxyPort'] = parsedProxy.port;
+    }
+    const capturedEpoch: number = this.pivotEpoch;
+    LindoDiscourseClient.invokeCoreAsync(
+      'diagnose_verify_loop_egress',
+      args,
+      5000,
+      true,
+      true,
+      (cancelFn: () => void) => {
+        this.loopEgressCancelFn = cancelFn;
+      }
+    )
+      .then((res: DiscourseCallResult) => {
+        if (this.pivotEpoch === capturedEpoch) {
+          this.loopEgressCancelFn = null;
+        }
+        if (this.disposed || this.completed || this.pivotEpoch !== capturedEpoch) {
+          return;
+        }
+        const rec: Record<string, Object> | null =
+          (res.ok && res.data !== null && typeof res.data === 'object')
+            ? (res.data as Record<string, Object>)
+            : null;
+        if (rec !== null && typeof rec['hintZh'] === 'string') {
+          const hint: string = (rec['hintZh'] as string).trim();
+          if (hint.length > 0) {
+            this.loopEgressHint = hint;
+          }
+        }
+      })
+      .catch(() => {
+        if (this.pivotEpoch === capturedEpoch) {
+          this.loopEgressCancelFn = null;
+        }
+      });
   }
 
   private canOfferForceDirectSwitch(): boolean {
@@ -488,6 +585,7 @@ export struct WebModalOverlay {
     this.challengeCount = 0;
     this.firstChallengeAtMs = 0;
     this.challengeLooping = false;
+    this.resetLoopEgressDiagnosisState();
     this.clearChallengeLoopTimer();
     this.challengeWidgetBlocked = false;
     this.alreadyPivotedToChallenge = false;
@@ -545,9 +643,12 @@ export struct WebModalOverlay {
         : '直连验证码受阻，可一键切换代理优先重试';
     }
     if (this.challengeLooping && !this.challengeWidgetBlocked) {
-      return EchGatewayBridge.getSnapshot().vpnLockdownYielded
-        ? '验证反复跳转，当前 VPN 禁止绕过，可切换代理为全局模式后重试'
-        : '验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试';
+      return describeChallengeLoopingHint(
+        EchGatewayBridge.getSnapshot().vpnLockdownYielded,
+        false,
+        false,
+        this.loopEgressHint
+      );
     }
     const snap: EchStatusSnapshot = EchGatewayBridge.getSnapshot();
     const canSmart: boolean = this.canOfferSmartEchSwitch();
@@ -1090,6 +1191,7 @@ export struct WebModalOverlay {
     this.challengeCount = 0;
     this.firstChallengeAtMs = 0;
     this.challengeLooping = false;
+    this.resetLoopEgressDiagnosisState();
     this.clearChallengeLoopTimer();
     this.challengeWidgetBlocked = false;
     try {
@@ -1544,6 +1646,7 @@ export struct WebModalOverlay {
             this.challengeCount = 0;
             this.firstChallengeAtMs = 0;
             this.challengeLooping = false;
+            this.resetLoopEgressDiagnosisState();
             this.clearChallengeLoopTimer();
             try {
               this.controller.stop();

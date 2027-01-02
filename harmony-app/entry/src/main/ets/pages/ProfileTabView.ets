@@ -9,6 +9,7 @@ import { ControlMaterial } from '../core/theme/ImmersiveGlass';
 import { ForceDirectInlineNotice, showForceDirectSwitchConfirm } from '../ui/ForceDirectConfirmPrompt';
 import { TopicTitleText } from '../components/TopicTitleText';
 import { inputMethod } from '@kit.IMEKit';
+import { pasteboard } from '@kit.BasicServicesKit';
 import { UniversalBadgeEngine } from '../core/badge/UniversalBadgeEngine';
 import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { DiagnosticLogger } from '../core/diagnostics/DiagnosticLogger';
@@ -339,6 +340,8 @@ export struct ProfileTabView {
   @Prop showFeedCreatedTime: boolean = false;
   @Prop showFeedBookmarkBadge: boolean = false;
   @Prop showFeedTopicExcerpt: boolean = false;
+  @Prop hideAvatars: boolean = false;
+  @Prop focusScrollAutoHide: boolean = false;
   @Prop enableMessageNotifications: boolean = true;
   @Prop lockPhonePortrait: boolean = false;
   @Prop floatingRefreshButton: boolean = false;
@@ -416,6 +419,8 @@ export struct ProfileTabView {
   onToggleShowFeedCreatedTime: (val: boolean) => void = () => {};
   onToggleShowFeedBookmarkBadge: (val: boolean) => void = () => {};
   onToggleShowFeedTopicExcerpt: (val: boolean) => void = () => {};
+  onToggleHideAvatars: (val: boolean) => void = () => {};
+  onToggleFocusScrollAutoHide: (val: boolean) => void = () => {};
   onToggleEnableMessageNotifications: (val: boolean) => void = () => {};
   onToggleLockPhonePortrait: (val: boolean) => void = () => {};
   onToggleFloatingRefreshButton: (val: boolean) => void = () => {};
@@ -2446,11 +2451,33 @@ export struct ProfileTabView {
       iconName: 'Quote',
       title: '列表显示话题摘要预览',
       info: '开启后在宽松卡片列表模式下展示话题正文摘要预览（默认关闭）。',
-      showDivider: false,
       checked: this.showFeedTopicExcerpt,
       palette: this.palette,
       onChange: (val: boolean) => {
         this.onToggleShowFeedTopicExcerpt(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'Eye',
+      title: '专注浏览模式',
+      info: '向下滚动列表或帖子时自动收起顶栏与底栏悬浮控件，向上滚动或回到顶部时恢复显示（默认关闭）。',
+      checked: this.focusScrollAutoHide,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleFocusScrollAutoHide(val);
+      }
+    })
+
+    SettingsToggleRow({
+      iconName: 'User',
+      title: '不加载用户头像',
+      info: '隐藏话题列表与帖子楼层中的用户头像且不加载头像图片，省流并专注纯文本阅读（默认关闭）。',
+      showDivider: false,
+      checked: this.hideAvatars,
+      palette: this.palette,
+      onChange: (val: boolean) => {
+        this.onToggleHideAvatars(val);
       }
     })
   }
@@ -4655,6 +4682,25 @@ export struct ProfileTabView {
                       .fontSize(12.5)
                       .fontColor(this.palette.inkTertiary)
                       .maxLines(1)
+                      .padding({ left: 3, right: 3, top: 1, bottom: 1 })
+                      .borderRadius(4)
+                      .onClick(() => {
+                        if (this.currentUser === null) {
+                          return;
+                        }
+                        const cleanHandle: string = this.currentUser.username.trim().replace(/^@+/, '').trim();
+                        if (cleanHandle.length === 0) {
+                          return;
+                        }
+                        try {
+                          const data: pasteboard.PasteData = pasteboard.createData(pasteboard.MIMETYPE_TEXT_PLAIN, cleanHandle);
+                          pasteboard.getSystemPasteboard().setData(data).then(() => {
+                            this.onToast('已复制 @' + cleanHandle);
+                          }).catch(() => {});
+                        } catch (_err) {
+                          // ignore headless test pasteboard errors
+                        }
+                      })
                     UserTitleTag({
                       title: this.currentUser.title,
                       primaryGroupName: this.currentUser.primaryGroupName,

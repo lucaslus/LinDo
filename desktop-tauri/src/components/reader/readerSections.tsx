@@ -7,6 +7,8 @@
 
 import React,{ useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { TopicTitleText, resolvePlainTopicTitle } from "../TopicTitleText";
+import { detectBase64SnippetsFromHtml, type DetectedBase64Snippet } from "../../lib/base64Text";
+import { copyTextSafely } from "../../lib/clipboard";
 import { classifyBoostSubmitFailure, sendPostBoost } from "../../lib/posts/api";
 import { SiteError } from "../../lib/session/desktopSessionContext";
 import {
@@ -732,6 +734,146 @@ export function replaceQuote(quote: HTMLElement, html: string) {
  * Memoized post HTML body so scrolling, visible-floor updates, or quote popovers NEVER re-run
  * `prepareCookedHtml` or `dangerouslySetInnerHTML`, keeping native text selection 100% intact & 120fps smooth.
  */
+export function handleBoostEmojiErrorCapture(e: React.SyntheticEvent<HTMLElement>): void {
+  const target = e.target;
+  if (target instanceof HTMLImageElement && target.classList.contains("emoji")) {
+    target.setAttribute("data-lindo-icon-error", "1");
+    if (!target.dataset.lindoEmojiFallbackDone) {
+      target.dataset.lindoEmojiFallbackDone = "1";
+      const alt = (target.getAttribute("alt") || "").trim();
+      if (alt && !/^:[a-z0-9_+-]+:$/i.test(alt)) {
+        const span = document.createElement("span");
+        span.className = "lindo-boost-emoji-fallback";
+        span.textContent = alt;
+        target.insertAdjacentElement("afterend", span);
+      }
+    }
+  }
+}
+
+export const PostBase64DecodeStrip: React.FC<{
+  items: DetectedBase64Snippet[];
+  onLinkClick?: (e: React.MouseEvent<HTMLDivElement>) => void;
+}> = ({ items, onLinkClick }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async (text: string, idx: number) => {
+    const ok = await copyTextSafely(text);
+    if (!ok) return;
+    setCopiedIdx(idx);
+    if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = setTimeout(() => {
+      setCopiedIdx((prev) => (prev === idx ? null : prev));
+      copyTimerRef.current = null;
+    }, 1800);
+  };
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className="mt-2 select-none" data-testid="post-base64-decode-strip" onClick={onLinkClick}>
+      {!expanded ? (
+        <button
+          type="button"
+          onClick={() => setExpanded(true)}
+          className="lindo-interactive inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium cursor-pointer"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--subtle-surface) 75%, transparent)",
+            border: "0.5px solid var(--hairline)",
+            color: "var(--ink-secondary)",
+          }}
+        >
+          <LinDoIcons.Code size={12} className="shrink-0" style={{ color: "var(--brand-gold)" }} />
+          <span>
+            识别到 Base64{items.length > 1 ? ` (${items.length})` : ""} · 一键解码
+          </span>
+        </button>
+      ) : (
+        <div
+          className="space-y-1.5 rounded-xl px-3 py-2 text-[12px]"
+          style={{
+            backgroundColor: "color-mix(in srgb, var(--subtle-surface) 68%, transparent)",
+            border: "0.5px solid var(--hairline)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold" style={{ color: "var(--ink-secondary)" }}>
+              <LinDoIcons.Code size={12} style={{ color: "var(--brand-gold)" }} />
+              <span>Base64 解码结果</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => setExpanded(false)}
+              className="lindo-interactive rounded px-1.5 py-0.5 text-[11px] cursor-pointer"
+              style={{ color: "var(--ink-tertiary)" }}
+            >
+              收起
+            </button>
+          </div>
+          {items.map((item, idx) => (
+            <div
+              key={item.encoded}
+              className="flex items-start justify-between gap-2 rounded-lg px-2.5 py-1.5"
+              style={{
+                backgroundColor: "var(--card-surface)",
+                border: "0.5px solid var(--hairline)",
+              }}
+            >
+              <div className="min-w-0 flex-1 select-text">
+                <div
+                  className="truncate font-mono text-[10.8px]"
+                  style={{ color: "var(--ink-tertiary)" }}
+                  title={item.encoded}
+                >
+                  {item.encoded}
+                </div>
+                {item.isUrl ? (
+                  <a
+                    href={item.decoded}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="mt-0.5 block break-all text-[12.5px] leading-snug underline cursor-pointer"
+                    style={{ color: "var(--brand-gold)" }}
+                  >
+                    {item.decoded}
+                  </a>
+                ) : (
+                  <div
+                    className="mt-0.5 break-all text-[12.5px] leading-snug"
+                    style={{ color: "var(--ink-primary)" }}
+                  >
+                    {item.decoded}
+                  </div>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopy(item.decoded, idx)}
+                className="lindo-interactive shrink-0 inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium cursor-pointer"
+                style={{
+                  backgroundColor: "var(--subtle-surface)",
+                  color: copiedIdx === idx ? "var(--brand-gold)" : "var(--ink-secondary)",
+                }}
+              >
+                <LinDoIcons.Copy size={11.5} className="shrink-0" />
+                <span>{copiedIdx === idx ? "已复制" : "复制"}</span>
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const MemoizedCookedBody = React.memo<{
   rawHtml: string;
   inlineReply?: boolean;
@@ -757,6 +899,10 @@ export const MemoizedCookedBody = React.memo<{
       () => prepareCookedHtml(rawHtml, { stripPolls, currentTopicId, inlineReply }),
       [rawHtml, stripPolls, currentTopicId, inlineReply]
     );
+    const base64Items = useMemo(
+      () => detectBase64SnippetsFromHtml(rawHtml),
+      [rawHtml]
+    );
     useEffect(() => {
       const body = bodyRef.current;
       const cleanupImgs = observeCookedForumImages(body);
@@ -768,14 +914,19 @@ export const MemoizedCookedBody = React.memo<{
       };
     }, [sanitized]);
     return (
-      <div
-        ref={bodyRef}
-        className={className}
-        data-quote-post-id={quotePostId}
-        data-quote-floor={quoteFloor}
-        onClick={onCookedClick}
-        dangerouslySetInnerHTML={{ __html: sanitized }}
-      />
+      <>
+        <div
+          ref={bodyRef}
+          className={className}
+          data-quote-post-id={quotePostId}
+          data-quote-floor={quoteFloor}
+          onClick={onCookedClick}
+          dangerouslySetInnerHTML={{ __html: sanitized }}
+        />
+        {base64Items.length > 0 && (
+          <PostBase64DecodeStrip items={base64Items} onLinkClick={onCookedClick} />
+        )}
+      </>
     );
   },
   (prev, next) =>

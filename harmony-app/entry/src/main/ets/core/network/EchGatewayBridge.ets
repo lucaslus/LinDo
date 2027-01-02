@@ -216,6 +216,7 @@ export class EchGatewayBridge {
   private static nativeListenPort: number = 0;
   private static nativeRouteMode: string = 'stopped';
   private static lastBridgeProxyKey: string = '';
+  private static detectedSysProxyEndpoint: string = '';
   private static lastNetSignature: string = '';
   private static initialized: boolean = false;
   private static initPromise: Promise<boolean> | null = null;
@@ -244,6 +245,21 @@ export class EchGatewayBridge {
 
   static hasSystemHttpProxyDetected(): boolean {
     return EchGatewayBridge.systemProxyDetected;
+  }
+
+  static getActiveSystemProxyKey(): string {
+    return EchGatewayBridge.detectedSysProxyEndpoint;
+  }
+
+  private static formatDetectedProxyEndpoint(sysProxy: ResolvedSystemProxy): string {
+    if (!sysProxy.present || sysProxy.host.trim().length === 0 || sysProxy.port <= 0 || sysProxy.port > 65535) {
+      return '';
+    }
+    const h: string = sysProxy.host.trim();
+    const formattedHost: string = (h.indexOf(':') >= 0 && !h.startsWith('['))
+      ? ('[' + h + ']')
+      : h;
+    return formattedHost + ':' + sysProxy.port.toString();
   }
 
   static hasVpnDetected(): boolean {
@@ -843,6 +859,7 @@ export class EchGatewayBridge {
     if (keepalive.keepActive) {
       EchGatewayBridge.vpnDetected = vpnNow;
       EchGatewayBridge.systemProxyDetected = sysProxy.present;
+      EchGatewayBridge.detectedSysProxyEndpoint = EchGatewayBridge.formatDetectedProxyEndpoint(sysProxy);
       EchGatewayBridge.snapshot.vpnActive = vpnNow || sysProxy.present || fakeIpNow;
       EchGatewayBridge.snapshot.vpnLockdownYielded = false;
       EchGatewayBridge.snapshot.hasIpv4Route = hasIpv4Route;
@@ -899,6 +916,7 @@ export class EchGatewayBridge {
 
     EchGatewayBridge.vpnDetected = vpnNow;
     EchGatewayBridge.systemProxyDetected = sysProxy.present;
+    EchGatewayBridge.detectedSysProxyEndpoint = EchGatewayBridge.formatDetectedProxyEndpoint(sysProxy);
     EchGatewayBridge.fakeIpDetected = fakeIpNow;
     EchGatewayBridge.lastNetSignature = netSig;
 
@@ -1275,7 +1293,12 @@ export class EchGatewayBridge {
     if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(clean)) {
       return true;
     }
-    const bare: string = clean.replace(/^\[/, '').replace(/\]$/, '');
+    if (clean.startsWith('[') !== clean.endsWith(']')) {
+      return false;
+    }
+    const bare: string = (clean.startsWith('[') && clean.endsWith(']'))
+      ? clean.substring(1, clean.length - 1)
+      : clean;
     return bare.includes(':') && /^[0-9a-f:]+$/i.test(bare);
   }
 

@@ -18,6 +18,7 @@ import { SessionStore } from '../core/storage/SessionStore';
 import {
   CategoryVisualSpec,
   DEFAULT_LIGHT_PALETTE,
+  HIDE_AVATARS_ENABLED_KEY,
   LinDoPalette,
   resolveOfficialCategoryVisual,
   resolveOfficialTagVisual,
@@ -66,8 +67,10 @@ class KeywordPairRow {
 const SEARCH_SORTS: SearchSortTab[] = [
   new SearchSortTab('relevance', '相关性', ''),
   new SearchSortTab('latest', '最新发帖', ' order:latest'),
+  new SearchSortTab('latest_topic', '最新话题', ' order:latest_topic'),
   new SearchSortTab('likes', '最多获赞', ' order:likes'),
-  new SearchSortTab('views', '最多浏览', ' order:views')
+  new SearchSortTab('views', '最多浏览', ' order:views'),
+  new SearchSortTab('read', '最近阅读', ' order:read')
 ];
 
 const HOT_SEARCH_KEYWORD_ROWS: KeywordPairRow[] = [
@@ -266,6 +269,7 @@ export struct GlobalSearchOverlay {
   @State private openedResultKeys: string[] = [];
 
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
+  @StorageProp(HIDE_AVATARS_ENABLED_KEY) private hideAvatars: boolean = false;
 
   private searchReqSeq: number = 0;
   private lastConsumedVerifySignal: number = 0;
@@ -1319,44 +1323,49 @@ export struct GlobalSearchOverlay {
       .transition(this.panelTransition())
     }
 
-    // 4 排序 Tabs（1:1 对齐 Android LinDoSectionTabs D2）
-    Row({ space: 18 }) {
-      ForEach(SEARCH_SORTS, (st: SearchSortTab) => {
-        Stack({ alignContent: Alignment.Bottom }) {
-          Row() {
-            Text(st.label)
-              .fontSize(13.4)
-              .fontWeight(this.sortKey === st.key ? FontWeight.Bold : FontWeight.Medium)
-              .fontColor(this.sortKey === st.key ? this.palette.inkPrimary : this.palette.inkSecondary)
-              .maxLines(1)
+    // 6 排序 Tabs（1:1 对齐 Android LinDoSectionTabs 横向滚动条，LD-161）
+    Scroll() {
+      Row({ space: 14 }) {
+        ForEach(SEARCH_SORTS, (st: SearchSortTab) => {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Row() {
+              Text(st.label)
+                .fontSize(13.4)
+                .fontWeight(this.sortKey === st.key ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.sortKey === st.key ? this.palette.inkPrimary : this.palette.inkSecondary)
+                .maxLines(1)
+            }
+            .height(48)
+            .alignItems(VerticalAlign.Center)
+
+            Row()
+              .width(14)
+              .height(3)
+              .borderRadius(1.5)
+              .backgroundColor(this.sortKey === st.key ? this.palette.tabIndicatorColor : Color.Transparent)
+              .animation({
+                duration: this.enableAnimations ? 160 : 0,
+                curve: Curve.FastOutSlowIn
+              })
           }
           .height(48)
-          .alignItems(VerticalAlign.Center)
-
-          Row()
-            .width(14)
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor(this.sortKey === st.key ? this.palette.tabIndicatorColor : Color.Transparent)
-            .animation({
-              duration: this.enableAnimations ? 160 : 0,
-              curve: Curve.FastOutSlowIn
-            })
-        }
-        .height(48)
-        .padding({ left: 3, right: 3 })
-        .onClick(() => {
-          if (this.sortKey !== st.key) {
-            this.sortKey = st.key;
-            if (this.hasSearched && this.canSubmitSearch()) {
-              this.executeSearch(true);
+          .padding({ left: 3, right: 3 })
+          .onClick(() => {
+            if (this.sortKey !== st.key) {
+              this.sortKey = st.key;
+              if (this.hasSearched && this.canSubmitSearch()) {
+                this.executeSearch(true);
+              }
             }
-          }
-        })
-      }, (st: SearchSortTab) => st.key)
+          })
+        }, (st: SearchSortTab) => st.key)
+      }
+      .padding({ left: 14, right: 14 })
     }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .align(Alignment.Start)
     .width('100%')
-    .padding({ left: 14, right: 14 })
     .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
   }
 
@@ -1997,27 +2006,36 @@ export struct GlobalSearchOverlay {
                 Column({ space: 0 }) {
                   // Row 1: 26vp 头像 + username + (#floor · time) + 版块
                   Row({ space: 0 }) {
-                    SmartAvatar({
-                      avatarTemplate: hit.avatarTemplate,
-                      username: hit.username.length > 0 ? hit.username : 'L',
-                      flairUrl: '',
-                      sizeVp: 26,
-                      palette: this.palette,
-                      onTap: () => {
-                        this.lastAvatarTapAtMs = Date.now();
-                        if (hit.username.trim().length > 0) {
-                          this.dismissKeyboard();
-                          this.onInspectUser(hit.username);
+                    if (!this.hideAvatars) {
+                      SmartAvatar({
+                        avatarTemplate: hit.avatarTemplate,
+                        username: hit.username.length > 0 ? hit.username : 'L',
+                        flairUrl: '',
+                        sizeVp: 26,
+                        palette: this.palette,
+                        onTap: () => {
+                          this.lastAvatarTapAtMs = Date.now();
+                          if (hit.username.trim().length > 0) {
+                            this.dismissKeyboard();
+                            this.onInspectUser(hit.username);
+                          }
                         }
-                      }
-                    })
-                    Column().width(8)
+                      })
+                      Column().width(8)
+                    }
                     Text(hit.username.length > 0 ? hit.username : 'linux.do')
                       .fontSize(13)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.inkSecondary)
                       .maxLines(1)
                       .flexShrink(0)
+                      .onClick(() => {
+                        this.lastAvatarTapAtMs = Date.now();
+                        if (hit.username.trim().length > 0) {
+                          this.dismissKeyboard();
+                          this.onInspectUser(hit.username);
+                        }
+                      })
                     if (this.formatHitMeta(hit).length > 0) {
                       Text(this.formatHitMeta(hit))
                         .fontSize(11.2)

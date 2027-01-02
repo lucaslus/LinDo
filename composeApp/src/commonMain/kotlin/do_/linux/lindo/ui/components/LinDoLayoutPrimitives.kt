@@ -320,40 +320,46 @@ internal fun LinDoTopicTagBadge(
     val palette = LocalPalette.current
     val cleanTag = remember(tag) { tag.trim().removePrefix("#").trim() }
     val tagVisual = remember(cleanTag) { resolveOfficialTagVisual(cleanTag) }
-    val chipBg = if (palette.isLightweight) Color.Transparent else if (palette.isDark) Color(0xFF2B2D31) else palette.tonalPill
+    val chipBg = if (palette.isLightweight) {
+        Color.Transparent
+    } else if (palette.isDark) {
+        Color(0xFF2B2D31).copy(alpha = 0.48f)
+    } else {
+        palette.tonalPill.copy(alpha = 0.55f)
+    }
     val chipShape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(4.dp)
     Row(
         modifier = Modifier
-            .height(22.dp)
+            .height(20.dp)
             .clip(chipShape)
             .background(chipBg)
             .then(if (palette.isLightweight) Modifier.border(0.75.dp, palette.hairline, chipShape) else Modifier)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 6.dp),
+            .padding(horizontal = 5.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.5.dp)
     ) {
         if (tagVisual != null) {
             Icon(
                 imageVector = tagVisual.first,
                 contentDescription = null,
-                modifier = Modifier.size(11.dp),
+                modifier = Modifier.size(10.5.dp),
                 tint = tagVisual.second
             )
         } else {
             Icon(
                 imageVector = LinDoIcons.FaTag,
                 contentDescription = null,
-                modifier = Modifier.size(9.5.dp),
+                modifier = Modifier.size(9.dp),
                 tint = palette.inkTertiary
             )
         }
         Text(
             text = cleanTag,
-            fontSize = 11.5.sp,
-            lineHeight = 14.sp,
+            fontSize = 11.2.sp,
+            lineHeight = 13.5.sp,
             fontWeight = FontWeight.Normal,
-            color = if (palette.isLightweight) palette.inkTertiary else palette.inkSecondary,
+            color = if (palette.isLightweight) palette.inkTertiary else palette.inkSecondary.copy(alpha = 0.9f),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis

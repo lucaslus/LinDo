@@ -2759,3 +2759,72 @@ fn bdd_public_user_profile_exposes_suspension_permanent_ban_silence_and_hidden_p
     .unwrap();
     assert_eq!(multibyte_malformed["isSuspended"], false);
 }
+
+#[test]
+fn bdd_search_community_supports_latest_topic_and_read_sort_orders() {
+    let scope = "bdd_search_orders";
+    for (order_key, expected_token) in [
+        ("latest_topic", "order%3Alatest_topic"),
+        ("read", "order%3Aread"),
+    ] {
+        let mut captured_url = String::new();
+        let out = run_sans_io_script(
+            scope,
+            "search_community",
+            json!({
+                "query": "Claude",
+                "order": order_key,
+                "page": 1,
+                "includeInlineUsers": false,
+            }),
+            |req| {
+                captured_url = req.url.clone();
+                HttpResponseInput {
+                    status: 200,
+                    body: json!({
+                        "posts": [
+                            {
+                                "id": 501,
+                                "topic_id": 1001,
+                                "post_number": 1,
+                                "username": "alice",
+                                "avatar_template": "/a/{size}.png",
+                                "blurb": "first matched topic",
+                                "created_at": "2027-01-01T12:00:00Z",
+                                "like_count": 5
+                            },
+                            {
+                                "id": 502,
+                                "topic_id": 1002,
+                                "post_number": 1,
+                                "username": "bob",
+                                "avatar_template": "/b/{size}.png",
+                                "blurb": "second matched topic",
+                                "created_at": "2027-01-01T10:00:00Z",
+                                "like_count": 2
+                            }
+                        ],
+                        "topics": [
+                            { "id": 1001, "title": "First Topic", "posts_count": 8, "last_read_post_number": 3 },
+                            { "id": 1002, "title": "Second Topic", "posts_count": 2, "last_read_post_number": 1 }
+                        ],
+                        "grouped_search_result": { "more_full_page_results": true }
+                    })
+                    .to_string(),
+                    ..Default::default()
+                }
+            },
+        )
+        .unwrap();
+        assert!(
+            captured_url.contains(expected_token),
+            "search URL should include {expected_token}, got {captured_url}"
+        );
+        let posts = out["posts"].as_array().expect("posts array");
+        assert_eq!(posts.len(), 2);
+        assert_eq!(posts[0]["topicId"], 1001);
+        assert_eq!(posts[0]["visited"], true);
+        assert_eq!(posts[1]["topicId"], 1002);
+        assert_eq!(out["hasMore"], true);
+    }
+}

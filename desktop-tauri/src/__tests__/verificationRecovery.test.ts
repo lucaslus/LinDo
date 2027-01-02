@@ -1652,6 +1652,85 @@ it("site-window-rescue bar renders compact copy without embedded FAQ and invokes
       "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
     );
 
+    // Same-node IPv4/IPv6 dual-stack verification loop surfaces explicit IPv6-disable hint instead of Global mode
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "verification",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: true,
+          dualStackSplit: true,
+          egressHint:
+            "同一节点下论坛走 IPv4、验证码走 IPv6 导致验证循环（切全局模式无效），请在代理中关闭 IPv6 后重试",
+        },
+      })
+    );
+    const dualStackCardText =
+      document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim() ?? "";
+    expect(dualStackCardText).toContain("关闭 IPv6");
+    expect(dualStackCardText).toContain("全局模式无效");
+    expect(dualStackCardText).not.toContain("切换代理为全局模式");
+
+    // Cross-route multi-IPv4 split surfaces fixed strategy-group guidance
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "verification",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: false,
+          crossRouteSplit: true,
+        },
+      })
+    );
+    expect(
+      document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()
+    ).toContain("同一固定节点策略组");
+
+    // Fallback when `dualStackSplit: true` arrives without `egressHint`, and `vpnYielded` priority
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "verification",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: false,
+          proxyOrVpnActive: true,
+          tunActive: true,
+          dualStackSplit: true,
+        },
+      })
+    );
+    expect(
+      document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()
+    ).toContain("关闭 IPv6");
+
+    await act(async () =>
+      rescueListener!({
+        payload: {
+          visible: true,
+          mode: "verification",
+          reason: "challenge_loop",
+          canForceDirect: false,
+          vpnYielded: true,
+          proxyOrVpnActive: true,
+          tunActive: true,
+          dualStackSplit: true,
+        },
+      })
+    );
+    expect(
+      document.body.querySelector('[data-testid="site-window-rescue-card"]')?.textContent?.trim()
+    ).toContain("切换代理为全局模式重试");
+
     // Reverse rescue on macOS verify window is hosted in native sheet; browser_callback and Windows/Linux render clickable card
     await act(async () =>
       rescueListener!({

@@ -1524,7 +1524,11 @@ internal fun CommunityTopicReaderPane(
     )
 
     val showReaderActions = detail?.unavailable != true && !isTopicImeVisible
-    val immersiveChromeVisible = rememberImmersiveChromeVisible(readerListState, immersiveStyle.active)
+    val focusAutoHideActive = customPrefs.focusScrollAutoHide && !immersiveStyle.active
+    val immersiveChromeVisible = rememberImmersiveChromeVisible(
+        readerListState,
+        immersiveStyle.active || focusAutoHideActive
+    )
     val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val sharesNavigationRow = onFloatingActionsWidth != null
     val controlsBottom = systemBottom + if (sharesNavigationRow) NavigationBottomGap else 8.dp
@@ -2575,44 +2579,50 @@ internal fun CommunityTopicReaderPane(
             }
         )
     } else {
-        TopicReaderFloatingTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
-            topicId = summary.id,
-            horizontalCenterInset = horizontalCenterInset,
-            showBackButton = showBackButton,
-            isFeedPaneCollapsed = isFeedPaneCollapsed,
-            showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
-            expandTopBarTitle = expandTopBarTitle,
-            resolvedTitle = resolvedPlainTitle,
-            pinMetadata = pinMetadata,
-            filterMode = filterMode,
-            hasLoadedDetail = detail != null,
-            hasLoadError = detail?.loadError != null,
-            isReaderRefreshing = isReaderRefreshing,
-            readerLastRefreshFailed = readerLastRefreshFailed,
-            isBookmarked = isBookmarked,
-            showTopMoreMenu = showTopMoreMenu,
-            onTopOverlayHeightsPx = { liveHeightPx, collapsedHeightPx ->
-                readerTopOverlayHeightPx = liveHeightPx
-                readerCollapsedTopOverlayHeightPx = collapsedHeightPx
-            },
-            onBack = onBack,
-            onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
-            onTitlePillClick = {
-                if (showCollapsedTitleInTopBar) {
-                    val nextExpanded = !expandTopBarTitle
-                    expandTopBarTitle = nextExpanded
-                    if (nextExpanded) showTopMoreMenu = false
-                } else {
-                    scope.launch { runCatching { readerListState.animateScrollToItem(0) } }
-                }
-            },
-            onCloseTopic = onCloseTopic,
-            onRefreshClick = { refreshTopicInPlace(fromPull = false) },
-            onBookmarkClick = ::handleTopBookmarkClick,
-            onToggleMoreMenu = { showTopMoreMenu = !showTopMoreMenu },
-            secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = true) }
-        )
+        FocusAutoHideChrome(
+            visible = !focusAutoHideActive || immersiveChromeVisible || showTopMoreMenu || showInTopicFind,
+            fromTop = true,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            TopicReaderFloatingTopBar(
+                modifier = Modifier,
+                topicId = summary.id,
+                horizontalCenterInset = horizontalCenterInset,
+                showBackButton = showBackButton,
+                isFeedPaneCollapsed = isFeedPaneCollapsed,
+                showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
+                expandTopBarTitle = expandTopBarTitle,
+                resolvedTitle = resolvedPlainTitle,
+                pinMetadata = pinMetadata,
+                filterMode = filterMode,
+                hasLoadedDetail = detail != null,
+                hasLoadError = detail?.loadError != null,
+                isReaderRefreshing = isReaderRefreshing,
+                readerLastRefreshFailed = readerLastRefreshFailed,
+                isBookmarked = isBookmarked,
+                showTopMoreMenu = showTopMoreMenu,
+                onTopOverlayHeightsPx = { liveHeightPx, collapsedHeightPx ->
+                    readerTopOverlayHeightPx = liveHeightPx
+                    readerCollapsedTopOverlayHeightPx = collapsedHeightPx
+                },
+                onBack = onBack,
+                onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
+                onTitlePillClick = {
+                    if (showCollapsedTitleInTopBar) {
+                        val nextExpanded = !expandTopBarTitle
+                        expandTopBarTitle = nextExpanded
+                        if (nextExpanded) showTopMoreMenu = false
+                    } else {
+                        scope.launch { runCatching { readerListState.animateScrollToItem(0) } }
+                    }
+                },
+                onCloseTopic = onCloseTopic,
+                onRefreshClick = { refreshTopicInPlace(fromPull = false) },
+                onBookmarkClick = ::handleTopBookmarkClick,
+                onToggleMoreMenu = { showTopMoreMenu = !showTopMoreMenu },
+                secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = true) }
+            )
+        }
     }
 
     if (showReaderActions) {
@@ -2652,9 +2662,14 @@ internal fun CommunityTopicReaderPane(
                 }
             }
         } else {
-            TopicReaderFloatingBottomActions(
-                modifier = Modifier.align(Alignment.BottomEnd),
-                controlsBottom = controlsBottom,
+            FocusAutoHideChrome(
+                visible = !focusAutoHideActive || immersiveChromeVisible,
+                fromTop = false,
+                modifier = Modifier.align(Alignment.BottomEnd)
+            ) {
+                TopicReaderFloatingBottomActions(
+                    modifier = Modifier,
+                    controlsBottom = controlsBottom,
                 navigationPillHeight = navigationPillHeight,
                 resumedFloorBanner = resumedFloorBanner,
                 replyReturnFloor = floorJumpState.replyReturnFloor,
@@ -2685,9 +2700,10 @@ internal fun CommunityTopicReaderPane(
                     showFloorNavigator = false
                     immersiveReaderActive = true
                 },
-                onOpenTopicReply = ::openTopicReply,
-                floorCounter = floorCounter
-            )
+                    onOpenTopicReply = ::openTopicReply,
+                    floorCounter = floorCounter
+                )
+            }
         }
     }
 

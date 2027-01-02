@@ -186,6 +186,8 @@ export function blendSurface(surface: string, accent: string, fraction: number):
 
 export const LIGHTWEIGHT_STYLE_KEY: string = 'lindo.lightweightStyle';
 export const HEAVY_EFFECTS_ENABLED_KEY: string = 'lindo.heavyEffectsEnabled';
+export const HIDE_AVATARS_ENABLED_KEY: string = 'lindo.hideAvatarsEnabled';
+export const FOCUS_SCROLL_AUTO_HIDE_KEY: string = 'lindo.focusScrollAutoHide';
 
 function buildBaseLinDoPalette(isDark: boolean, themeKey: BrandThemeKey, lightweight: boolean): LinDoPalette {
   const opt: BrandThemeSpec = findBrandTheme(themeKey);

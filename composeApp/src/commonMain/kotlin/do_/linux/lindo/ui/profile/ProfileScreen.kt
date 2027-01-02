@@ -465,14 +465,7 @@ internal fun CommunityProfileScreen(
                                                 itemVerticalAlignment = Alignment.CenterVertically
                                             ) {
                                                 if (displayUsername.isNotBlank()) {
-                                                    Text(
-                                                        text = LinDoCommonCopy.AT_USERNAME.format(displayUsername),
-                                                        fontSize = LinDoTokens.Meta,
-                                                        lineHeight = 16.sp,
-                                                        color = palette.inkSecondary,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
+                                                    CopyableSelfHandleLabel(username = displayUsername)
                                                 }
                                                 if (userTitle != null) UserTitleTag(title = userTitle)
                                             }
@@ -1931,5 +1924,37 @@ internal fun CommunityBadgesSheet(
             }
         }
     }
+}
+
+@Composable
+private fun CopyableSelfHandleLabel(username: String) {
+    val palette = LocalPalette.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
+    var copied by remember(username) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1_800L)
+            copied = false
+        }
+    }
+    Text(
+        text = if (copied) "已复制 @$username" else LinDoCommonCopy.AT_USERNAME.format(username),
+        fontSize = LinDoTokens.Meta,
+        lineHeight = 16.sp,
+        color = if (copied) palette.brandGold else palette.inkSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier
+            .testTag("profile_self_handle_copy")
+            .clip(RoundedCornerShape(4.dp))
+            .clickable(onClickLabel = "复制用户 ID @$username") {
+                val clean = username.trim().removePrefix("@").trim()
+                if (clean.isNotEmpty()) {
+                    clipboard.setText(androidx.compose.ui.text.AnnotatedString(clean))
+                    copied = true
+                }
+            }
+            .padding(horizontal = 3.dp, vertical = 1.dp)
+    )
 }
 

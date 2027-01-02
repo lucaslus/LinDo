@@ -22,6 +22,7 @@ NavigationOrderSettings,
 } from "../components/NavigationOrderSettings";
 import { BookmarkReminderModal } from "../components/ReaderEnhancements";
 import { KeyboardIcon, ShortcutGuide } from "../components/ShortcutGuide";
+import { copyTextSafely } from "../lib/clipboard";
 import { clearLocalCachesInRust, clearReadHistoryInRust, deleteLocalDraftInRust, handleTitlebarMouseDown, requestUserArchive } from "../lib/bootstrap";
 import { clearLocalTopicHistory, findCategoryMeta, getLocalTopicHistory } from "../lib/cache/topicDetailCache";
 import { deleteBookmarkById } from "../lib/posts/api";
@@ -337,6 +338,13 @@ export const ProfileSettingsView: React.FC<{
   const [showClearCacheConfirm, setShowClearCacheConfirm] = useState(false);
   const [cacheClearedNotice, setCacheClearedNotice] = useState<string | null>(null);
   const [showArchiveConfirm, setShowArchiveConfirm] = useState(false);
+  const [copiedSelfHandle, setCopiedSelfHandle] = useState(false);
+  const copiedSelfTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (copiedSelfTimerRef.current) clearTimeout(copiedSelfTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (
@@ -806,6 +814,7 @@ export const ProfileSettingsView: React.FC<{
                   {isAuthorized && currentUser ? (
                     <AvatarWithFlair
                       username={currentUser.username}
+                      displayName={currentUser.displayName}
                       avatarTemplate={currentUser.avatarTemplate}
                       animatedAvatar={currentUser.animatedAvatar}
                       sizePx={52}
@@ -851,7 +860,30 @@ export const ProfileSettingsView: React.FC<{
                           )}
                         </div>
                         <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--ink-secondary)]">
-                          <span className="max-w-full truncate">@{currentUser.username}</span>
+                          <button
+                            type="button"
+                            data-testid="profile-self-handle-copy"
+                            title={`点击复制用户 ID (${currentUser.username})`}
+                            onClick={() => {
+                              const clean = currentUser.username.trim().replace(/^@+/, "").trim();
+                              if (!clean) return;
+                              void copyTextSafely(clean).then((ok) => {
+                                if (!ok) return;
+                                setCopiedSelfHandle(true);
+                                if (copiedSelfTimerRef.current) clearTimeout(copiedSelfTimerRef.current);
+                                copiedSelfTimerRef.current = setTimeout(() => {
+                                  setCopiedSelfHandle(false);
+                                  copiedSelfTimerRef.current = null;
+                                }, 1800);
+                              });
+                            }}
+                            className="lindo-interactive inline-flex max-w-full items-center gap-1 rounded px-1 -mx-1 py-0.5 cursor-pointer"
+                            style={{ color: copiedSelfHandle ? "var(--brand-gold)" : "var(--ink-secondary)" }}
+                          >
+                            <span className="max-w-full truncate">
+                              {copiedSelfHandle ? `已复制 @${currentUser.username}` : `@${currentUser.username}`}
+                            </span>
+                          </button>
                           {currentUser.userTitle?.trim() && (
                             <span
                               className={
@@ -1530,6 +1562,22 @@ export const ProfileSettingsView: React.FC<{
               info="在宽松列表模式下，若话题包含正文摘要则展示最多两行摘要预览。"
               checked={preferences.showFeedTopicExcerpt === true}
               onChange={(showFeedTopicExcerpt) => onUpdatePreferences({ ...preferences, showFeedTopicExcerpt })}
+            />
+
+            <ToggleSettingRow
+              icon={<LinDoIcons.Eye size={19} />}
+              title="专注浏览模式"
+              info="向下滚动列表或帖子时自动收起顶栏与底栏悬浮控件，向上滚动或回到顶部时恢复显示。"
+              checked={preferences.focusScrollAutoHide === true}
+              onChange={(focusScrollAutoHide) => onUpdatePreferences({ ...preferences, focusScrollAutoHide })}
+            />
+
+            <ToggleSettingRow
+              icon={<LinDoIcons.User size={19} />}
+              title="不加载用户头像"
+              info="隐藏话题列表与帖子楼层中的用户头像且不加载头像图片，省流并专注纯文本阅读。"
+              checked={preferences.hideAvatars === true}
+              onChange={(hideAvatars) => onUpdatePreferences({ ...preferences, hideAvatars })}
             />
 
             <ToggleSettingRow

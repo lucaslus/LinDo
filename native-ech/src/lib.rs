@@ -578,8 +578,28 @@ pub fn probe_system_co_route_only_blocking(
     system_proxy_spec: proxy::SystemProxySpec,
     listen_port: u16,
 ) -> Result<net_probe::PathProbeSummary, String> {
+    probe_system_co_route_with_options_blocking(system_proxy_spec, listen_port, false)
+}
+
+pub fn probe_system_co_route_with_options_blocking(
+    system_proxy_spec: proxy::SystemProxySpec,
+    listen_port: u16,
+    escalate_same_colo_dual_stack: bool,
+) -> Result<net_probe::PathProbeSummary, String> {
     let rt = runtime()?;
-    rt.block_on(net_probe::probe_system_co_route_only(
+    rt.block_on(net_probe::probe_system_co_route_with_options(
+        system_proxy_spec,
+        listen_port,
+        escalate_same_colo_dual_stack,
+    ))
+}
+
+pub fn probe_system_egress_readonly_blocking(
+    system_proxy_spec: proxy::SystemProxySpec,
+    listen_port: u16,
+) -> Result<net_probe::PathProbeSummary, String> {
+    let rt = runtime()?;
+    rt.block_on(net_probe::probe_system_egress_readonly(
         system_proxy_spec,
         listen_port,
     ))

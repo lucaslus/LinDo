@@ -575,54 +575,57 @@ internal fun CommunityPostFloor(
     ) {
         // 昵称和楼层信息在首行，账号、头衔及设备合并为次行。
         val immersiveFloorActive = LocalImmersiveReaderStyle.current.active
+        val hideAvatars = CommunityCustomization.preferences.hideAvatars
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer { alpha = if (immersiveFloorActive) 0.62f else 1f },
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val avatarHoverSource = remember { MutableInteractionSource() }
-            val isFloorAvatarHovered by avatarHoverSource.collectIsHoveredAsState()
-            val isSquareFloorAvatar = SpecialUserGroup.fromGroupName(post.primaryGroupName).usesMerchantBadgeStyle
-            Box(
-                modifier = Modifier
-                    .pointerHoverIcon(PointerIcon.Hand)
-                    .clickable(
-                        interactionSource = avatarHoverSource,
-                        indication = null
-                    ) { onInspectUser(post.username) }
-                    .drawBehind {
-                        if (isFloorAvatarHovered) {
-                            val strokePx = 1.8.dp.toPx()
-                            if (isSquareFloorAvatar) {
-                                val r = (size.minDimension * 0.22f).coerceIn(5.dp.toPx(), 10.dp.toPx())
-                                drawRoundRect(
-                                    color = palette.inkPrimary.copy(alpha = 0.20f),
-                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
-                                    style = Stroke(width = strokePx)
-                                )
-                            } else {
-                                drawCircle(
-                                    color = palette.inkPrimary.copy(alpha = strokePx * 0.08f + 0.16f),
-                                    radius = size.minDimension / 2f,
-                                    style = Stroke(width = strokePx)
-                                )
+            if (!hideAvatars) {
+                val avatarHoverSource = remember { MutableInteractionSource() }
+                val isFloorAvatarHovered by avatarHoverSource.collectIsHoveredAsState()
+                val isSquareFloorAvatar = SpecialUserGroup.fromGroupName(post.primaryGroupName).usesMerchantBadgeStyle
+                Box(
+                    modifier = Modifier
+                        .pointerHoverIcon(PointerIcon.Hand)
+                        .clickable(
+                            interactionSource = avatarHoverSource,
+                            indication = null
+                        ) { onInspectUser(post.username) }
+                        .drawBehind {
+                            if (isFloorAvatarHovered) {
+                                val strokePx = 1.8.dp.toPx()
+                                if (isSquareFloorAvatar) {
+                                    val r = (size.minDimension * 0.22f).coerceIn(5.dp.toPx(), 10.dp.toPx())
+                                    drawRoundRect(
+                                        color = palette.inkPrimary.copy(alpha = 0.20f),
+                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(r, r),
+                                        style = Stroke(width = strokePx)
+                                    )
+                                } else {
+                                    drawCircle(
+                                        color = palette.inkPrimary.copy(alpha = strokePx * 0.08f + 0.16f),
+                                        radius = size.minDimension / 2f,
+                                        style = Stroke(width = strokePx)
+                                    )
+                                }
                             }
                         }
-                    }
-            ) {
-                SmartAvatar(
-                    username = post.username,
-                    avatarTemplate = post.avatarTemplate,
-                    animatedAvatar = post.animatedAvatar,
-                    primaryGroupName = post.primaryGroupName,
-                    flair = if (immersiveFloorActive) null else post.flair,
-                    size = if (immersiveFloorActive) 28.dp else 42.dp,
-                    enableAnimations = enableAnimations
-                )
-            }
+                ) {
+                    SmartAvatar(
+                        username = post.username,
+                        avatarTemplate = post.avatarTemplate,
+                        animatedAvatar = post.animatedAvatar,
+                        primaryGroupName = post.primaryGroupName,
+                        flair = if (immersiveFloorActive) null else post.flair,
+                        size = if (immersiveFloorActive) 28.dp else 42.dp,
+                        enableAnimations = enableAnimations
+                    )
+                }
 
-            Spacer(modifier = Modifier.width(11.dp))
+                Spacer(modifier = Modifier.width(11.dp))
+            }
 
             Column(
                 modifier = Modifier.weight(1f)
@@ -955,13 +958,15 @@ internal fun CommunityPostFloor(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        SmartAvatar(
-                            username = boost.username,
-                            avatarTemplate = boost.avatarTemplate,
-                            animatedAvatar = null,
-                            size = 16.5.dp,
-                            enableAnimations = enableAnimations
-                        )
+                        if (!hideAvatars) {
+                            SmartAvatar(
+                                username = boost.username,
+                                avatarTemplate = boost.avatarTemplate,
+                                animatedAvatar = null,
+                                size = 16.5.dp,
+                                enableAnimations = enableAnimations
+                            )
+                        }
                         BoostInlineContent(
                             plainText = boost.plainText,
                             fontSize = 12.4.sp,
@@ -1382,13 +1387,15 @@ internal fun CommunityPostContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SmartAvatar(
-                        username = effectiveParentUsername,
-                        avatarTemplate = effectiveParentAvatar,
-                        animatedAvatar = targetReplyAnimatedAvatar ?: fetchedParentPost?.animatedAvatar,
-                        size = 24.dp,
-                        enableAnimations = enableAnimations
-                    )
+                    if (!CommunityCustomization.preferences.hideAvatars) {
+                        SmartAvatar(
+                            username = effectiveParentUsername,
+                            avatarTemplate = effectiveParentAvatar,
+                            animatedAvatar = targetReplyAnimatedAvatar ?: fetchedParentPost?.animatedAvatar,
+                            size = 24.dp,
+                            enableAnimations = enableAnimations
+                        )
+                    }
                     Column(Modifier.weight(1f)) {
                         Row(
                             Modifier.fillMaxWidth(),

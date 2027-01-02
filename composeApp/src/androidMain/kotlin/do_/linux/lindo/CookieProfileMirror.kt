@@ -149,6 +149,8 @@ internal fun persistAndroidCommunityCustomization(
         .putBoolean("ui_show_feed_created_time", custom.showFeedCreatedTime)
         .putBoolean("ui_show_feed_bookmark_badge", custom.showFeedBookmarkBadge)
         .putBoolean("ui_show_feed_topic_excerpt", custom.showFeedTopicExcerpt)
+        .putBoolean("ui_hide_avatars", custom.hideAvatars)
+        .putBoolean("ui_focus_scroll_auto_hide", custom.focusScrollAutoHide)
         .putBoolean("ui_enable_message_notifications", custom.enableMessageNotifications)
         .apply()
 }
@@ -187,6 +189,8 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         showFeedCreatedTime = prefs.getBoolean("ui_show_feed_created_time", false),
         showFeedBookmarkBadge = prefs.getBoolean("ui_show_feed_bookmark_badge", false),
         showFeedTopicExcerpt = prefs.getBoolean("ui_show_feed_topic_excerpt", false),
+        hideAvatars = prefs.getBoolean("ui_hide_avatars", false),
+        focusScrollAutoHide = prefs.getBoolean("ui_focus_scroll_auto_hide", false),
         enableMessageNotifications = prefs.getBoolean("ui_enable_message_notifications", true)
     )
 }

@@ -128,7 +128,8 @@ fun SmartAvatar(
                 ?: LinuxDoRepository.getCachedUserAvatar(username).orEmpty()
         )
     }
-    val allowLookup = LocalAllowAvatarLookup.current
+    val hideAvatars = do_.linux.lindo.ui.CommunityCustomization.preferences.hideAvatars
+    val allowLookup = LocalAllowAvatarLookup.current && !hideAvatars
     LaunchedEffect(username, effectiveTemplate, networkRestoreVersion, siteVerificationRestoreVersion, allowLookup) {
         if (effectiveTemplate.isBlank() && allowLookup) {
             val clean = username.trim().removePrefix("@")
@@ -150,11 +151,11 @@ fun SmartAvatar(
     val effectivePrimaryGroup = primaryGroupName?.takeIf { it.isNotBlank() } ?: cachedVisual?.primaryGroupName
     val effectiveAnimatedRaw = animatedAvatar?.takeIf { it.isNotBlank() } ?: cachedVisual?.animatedAvatar
 
-    val staticUrl = remember(effectiveTemplate, thumbnailSize) {
-        LinuxDoSiteRules.resolveStaticAvatarUrl(effectiveTemplate, sizePx = thumbnailSize)
+    val staticUrl = remember(effectiveTemplate, thumbnailSize, hideAvatars) {
+        if (hideAvatars) "" else LinuxDoSiteRules.resolveStaticAvatarUrl(effectiveTemplate, sizePx = thumbnailSize)
     }
-    val animatedUrl = remember(effectiveAnimatedRaw) {
-        LinuxDoSiteRules.resolveAnimatedAvatarUrl(effectiveAnimatedRaw)
+    val animatedUrl = remember(effectiveAnimatedRaw, hideAvatars) {
+        if (hideAvatars) "" else LinuxDoSiteRules.resolveAnimatedAvatarUrl(effectiveAnimatedRaw)
     }
     val palette = LocalPalette.current
     val isLightweight = palette.isLightweight
@@ -345,7 +346,7 @@ fun SmartAvatar(
                     },
                 contentAlignment = Alignment.Center
             ) {
-                if (!retryOnFailure && failedAttempt >= 0 && !staticLoaded) {
+                if (hideAvatars || (!retryOnFailure && failedAttempt >= 0 && !staticLoaded)) {
                     Box(Modifier.fillMaxSize().background(palette.tonalPill), contentAlignment = Alignment.Center) {
                         Text(username.take(1).uppercase(), color = palette.onTonalPill, fontSize = (size.value * .4f).sp)
                     }
@@ -401,7 +402,7 @@ fun SmartAvatar(
                 }
             }
 
-            if (!isLightweight && flair != null && flair.hasFlair && size >= 28.dp) {
+            if (!hideAvatars && !isLightweight && flair != null && flair.hasFlair && size >= 28.dp) {
                 // 对齐官方 d-avatar-flair.scss 比例（45px 头像配 20px 角标 ≈ 43%），避免过大角标遮挡头像主体
                 val flairSize = when {
                     size >= 68.dp -> 28.dp

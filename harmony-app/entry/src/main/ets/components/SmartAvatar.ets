@@ -7,6 +7,7 @@ import { LinDoIcon } from './LinDoIcon';
 import {
   DEFAULT_LIGHT_PALETTE,
   HEAVY_EFFECTS_ENABLED_KEY,
+  HIDE_AVATARS_ENABLED_KEY,
   isSquareAvatarUser,
   LinDoPalette,
   normalizeAbsoluteLinuxDoUrl,
@@ -90,6 +91,7 @@ export struct SmartAvatar {
   @Prop @Watch('resetMotion') animatedAvatar: string = '';
   @Prop @Watch('resetMotion') motionEnabled: boolean = true;
   @StorageProp(HEAVY_EFFECTS_ENABLED_KEY) @Watch('resetMotion') private heavyEffectsEnabled: boolean = false;
+  @StorageProp(HIDE_AVATARS_ENABLED_KEY) @Watch('resetThumbnail') private hideAvatars: boolean = false;
   @Prop scrollScope: 'none' | 'feed' | 'reader' = 'none';
   @StorageProp(APP_STORAGE_APP_IN_FOREGROUND) private foreground: boolean = true;
   @State private visible: boolean = false;
@@ -121,6 +123,9 @@ export struct SmartAvatar {
   }
 
   private avatarUrl(): string {
+    if (this.hideAvatars) {
+      return '';
+    }
     const resolved: string = this.resolvedTemplate ? this.resolvedTemplate.trim() : '';
     const template: string = this.avatarTemplate.trim() || resolved || DiscourseClient.getCachedUserAvatar(this.username);
     return resolveAvatarUrl(template, this.sizeVp <= 60 ? 144 : 288);
@@ -134,6 +139,9 @@ export struct SmartAvatar {
     if (this.lookupTimerId >= 0) {
       clearTimeout(this.lookupTimerId);
       this.lookupTimerId = -1;
+    }
+    if (this.hideAvatars) {
+      return;
     }
     if (this.avatarTemplate.trim().length > 0) {
       if (this.resolvedTemplate) {
@@ -186,7 +194,7 @@ export struct SmartAvatar {
   }
 
   private motionUrl(): string {
-    if (this.animatedAvatar.length === 0 || !this.motionEnabled || !this.heavyEffectsEnabled || !this.foreground || !this.visible || this.palette.isLightweight) {
+    if (this.hideAvatars || this.animatedAvatar.length === 0 || !this.motionEnabled || !this.heavyEffectsEnabled || !this.foreground || !this.visible || this.palette.isLightweight) {
       return '';
     }
     const thumbnail = this.avatarUrl();
@@ -342,7 +350,7 @@ export struct SmartAvatar {
       offsetY: 0
     } : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 })
 
-    if (!this.palette.isLightweight && this.flairUrl.trim().length > 0 && this.sizeVp >= 28) {
+    if (!this.hideAvatars && !this.palette.isLightweight && this.flairUrl.trim().length > 0 && this.sizeVp >= 28) {
       Stack({ alignContent: Alignment.Center }) {
         if (this.isFlairIconKey()) {
           LinDoIcon({

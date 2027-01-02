@@ -30,10 +30,12 @@ isEnhancedPollClosed,
 type EnhancedReplyNode,
 type EnhancedTopicMeta
 } from "../../lib/enhancedReading";
+import { detectBase64SnippetsFromHtml } from "../../lib/base64Text";
 import { observeCookedForumImages } from "../../lib/forumMedia";
 import type { GuestTarget } from "../../lib/guestAndLinks";
 import { observeCookedRichContent } from "../../lib/richDecorators";
 import { collectLightboxGalleryForTarget } from "../reader/readerMediaHelpers";
+import { PostBase64DecodeStrip } from "../reader/readerSections";
 import type {
 CategoryMeta,
 PostItemModel,
@@ -512,6 +514,7 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
     () => prepareCookedHtml(rawHtml, { stripPolls: true, currentTopicId: topicId }),
     [rawHtml, topicId]
   );
+  const base64Items = useMemo(() => detectBase64SnippetsFromHtml(rawHtml), [rawHtml]);
 
   /** 重新挂载图片观察器与富内容装饰器（引用展开后 HTML 被替换时需要重新绑定）。 */
   const hydrate = useCallback(() => {
@@ -874,14 +877,19 @@ export const EnhancedCookedBody = React.memo(function EnhancedCookedBody({
   };
 
   return (
-    <div
-      ref={bodyRef}
-      data-enhanced-cooked="true"
-      data-enhanced-cooked-floor={postNumber}
-      className="lindo-cooked lindo-enhanced-cooked mt-2"
-      onClick={handleClick}
-      dangerouslySetInnerHTML={{ __html: sanitized }}
-    />
+    <>
+      <div
+        ref={bodyRef}
+        data-enhanced-cooked="true"
+        data-enhanced-cooked-floor={postNumber}
+        className="lindo-cooked lindo-enhanced-cooked mt-2"
+        onClick={handleClick}
+        dangerouslySetInnerHTML={{ __html: sanitized }}
+      />
+      {base64Items.length > 0 && (
+        <PostBase64DecodeStrip items={base64Items} onLinkClick={handleClick} />
+      )}
+    </>
   );
 });
 

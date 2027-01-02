@@ -774,7 +774,7 @@ object EchGatewayManager {
      * PAC/SOCKS, or exclusion rules that actually bypass forum targets (`linux.do` / `ldstatic.com`).
      * Standard LAN exclusion lists (`localhost,127.*,10.*,192.168.*`) are accepted.
      */
-    private fun resolveSystemHttpProxyEndpoint(): Pair<String, Int>? {
+    internal fun resolveSystemHttpProxyEndpoint(): Pair<String, Int>? {
         val proxy = activeProxy()
         val selfPorts = synchronized(stateLock) { setOf(activeGatewayPort, activeOkHttpBridgePort) }
         return resolveSystemHttpProxyEndpointFromConfig(

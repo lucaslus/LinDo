@@ -112,6 +112,8 @@ export class StoredPreferencesSnapshot {
   showFeedCreatedTime: boolean = false;
   showFeedBookmarkBadge: boolean = false;
   showFeedTopicExcerpt: boolean = false;
+  hideAvatars: boolean = false;
+  focusScrollAutoHide: boolean = false;
   enableMessageNotifications: boolean = true;
   chatRich: boolean = true;
   navOrder: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';

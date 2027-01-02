@@ -51,6 +51,8 @@ import {
 } from '../ui/Wave2RichMediaViews';
 import { EchImage } from './EchImage';
 import { PollCardView } from './PollCardView';
+import { PostBase64DecodeBar } from './PostBase64DecodeBar';
+import { Base64CipherDetector } from '../core/site/Base64CipherDetector';
 
 class InlineRenderSegment {
   readonly isImage: boolean;
@@ -1559,6 +1561,56 @@ export struct PostRichContent {
     })
   }
 
+  private extractPlainTextForBase64(spans: RichInlineSpan[]): string {
+    if (spans.length === 0) {
+      return '';
+    }
+    let out: string = '';
+    for (let i: number = 0; i < spans.length; i++) {
+      const sp: RichInlineSpan = spans[i];
+      if (sp.kind === 'image' || sp.kind === 'emoji') {
+        continue;
+      }
+      if (sp.linkUrl.length > 0 && sp.text.trim().toLowerCase().startsWith('http')) {
+        out += '\n';
+        continue;
+      }
+      out += sp.text;
+      if (sp.kind === 'code' || sp.code) {
+        out += '\n';
+      }
+    }
+    return out;
+  }
+
+  private hasDetectedBase64InSpans(spans: RichInlineSpan[]): boolean {
+    const plain: string = this.extractPlainTextForBase64(spans);
+    return plain.length >= 12 && Base64CipherDetector.detectFromPlainText(plain, 1).length > 0;
+  }
+
+  private hasDetectedBase64InText(rawText: string): boolean {
+    return rawText.length >= 12 && Base64CipherDetector.detectFromPlainText(rawText, 1).length > 0;
+  }
+
+  private extractListPlainTextForBase64(items: RichInlineSpan[][]): string {
+    if (items.length === 0) {
+      return '';
+    }
+    let out: string = '';
+    for (let i: number = 0; i < items.length; i++) {
+      const line: string = this.extractPlainTextForBase64(items[i]);
+      if (line.length > 0) {
+        out += line + '\n';
+      }
+    }
+    return out;
+  }
+
+  private hasDetectedBase64InList(items: RichInlineSpan[][]): boolean {
+    const plain: string = this.extractListPlainTextForBase64(items);
+    return plain.length >= 12 && Base64CipherDetector.detectFromPlainText(plain, 1).length > 0;
+  }
+
   @Builder
   private renderRichInlineContent(
     spans: RichInlineSpan[],
@@ -2312,17 +2364,33 @@ export struct PostRichContent {
           }
         })
       } else {
-        this.renderRichInlineContent(
-          block.spans,
-          (inQuote ? 14.5 : 16) * this.fontScale,
-          (inQuote ? 22 : 25) * this.fontScale,
-          bodyColor,
-          allImgs,
-          key + '_p',
-          false,
-          inQuote,
-          false
-        )
+        Column({ space: 0 }) {
+          this.renderRichInlineContent(
+            block.spans,
+            (inQuote ? 14.5 : 16) * this.fontScale,
+            (inQuote ? 22 : 25) * this.fontScale,
+            bodyColor,
+            allImgs,
+            key + '_p',
+            false,
+            inQuote,
+            false
+          )
+          if (this.hasDetectedBase64InSpans(block.spans)) {
+            PostBase64DecodeBar({
+              sourceText: this.extractPlainTextForBase64(block.spans),
+              palette: this.palette,
+              onOpenLink: (u: string) => {
+                this.handleLinkTap(u);
+              },
+              onToast: (msg: string) => {
+                this.onToast(msg);
+              }
+            })
+          }
+        }
+        .width('100%')
+        .alignItems(HorizontalAlign.Start)
       }
     } else if (block.kind === 'list') {
       Column({ space: 4 }) {
@@ -2340,11 +2408,39 @@ export struct PostRichContent {
           .width('100%')
           .alignItems(VerticalAlign.Top)
         }, (_it: RichInlineSpan[], idx: number) => key + '_li_' + idx.toString())
+        if (this.hasDetectedBase64InList(block.listItems)) {
+          PostBase64DecodeBar({
+            sourceText: this.extractListPlainTextForBase64(block.listItems),
+            palette: this.palette,
+            onOpenLink: (u: string) => {
+              this.handleLinkTap(u);
+            },
+            onToast: (msg: string) => {
+              this.onToast(msg);
+            }
+          })
+        }
       }
       .width('100%')
       .padding({ left: 4 })
     } else if (block.kind === 'code') {
-      this.renderCodeBlock(key, block.lang, block.text)
+      Column({ space: 0 }) {
+        this.renderCodeBlock(key, block.lang, block.text)
+        if (this.hasDetectedBase64InText(block.text)) {
+          PostBase64DecodeBar({
+            sourceText: block.text,
+            palette: this.palette,
+            onOpenLink: (u: string) => {
+              this.handleLinkTap(u);
+            },
+            onToast: (msg: string) => {
+              this.onToast(msg);
+            }
+          })
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
     } else if (block.kind === 'math') {
       this.renderMathBlock(key, block.text)
     } else if (block.kind === 'image_gallery' && block.images.length > 0) {

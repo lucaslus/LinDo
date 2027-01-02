@@ -328,6 +328,30 @@ pub(super) async fn dispatch_ffi_command_with_state_path(
                 .map_err(|e| format!("diag runtime snapshot join error: {e}"))?;
             serde_json::to_value(snap).map_err(|e| e.to_string())
         }
+        "diagnose_verify_loop_egress" => {
+            let has_sys_proxy = args
+                .get("hasSysProxy")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let proxy_host = args
+                .get("proxyHost")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let proxy_port = args
+                .get("proxyPort")
+                .and_then(Value::as_u64)
+                .filter(|&p| p <= u16::MAX as u64)
+                .map(|p| p as u16);
+            tokio::task::spawn_blocking(move || {
+                ech_desktop::diagnose_verify_loop_egress_for_host(
+                    has_sys_proxy,
+                    proxy_host.as_deref(),
+                    proxy_port,
+                )
+            })
+            .await
+            .map_err(|e| format!("diagnose_verify_loop_egress join error: {e}"))
+        }
         "clear_network_memory" => {
             ech_desktop::clear_network_memory()?;
             Ok(Value::Null)

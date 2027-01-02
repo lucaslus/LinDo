@@ -33,7 +33,7 @@ import {
   LinuxDoEmojiItem
 } from '../core/site/LinuxDoEmojiCatalog';
 import { LinuxDoInternalRoute } from '../core/site/LinuxDoSiteRules';
-import { DEFAULT_LIGHT_PALETTE, isSquareAvatarUser, LinDoPalette, resolveAvatarUrl, withHexAlpha } from '../core/theme/LinDoPalette';
+import { DEFAULT_LIGHT_PALETTE, HIDE_AVATARS_ENABLED_KEY, isSquareAvatarUser, LinDoPalette, resolveAvatarUrl, withHexAlpha } from '../core/theme/LinDoPalette';
 import { APP_STORAGE_READER_DWELL_TICK, HARMONY_LIST_FLING_SPEED_LIMIT, HARMONY_LIST_FRICTION, ReaderDwellReadTracker } from '../ui/layout/LayoutMetrics';
 import { LinDoIcon } from './LinDoIcon';
 import { PostGrantedBadgeIcon, SmartAvatar, UserTitleTag } from '../ui/components/SmartAvatarAndBadges';
@@ -579,6 +579,7 @@ export struct PostFloorCard {
   @State private childLikeTick: number = 0;
   @State private fetchedReplyParent: PostItem | null = null;
   @State private boostsExpandedAll: boolean = false;
+  @StorageProp(HIDE_AVATARS_ENABLED_KEY) private hideAvatars: boolean = false;
   @State private likeBounceScale: number = 1.0;
   @StorageProp(APP_STORAGE_EMOJI_CATALOG_VERSION) private emojiCatalogVersion: number = 0;
   private parentFetchRequestedFor: number = 0;
@@ -1448,18 +1449,20 @@ export struct PostFloorCard {
       Column() {
         Row({ space: 8 }) {
           LinDoIcon({ name: this.smallActionIcon(), sizeVp: 13.5, color: this.palette.inkTertiary })
-          SmartAvatar({
-            avatarTemplate: this.post.avatarTemplate,
-            animatedAvatar: this.post.animatedAvatar,
-            motionEnabled: this.enableAnimations,
-            scrollScope: 'reader',
-            username: this.post.username,
-            sizeVp: 18,
-            palette: this.palette,
-            onTap: () => {
-              this.onInspectUser(this.post.username);
-            }
-          })
+          if (!this.hideAvatars) {
+            SmartAvatar({
+              avatarTemplate: this.post.avatarTemplate,
+              animatedAvatar: this.post.animatedAvatar,
+              motionEnabled: this.enableAnimations,
+              scrollScope: 'reader',
+              username: this.post.username,
+              sizeVp: 18,
+              palette: this.palette,
+              onTap: () => {
+                this.onInspectUser(this.post.username);
+              }
+            })
+          }
           Text(this.primaryAuthorName())
             .fontSize(11.8 * this.fontScale)
             .fontWeight(FontWeight.Medium)
@@ -1491,20 +1494,22 @@ export struct PostFloorCard {
         Column() {
           // 头部：42vp 头像 + Bold 作者名 + 管理员/版主盾 + 徽章 + 楼主 + 最佳解答 + ✎ version + 楼层时间 + 未读金点
           Row({ space: 11 }) {
-            SmartAvatar({
-              avatarTemplate: this.post.avatarTemplate,
-              animatedAvatar: this.post.animatedAvatar,
-              motionEnabled: this.enableAnimations,
-              scrollScope: 'reader',
-              username: this.post.username,
-              primaryGroupName: this.post.primaryGroupName,
-              flairUrl: this.post.flairUrl,
-              sizeVp: 42,
-              palette: this.palette,
-              onTap: () => {
-                this.onInspectUser(this.post.username);
-              }
-            })
+            if (!this.hideAvatars) {
+              SmartAvatar({
+                avatarTemplate: this.post.avatarTemplate,
+                animatedAvatar: this.post.animatedAvatar,
+                motionEnabled: this.enableAnimations,
+                scrollScope: 'reader',
+                username: this.post.username,
+                primaryGroupName: this.post.primaryGroupName,
+                flairUrl: this.post.flairUrl,
+                sizeVp: 42,
+                palette: this.palette,
+                onTap: () => {
+                  this.onInspectUser(this.post.username);
+                }
+              })
+            }
 
             Column({ space: 2 }) {
               Row({ space: 4.5 }) {
@@ -1682,7 +1687,7 @@ export struct PostFloorCard {
               })
             } else {
               Row({ space: 8 }) {
-                if (this.replyBannerAvatar().length > 0) {
+                if (!this.hideAvatars && this.replyBannerAvatar().length > 0) {
                   SmartAvatar({
                     avatarTemplate: this.replyBannerAvatar(),
                     username: this.post.replyToUsername,
@@ -1841,11 +1846,13 @@ export struct PostFloorCard {
             Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(7), cross: LengthMetrics.vp(7) } }) {
               ForEach(this.visibleBoostsList(), (chip: PostBoostChip) => {
                 Row({ space: 5 }) {
-                  BoostChipAvatar({
-                    avatarTemplate: chip.avatarTemplate,
-                    username: chip.username,
-                    palette: this.palette
-                  })
+                  if (!this.hideAvatars) {
+                    BoostChipAvatar({
+                      avatarTemplate: chip.avatarTemplate,
+                      username: chip.username,
+                      palette: this.palette
+                    })
+                  }
                   if (this.boostHasImage(chip.raw)) {
                     ForEach(this.boostTokensList(chip.raw), (tk: BoostTextToken, ti: number) => {
                       if (tk.isImage) {
@@ -2284,20 +2291,22 @@ export struct PostFloorCard {
                 ForEach(this.mergedChildReplies(), (cr: PostItem) => {
                   Column() {
                     Row({ space: 9 }) {
-                      SmartAvatar({
-                        avatarTemplate: cr.avatarTemplate,
-                        animatedAvatar: cr.animatedAvatar,
-                        motionEnabled: this.enableAnimations,
-                        scrollScope: 'reader',
-                        username: cr.username,
-                        primaryGroupName: cr.primaryGroupName,
-                        flairUrl: cr.flairUrl,
-                        sizeVp: 28,
-                        palette: this.palette,
-                        onTap: () => {
-                          this.onInspectUser(cr.username);
-                        }
-                      })
+                      if (!this.hideAvatars) {
+                        SmartAvatar({
+                          avatarTemplate: cr.avatarTemplate,
+                          animatedAvatar: cr.animatedAvatar,
+                          motionEnabled: this.enableAnimations,
+                          scrollScope: 'reader',
+                          username: cr.username,
+                          primaryGroupName: cr.primaryGroupName,
+                          flairUrl: cr.flairUrl,
+                          sizeVp: 28,
+                          palette: this.palette,
+                          onTap: () => {
+                            this.onInspectUser(cr.username);
+                          }
+                        })
+                      }
                       Column() {
                         Row({ space: 4.5 }) {
                           Text(cr.displayName.trim().length > 0 ? cr.displayName : cr.username)

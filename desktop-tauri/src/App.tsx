@@ -55,6 +55,7 @@ import { recordApp, type CommunityRoute } from "./lib/communityTools";
 import { useDirectChatUnread } from "./lib/chatUnread";
 import { OpenTopicBar } from "./components/OpenTopicBar";
 import { WindowsWindowControls } from "./components/WindowsWindowControls";
+import { AvatarContextMenuProvider } from "./features/pc-only/avatarContextMenu";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -1057,9 +1058,19 @@ export const App: React.FC = () => {
         preferences.themeStyle,
         false,
         preferences.enableAnimations,
-        isDark
+        isDark,
+        {
+          hideAvatars: preferences.hideAvatars === true,
+          focusScrollAutoHide: preferences.focusScrollAutoHide === true,
+        }
       ),
-    [preferences.themeStyle, preferences.enableAnimations, isDark]
+    [
+      preferences.themeStyle,
+      preferences.enableAnimations,
+      isDark,
+      preferences.hideAvatars,
+      preferences.focusScrollAutoHide,
+    ]
   );
   const effectiveAnimations = uiVisualMode.enableAnimations;
   enableAnimationsRef.current = effectiveAnimations;
@@ -5047,6 +5058,7 @@ export const App: React.FC = () => {
   return (
     <UiVisualModeProvider value={uiVisualMode}>
     <DesktopAppIconProvider value={normalizeDesktopAppIcon(preferences.appIcon)}>
+    <AvatarContextMenuProvider onNotify={(msg) => setGlobalNotice(msg)}>
     <WindowsWindowControls enabled={platform === "windows"} />
     <div
       className="relative flex h-screen w-screen overflow-hidden"
@@ -6942,6 +6954,7 @@ export const App: React.FC = () => {
         onSetGlobalNotice={setGlobalNotice}
       />
     </div>
+    </AvatarContextMenuProvider>
     </DesktopAppIconProvider>
     </UiVisualModeProvider>
   );

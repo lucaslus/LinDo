@@ -1,4 +1,5 @@
 import { LinuxDoEmojiCatalog } from '../main/ets/core/site/LinuxDoEmojiCatalog';
+import { Base64CipherDetector, DetectedBase64Snippet } from '../main/ets/core/site/Base64CipherDetector';
 import { chatBottomInsetVp, shouldUseWideSplitLayout } from '../main/ets/ui/layout/LayoutMetrics';
 import { resolveAvatarUrl } from '../main/ets/core/theme/LinDoPalette';
 import { describe, it, expect } from '@ohos/hypium';
@@ -784,6 +785,25 @@ export default function siteRulesAndFloorStoreTest(): void {
 
       const doc: string = buildSignatureWebViewDocument('<img src="https://shields.io/badge/a-b-blue" />', false);
       expect(doc).assertContain('<meta name="referrer" content="no-referrer" />');
+    });
+
+    it('base64CipherDetector_decodesTextAndRejectsHashes', 0, () => {
+      const urlEncoded: string = 'aHR0cHM6Ly9saW51eC5kby90L3RvcGljLzMzMjg5NDM=';
+      const urlHits: DetectedBase64Snippet[] = Base64CipherDetector.detectFromPlainText('地址：' + urlEncoded);
+      expect(urlHits.length).assertEqual(1);
+      expect(urlHits[0].decoded).assertEqual('https://linux.do/t/topic/3328943');
+      expect(urlHits[0].isUrl).assertTrue();
+
+      const zhHits: DetectedBase64Snippet[] = Base64CipherDetector.detectFromPlainText(
+        '口令：55yf6K+aIMK3IOWPi+WWhCDCtyDlm6Lnu5Mgwrcg5LiT5Lia'
+      );
+      expect(zhHits.length).assertEqual(1);
+      expect(zhHits[0].decoded.includes('真诚')).assertTrue();
+
+      const falsePositives: DetectedBase64Snippet[] = Base64CipherDetector.detectFromPlainText(
+        'SHA256 5b440363d3a006faa0ac2c03ba092965ddc5ebfe011ca9de2b8933333e001dc4 TopicReaderFloatingBottomActions https://example.com/' + urlEncoded + ' https://example.com/auth?token=' + urlEncoded + '#' + urlEncoded
+      );
+      expect(falsePositives.length).assertEqual(0);
     });
   });
 }

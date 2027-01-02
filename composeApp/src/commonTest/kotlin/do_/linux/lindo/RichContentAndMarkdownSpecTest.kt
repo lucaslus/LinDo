@@ -442,7 +442,30 @@ class RichContentAndMarkdownSpecTest {
             assertFalse(defaultPrefs.showFeedCreatedTime)
             assertFalse(defaultPrefs.showFeedBookmarkBadge)
             assertFalse(defaultPrefs.showFeedTopicExcerpt)
+            assertFalse(defaultPrefs.hideAvatars)
+            assertFalse(defaultPrefs.focusScrollAutoHide)
             assertTrue(defaultPrefs.enableMessageNotifications)
+
+            // LD-161: SearchSortOrder includes LATEST_TOPIC and READ
+            assertEquals("latest_topic", do_.linux.lindo.core.copy.SearchSortOrder.LATEST_TOPIC.wireOrder)
+            assertEquals("read", do_.linux.lindo.core.copy.SearchSortOrder.READ.wireOrder)
+
+            // LD-157: Base64CipherDetector decodes URLs & Chinese text while rejecting hex/identifiers/URLs
+            val urlEncoded = "aHR0cHM6Ly9saW51eC5kby90L3RvcGljLzMzMjg5NDM="
+            val b64Hits = do_.linux.lindo.core.render.Base64CipherDetector.detectFromPlainText("分享链接：$urlEncoded")
+            assertEquals(1, b64Hits.size)
+            assertEquals("https://linux.do/t/topic/3328943", b64Hits.first().decoded)
+            assertTrue(b64Hits.first().isUrl)
+            val zhHits = do_.linux.lindo.core.render.Base64CipherDetector.detectFromPlainText(
+                "口令：55yf6K+aIMK3IOWPi+WWhCDCtyDlm6Lnu5Mgwrcg5LiT5Lia"
+            )
+            assertEquals(1, zhHits.size)
+            assertTrue(zhHits.first().decoded.contains("真诚"))
+            assertTrue(
+                do_.linux.lindo.core.render.Base64CipherDetector.detectFromPlainText(
+                    "SHA256 5b440363d3a006faa0ac2c03ba092965ddc5ebfe011ca9de2b8933333e001dc4 TopicReaderFloatingBottomActions https://example.com/$urlEncoded https://example.com/auth?token=$urlEncoded#$urlEncoded"
+                ).isEmpty()
+            )
         } finally {
             UserApiKeyAuthManager.webViewHttpExecutor = prevHttp
         }

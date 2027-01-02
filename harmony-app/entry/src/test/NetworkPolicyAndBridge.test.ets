@@ -35,14 +35,18 @@ import {
 } from '../main/ets/core/network/PostLoginSettlePolicy';
 import {
   BridgeHttpResponse,
+  ParsedProxyEndpoint,
   WebBridgeContract,
   canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
+  describeChallengeLoopingHint,
   describeChallengeWidgetSubresourceBlocked,
+  describeVerifyLoopEgressIssue,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
   isLinuxDoEcosystemOrChallengeUrl,
   isVerificationChallengeLooping,
+  parseProxyHostPort,
   resolveModalPostChallengeReturnUrl,
   shouldEnableModalLinuxDoChallengeProtection,
   shouldNavigateBackInsideModal,
@@ -378,9 +382,9 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
-      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.8-beta.1');
-      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(270);
-      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002270);
+      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.8-beta.2');
+      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(271);
+      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002271);
       AppUpdateManager.resetPreviewStateForTest();
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();
@@ -572,6 +576,34 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(canOfferForceDirectRecovery('system_default', true, false, false, true, '')).assertFalse();
       expect(canOfferForceDirectRecovery('ech_force_direct', true, false, false, true, '')).assertFalse();
       expect(canOfferForceDirectRecovery('smart_auto', true, false, true, true, '')).assertFalse();
+
+      expect(describeVerifyLoopEgressIssue(false, false)).assertEqual('');
+      expect(describeVerifyLoopEgressIssue(true, false)).assertContain('关闭 IPv6');
+      expect(describeVerifyLoopEgressIssue(true, false)).assertContain('全局模式无效');
+      expect(describeVerifyLoopEgressIssue(false, true)).assertContain('同一固定节点策略组');
+      expect(describeChallengeLoopingHint(true, true, false, '')).assertEqual('验证反复跳转，可切换代理为全局模式重试');
+      expect(describeChallengeLoopingHint(false, true, false, '')).assertContain('关闭 IPv6');
+      expect(describeChallengeLoopingHint(false, false, false, '  自定义诊断提示  ')).assertEqual('自定义诊断提示');
+      expect(describeChallengeLoopingHint(false, true, false, '   ')).assertContain('关闭 IPv6');
+      expect(describeChallengeLoopingHint(false, false, false, '')).assertContain('固定代理单节点');
+
+      const p4: ParsedProxyEndpoint | null = parseProxyHostPort('127.0.0.1:7890');
+      expect(p4 !== null && p4.host === '127.0.0.1' && p4.port === 7890).assertTrue();
+      const pDomain: ParsedProxyEndpoint | null = parseProxyHostPort('proxy.lan:10808');
+      expect(pDomain !== null && pDomain.host === 'proxy.lan' && pDomain.port === 10808).assertTrue();
+      const p6: ParsedProxyEndpoint | null = parseProxyHostPort('[2001:db8::1]:7890');
+      expect(p6 !== null && p6.host === '2001:db8::1' && p6.port === 7890).assertTrue();
+      expect(parseProxyHostPort('') === null).assertTrue();
+      expect(parseProxyHostPort(':0') === null).assertTrue();
+      expect(parseProxyHostPort('2001:db8::1') === null).assertTrue();
+      expect(parseProxyHostPort('[2001:db8::1]') === null).assertTrue();
+      expect(parseProxyHostPort('[2001:db8::1:7890') === null).assertTrue();
+      expect(parseProxyHostPort('2001:db8::1]:7890') === null).assertTrue();
+      expect(parseProxyHostPort('http://127.0.0.1:7890') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:7890/pac') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:0') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:65536') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:78.9') === null).assertTrue();
 
       NetworkPolicyEngine.resetReadingSyncChallengeState();
       expect(NetworkPolicyEngine.deferReadingTimings(1, 10_000)).assertEqual(120_000);

@@ -60,6 +60,7 @@ static MAIN_WINDOW_MINIMIZED: AtomicBool = AtomicBool::new(false);
 pub mod attachments;
 pub mod commands;
 pub mod deeplink;
+pub mod pc_only;
 #[cfg(any(target_os = "windows", target_os = "linux", test))]
 pub mod platform_bridge_state;
 #[cfg(test)]

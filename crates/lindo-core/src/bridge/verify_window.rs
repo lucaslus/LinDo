@@ -2329,6 +2329,7 @@ impl BridgeEngine {
         let mut rescue_emitted = false;
         let mut widget_blocked_handled = false;
         let mut loop_rescue_emitted = false;
+        let mut dual_stack_co_route_reloaded = false;
         let mut tried_rescue_modes: Vec<String> = {
             let initial_mode = crate::ech_desktop::current_snapshot().mode;
             if initial_mode.trim().is_empty() {
@@ -2398,7 +2399,16 @@ impl BridgeEngine {
                 );
             }
         }
-        crate::ech_desktop::ensure_co_route_ready_before_verify(app).await;
+        let pre_verify_loop_active = {
+            let now = now_epoch_ms();
+            let mut det = self.challenge_loop_detector.lock().unwrap();
+            det.is_loop_detected(now) || det.last_pass_age_secs(now).is_some_and(|age| age <= 45)
+        };
+        crate::ech_desktop::ensure_co_route_ready_before_verify_with_loop_hint(
+            app,
+            pre_verify_loop_active,
+        )
+        .await;
         native_call("navigate", json!({ "url": target }), 10).await?;
         let is_otp_window = matches!(window, SiteWindow::Otp(_));
         let original_user_target = target.clone();
@@ -3126,6 +3136,34 @@ impl BridgeEngine {
                 None
             };
             if let Some(reason_enum) = rescue_trigger {
+                let mut loop_egress = crate::ech_desktop::VerifyLoopEgressReport::default();
+                if reason_enum == crate::domains::verify_routing::RescueReason::ChallengeLoop
+                    && !ech_snap_for_rescue.active
+                    && !is_force_direct_mode
+                    && (ech_snap_for_rescue.proxy_or_vpn_active
+                        || ech_snap_for_rescue.upstream_fake_ip)
+                {
+                    loop_egress =
+                        crate::ech_desktop::escalate_or_inspect_verify_loop_egress().await;
+                    if loop_egress.newly_healed_co_route && !dual_stack_co_route_reloaded {
+                        dual_stack_co_route_reloaded = true;
+                        emit_diag(
+                            app,
+                            "INFO",
+                            "NET",
+                            "CoRoute",
+                            "检测到同节点双栈验证循环，已将验证码通道对齐至论坛同一代理出口并重新加载",
+                            Some(&format!(
+                                "mode={kind} responses={}",
+                                transport.challenge_responses
+                            )),
+                        );
+                        self.site_window_force_direct_reload
+                            .fetch_add(1, Ordering::AcqRel);
+                        self.verify_event_notify.notify_one();
+                        continue;
+                    }
+                }
                 let ech_snap = crate::ech_desktop::current_snapshot();
                 let reason_str = match reason_enum {
                     crate::domains::verify_routing::RescueReason::WidgetBlocked => "widget_blocked",
@@ -3184,6 +3222,18 @@ impl BridgeEngine {
                             Some("system_default") => "跟随系统网络重试",
                             _ => "",
                         };
+                        let egress_hint = if reason_enum
+                            == crate::domains::verify_routing::RescueReason::ChallengeLoop
+                            && recommended_mode.is_none()
+                            && !ech_snap.vpn_yielded
+                        {
+                            crate::domains::verify_routing::describe_verify_loop_egress_issue(
+                                loop_egress.dual_stack_split,
+                                loop_egress.cross_route_split,
+                            )
+                        } else {
+                            None
+                        };
                         let _ = app.emit(
                             "lindo://site-window-rescue",
                             json!({
@@ -3195,6 +3245,9 @@ impl BridgeEngine {
                                 "vpnYielded": ech_snap.vpn_yielded,
                                 "proxyOrVpnActive": ech_snap.proxy_or_vpn_active,
                                 "tunActive": ech_snap.tun_active,
+                                "dualStackSplit": loop_egress.dual_stack_split,
+                                "crossRouteSplit": loop_egress.cross_route_split,
+                                "egressHint": egress_hint,
                             }),
                         );
                         let _ = native_call(

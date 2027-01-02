@@ -41,6 +41,7 @@ pub struct NetProbeOptions {
     pub third_party_proxy_spec: SystemProxySpec,
     pub listen_port: u16,
     pub allow_co_route_heal: bool,
+    pub escalate_same_colo_dual_stack: bool,
 }
 
 impl Default for NetProbeOptions {
@@ -53,6 +54,7 @@ impl Default for NetProbeOptions {
             third_party_proxy_spec: SystemProxySpec::Direct,
             listen_port: 0,
             allow_co_route_heal: false,
+            escalate_same_colo_dual_stack: false,
         }
     }
 }
@@ -70,6 +72,8 @@ pub struct PathProbeSummary {
     pub challenge_ok: bool,
     pub challenge_rtt_ms: Option<u64>,
     pub challenge_colo: Option<String>,
+    #[serde(default)]
+    pub challenge_loc: Option<String>,
     pub challenge_err: Option<String>,
     pub challenge_tls_reset: bool,
     pub github_ok: bool,
@@ -77,6 +81,8 @@ pub struct PathProbeSummary {
     pub egress_ip_match: Option<bool>,
     pub dual_stack_mismatch: bool,
     pub colo_match: Option<bool>,
+    #[serde(default)]
+    pub same_colo_dual_stack: bool,
     #[serde(default)]
     pub raw_egress_split_or_blocked: bool,
     #[serde(default)]
@@ -164,6 +170,40 @@ pub(crate) fn compare_egress_ips(
         }
         _ => (Some(a.trim().eq_ignore_ascii_case(b.trim())), false),
     }
+}
+
+/// Identifies a benign single-node dual-stack egress (`linux.do` IPv4-only `A` record +
+/// `challenges.cloudflare.com` dual-stack `AAAA` record terminating at the exact same Cloudflare
+/// data center `colo` and identical non-empty GeoIP `loc`).
+///
+/// Fail-closed: if either `forum_loc` or `challenge_loc` is missing/empty or differs (e.g. a
+/// domestic `CN` leak or cross-country tunnel sharing an Anycast PoP), returns `false` so
+/// co-routing probes immediately.
+pub fn is_benign_same_colo_dual_stack(summary: &PathProbeSummary) -> bool {
+    if !summary.forum_ok
+        || !summary.challenge_ok
+        || !summary.dual_stack_mismatch
+        || summary.colo_match != Some(true)
+    {
+        return false;
+    }
+    let Some(f_loc) = summary
+        .forum_loc
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    let Some(c_loc) = summary
+        .challenge_loc
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return false;
+    };
+    f_loc.eq_ignore_ascii_case(c_loc)
 }
 
 fn build_probe_tls_connector() -> Result<Arc<SslConnector>, String> {
@@ -626,6 +666,7 @@ async fn probe_system_route_core(
     listen_port: u16,
     include_github: bool,
     allow_co_route_heal: bool,
+    escalate_same_colo_dual_stack: bool,
 ) -> PathProbeSummary {
     let forum_fut = {
         let connector = Arc::clone(&connector);
@@ -709,19 +750,26 @@ async fn probe_system_route_core(
     let mut summary = summarize_path(forum, challenge, github_ok, github_rtt_ms);
 
     // Self-verifying Challenge Egress Co-Routing probe:
-    // Run ONLY when `allow_co_route_heal` is eligible (active proxy/VPN/FakeIP on a supported
-    // gateway platform) and `linux.do` succeeds on the system/proxy route while raw
-    // `challenges.cloudflare.com` is either blocked (`!challenge_ok`) or egress-split
-    // (`egress_ip_match == Some(false)` or `dual_stack_mismatch`). Healthy consistent
-    // proxies and unproxied direct networks never trigger this probe.
+    // - By default (`escalate_same_colo_dual_stack == false`), benign single-node dual-stack
+    //   (`linux.do` IPv4 + `challenges.cloudflare.com` IPv6 terminating at the same Cloudflare
+    //   `colo` without a `CN` vs non-`CN` leak) is left 100% untouched on the native browser
+    //   stack, matching official Chrome/Safari behavior.
+    // - True cross-route splits (`!challenge_ok`, same-family multi-IP mismatch, cross-colo
+    //   dual-stack, or domestic IPv6 leak) immediately probe co-routing.
+    // - When a real verification loop is observed (`escalate_same_colo_dual_stack == true`),
+    //   same-colo dual-stack is also probed to unify IPv6 onto the proxy's IPv4 exit if possible.
+    let same_colo_dual_stack = is_benign_same_colo_dual_stack(&summary);
+    summary.same_colo_dual_stack = same_colo_dual_stack;
     let raw_split_or_blocked = summary.forum_ok
         && (!summary.challenge_ok
-            || summary.egress_ip_match == Some(false)
-            || summary.dual_stack_mismatch);
+            || (!summary.dual_stack_mismatch && summary.egress_ip_match == Some(false))
+            || (summary.dual_stack_mismatch && !same_colo_dual_stack));
     summary.raw_egress_split_or_blocked = raw_split_or_blocked;
+    let should_attempt_co_route =
+        raw_split_or_blocked || (escalate_same_colo_dual_stack && same_colo_dual_stack);
 
     if allow_co_route_heal
-        && raw_split_or_blocked
+        && should_attempt_co_route
         && !matches!(spec, SystemProxySpec::Unresolvable(_))
     {
         // Re-verify 3-way parsed IP equality (`initial_forum_ip == f_res.ip == c_res.ip`) in memory
@@ -790,6 +838,7 @@ async fn probe_system_route_core(
                 summary.challenge_ok = true;
                 summary.challenge_rtt_ms = c_res.rtt_ms;
                 summary.challenge_colo = c_res.trace.colo.clone();
+                summary.challenge_loc = c_res.trace.loc.clone();
                 summary.challenge_err = None;
                 summary.challenge_tls_reset = false;
                 summary.egress_ip_match = Some(true);
@@ -815,6 +864,7 @@ async fn probe_system_route_path(
         opts.listen_port,
         true,
         opts.allow_co_route_heal,
+        opts.escalate_same_colo_dual_stack,
     )
     .await
 }
@@ -826,10 +876,56 @@ pub async fn probe_system_co_route_only(
     system_proxy_spec: SystemProxySpec,
     listen_port: u16,
 ) -> Result<PathProbeSummary, String> {
+    probe_system_co_route_with_options(system_proxy_spec, listen_port, false).await
+}
+
+pub async fn probe_system_co_route_with_options(
+    system_proxy_spec: SystemProxySpec,
+    listen_port: u16,
+    escalate_same_colo_dual_stack: bool,
+) -> Result<PathProbeSummary, String> {
     let connector = build_probe_tls_connector()?;
     match timeout(
         Duration::from_millis(4500),
-        probe_system_route_core(connector, system_proxy_spec, listen_port, false, true),
+        probe_system_route_core(
+            connector,
+            system_proxy_spec,
+            listen_port,
+            false,
+            true,
+            escalate_same_colo_dual_stack,
+        ),
+    )
+    .await
+    {
+        Ok(summary) => Ok(summary),
+        Err(_) => Ok(PathProbeSummary {
+            forum_err: Some("timeout".to_string()),
+            challenge_err: Some("timeout".to_string()),
+            ..PathProbeSummary::default()
+        }),
+    }
+}
+
+/// Strictly read-only 2-connection `/cdn-cgi/trace` egress check (`allow_co_route_heal = false`)
+/// for mobile/host-managed WebViews (Android `WebView` & HarmonyOS `ArkWeb`) that do not route
+/// through the desktop `co_route_via_forum` gateway. Preserves raw `egress_ip_match` and
+/// `dual_stack_mismatch` without opening extra co-route sockets.
+pub async fn probe_system_egress_readonly(
+    system_proxy_spec: SystemProxySpec,
+    listen_port: u16,
+) -> Result<PathProbeSummary, String> {
+    let connector = build_probe_tls_connector()?;
+    match timeout(
+        Duration::from_millis(4500),
+        probe_system_route_core(
+            connector,
+            system_proxy_spec,
+            listen_port,
+            false,
+            false,
+            false,
+        ),
     )
     .await
     {
@@ -865,6 +961,7 @@ fn summarize_path(
         challenge_ok: challenge.ok,
         challenge_rtt_ms: challenge.rtt_ms,
         challenge_colo: challenge.trace.colo,
+        challenge_loc: challenge.trace.loc,
         challenge_err: challenge.err_kind,
         challenge_tls_reset: challenge.tls_reset,
         github_ok,
@@ -872,6 +969,7 @@ fn summarize_path(
         egress_ip_match,
         dual_stack_mismatch,
         colo_match,
+        same_colo_dual_stack: false,
         raw_egress_split_or_blocked: false,
         co_route_healed: false,
     }
@@ -987,6 +1085,10 @@ mod tests {
         BlockedChallengeHealableAnycast,
         CorporateMitmForgesConnectHostCert,
         SnifferOverridesSniToDifferentIp,
+        SameColoDualStackHealableAnycast,
+        SameColoDualStackSniSniffer,
+        DomesticIpv6LeakSameColo,
+        CrossColoDualStackSplit,
     }
 
     async fn spawn_mock_tls_connect_proxy(
@@ -1096,35 +1198,63 @@ mod tests {
                     } else {
                         sni.as_str()
                     };
-                    let (ip, colo) = match behavior {
-                        MockProxyBehavior::HealthySameIp => ("203.0.113.88", "NRT"),
+                    let (ip, colo, loc) = match behavior {
+                        MockProxyBehavior::HealthySameIp => ("203.0.113.88", "NRT", "JP"),
                         MockProxyBehavior::SplitHealableAnycast => {
                             if connect_target == "linux.do" {
-                                ("203.0.113.88", "NRT")
+                                ("203.0.113.88", "NRT", "JP")
                             } else {
-                                ("114.114.114.1", "SHA")
+                                ("198.51.100.42", "SHA", "CN")
                             }
                         }
                         MockProxyBehavior::BlockedChallengeHealableAnycast => {
-                            ("203.0.113.88", "NRT")
+                            ("203.0.113.88", "NRT", "JP")
                         }
                         MockProxyBehavior::CorporateMitmForgesConnectHostCert => {
                             if connect_target == "linux.do" {
-                                ("203.0.113.88", "NRT")
+                                ("203.0.113.88", "NRT", "JP")
                             } else {
-                                ("114.114.114.1", "SHA")
+                                ("198.51.100.42", "SHA", "CN")
                             }
                         }
                         MockProxyBehavior::SnifferOverridesSniToDifferentIp => {
                             if effective_host == "linux.do" {
-                                ("203.0.113.88", "NRT")
+                                ("203.0.113.88", "NRT", "JP")
                             } else {
-                                ("114.114.114.1", "SHA")
+                                ("198.51.100.42", "SHA", "CN")
+                            }
+                        }
+                        MockProxyBehavior::SameColoDualStackHealableAnycast => {
+                            if connect_target == "linux.do" {
+                                ("203.0.113.88", "NRT", "JP")
+                            } else {
+                                ("2001:db8:85a3::88", "NRT", "JP")
+                            }
+                        }
+                        MockProxyBehavior::SameColoDualStackSniSniffer => {
+                            if effective_host == "linux.do" {
+                                ("203.0.113.88", "NRT", "JP")
+                            } else {
+                                ("2001:db8:85a3::88", "NRT", "JP")
+                            }
+                        }
+                        MockProxyBehavior::DomesticIpv6LeakSameColo => {
+                            if connect_target == "linux.do" {
+                                ("203.0.113.88", "HKG", "HK")
+                            } else {
+                                ("2001:db8:4400::88", "HKG", "CN")
+                            }
+                        }
+                        MockProxyBehavior::CrossColoDualStackSplit => {
+                            if connect_target == "linux.do" {
+                                ("203.0.113.88", "NRT", "JP")
+                            } else {
+                                ("2001:db8:9999::1", "LAX", "US")
                             }
                         }
                     };
                     let body = format!(
-                        "h={effective_host}\nip={ip}\ncolo={colo}\nloc=JP\ntls=TLSv1.3\n"
+                        "h={effective_host}\nip={ip}\ncolo={colo}\nloc={loc}\ntls=TLSv1.3\n"
                     );
                     let resp = format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -1154,7 +1284,8 @@ mod tests {
             proxy: crate::proxy::UpstreamProxy::from_socket_addr(addr_ok),
             bypass: Vec::new(),
         };
-        let sum_ok = probe_system_route_core(Arc::clone(&connector), spec_ok, 0, false, true).await;
+        let sum_ok =
+            probe_system_route_core(Arc::clone(&connector), spec_ok, 0, false, true, false).await;
         assert!(sum_ok.forum_ok && sum_ok.challenge_ok);
         assert_eq!(sum_ok.egress_ip_match, Some(true));
         assert!(!sum_ok.raw_egress_split_or_blocked);
@@ -1178,7 +1309,8 @@ mod tests {
             bypass: Vec::new(),
         };
         let sum_split =
-            probe_system_route_core(Arc::clone(&connector), spec_split, 0, false, true).await;
+            probe_system_route_core(Arc::clone(&connector), spec_split, 0, false, true, false)
+                .await;
         assert!(sum_split.forum_ok && sum_split.challenge_ok);
         assert!(sum_split.raw_egress_split_or_blocked);
         assert!(sum_split.co_route_healed);
@@ -1198,7 +1330,7 @@ mod tests {
             bypass: Vec::new(),
         };
         let sum_blk =
-            probe_system_route_core(Arc::clone(&connector), spec_blk, 0, false, true).await;
+            probe_system_route_core(Arc::clone(&connector), spec_blk, 0, false, true, false).await;
         assert!(sum_blk.forum_ok && sum_blk.challenge_ok);
         assert!(sum_blk.raw_egress_split_or_blocked);
         assert!(sum_blk.co_route_healed);
@@ -1217,7 +1349,7 @@ mod tests {
             bypass: Vec::new(),
         };
         let sum_mitm =
-            probe_system_route_core(Arc::clone(&connector), spec_mitm, 0, false, true).await;
+            probe_system_route_core(Arc::clone(&connector), spec_mitm, 0, false, true, false).await;
         assert!(sum_mitm.raw_egress_split_or_blocked);
         assert!(!sum_mitm.co_route_healed);
         assert_eq!(sum_mitm.egress_ip_match, Some(false));
@@ -1234,18 +1366,189 @@ mod tests {
             proxy: crate::proxy::UpstreamProxy::from_socket_addr(addr_sni),
             bypass: Vec::new(),
         };
-        let sum_sni =
-            probe_system_route_core(Arc::clone(&connector), spec_sni.clone(), 0, false, true).await;
+        let sum_sni = probe_system_route_core(
+            Arc::clone(&connector),
+            spec_sni.clone(),
+            0,
+            false,
+            true,
+            false,
+        )
+        .await;
         assert!(sum_sni.raw_egress_split_or_blocked);
         assert!(!sum_sni.co_route_healed);
         assert_eq!(sum_sni.egress_ip_match, Some(false));
 
         // E. Unproxied / ineligible (`allow_co_route_heal = false`): never mutates or runs co-route probe
         let sum_disabled =
-            probe_system_route_core(Arc::clone(&connector), spec_sni, 0, false, false).await;
+            probe_system_route_core(Arc::clone(&connector), spec_sni, 0, false, false, false).await;
         assert!(sum_disabled.raw_egress_split_or_blocked);
         assert!(!sum_disabled.co_route_healed);
         assert_eq!(sum_disabled.egress_ip_match, Some(false));
         task_sni.abort();
+
+        // F1. Benign same-node dual-stack (`linux.do` IPv4 -> NRT/JP, `challenges.cloudflare.com`
+        // IPv6 -> NRT/JP):
+        // - Normal probe (`escalate_same_colo_dual_stack = false`): fires ONLY 2 connections,
+        //   leaves route untouched (`co_route_healed = false`, `raw_egress_split_or_blocked = false`,
+        //   `same_colo_dual_stack = true`) so native HTTP/2 + HTTP/3 + HSTS stay intact.
+        // - Escalated probe on real verification loop (`escalate_same_colo_dual_stack = true`):
+        //   verifies 3-way IPv4 alignment over `CONNECT linux.do:443` and heals cleanly!
+        let (addr_ds, cnt_ds, task_ds) = spawn_mock_tls_connect_proxy(
+            Arc::clone(&ca),
+            MockProxyBehavior::SameColoDualStackHealableAnycast,
+        )
+        .await;
+        let spec_ds = SystemProxySpec::Proxy {
+            proxy: crate::proxy::UpstreamProxy::from_socket_addr(addr_ds),
+            bypass: Vec::new(),
+        };
+        let sum_ds_default = probe_system_route_core(
+            Arc::clone(&connector),
+            spec_ds.clone(),
+            0,
+            false,
+            true,
+            false,
+        )
+        .await;
+        assert!(sum_ds_default.forum_ok && sum_ds_default.challenge_ok);
+        assert!(sum_ds_default.same_colo_dual_stack);
+        assert!(sum_ds_default.dual_stack_mismatch);
+        assert_eq!(sum_ds_default.colo_match, Some(true));
+        assert!(!sum_ds_default.raw_egress_split_or_blocked);
+        assert!(!sum_ds_default.co_route_healed);
+        assert_eq!(
+            cnt_ds.load(std::sync::atomic::Ordering::Acquire),
+            2,
+            "benign same-colo dual-stack proxy must NOT fire extra co-route connections by default"
+        );
+        let serialized_ds = serde_json::to_string(&sum_ds_default).unwrap();
+        assert!(
+            !serialized_ds.contains("203.0.113.88") && !serialized_ds.contains("2001:db8"),
+            "dual-stack probe summary must NEVER leak raw IPv4/IPv6 addresses"
+        );
+
+        let sum_ds_escalated =
+            probe_system_route_core(Arc::clone(&connector), spec_ds, 0, false, true, true).await;
+        assert!(sum_ds_escalated.co_route_healed);
+        assert!(sum_ds_escalated.same_colo_dual_stack);
+        assert_eq!(sum_ds_escalated.egress_ip_match, Some(true));
+        assert!(!sum_ds_escalated.dual_stack_mismatch);
+        task_ds.abort();
+
+        // F2. Same-node dual-stack WITH upstream SNI sniffer (`override-destination: true`):
+        // - Normal probe: 2 connections, untouched (`same_colo_dual_stack = true`).
+        // - Escalated probe on verify loop: attempts co-route, detects SNI sniffer forced IPv6
+        //   anyway, refuses false heal (`co_route_healed = false`), retains `same_colo_dual_stack = true`
+        //   so Core surfaces accurate IPv6-disable guidance instead of "switch to Global mode".
+        let (addr_ds_sni, cnt_ds_sni, task_ds_sni) = spawn_mock_tls_connect_proxy(
+            Arc::clone(&ca),
+            MockProxyBehavior::SameColoDualStackSniSniffer,
+        )
+        .await;
+        let spec_ds_sni = SystemProxySpec::Proxy {
+            proxy: crate::proxy::UpstreamProxy::from_socket_addr(addr_ds_sni),
+            bypass: Vec::new(),
+        };
+        let sum_ds_sni_default = probe_system_route_core(
+            Arc::clone(&connector),
+            spec_ds_sni.clone(),
+            0,
+            false,
+            true,
+            false,
+        )
+        .await;
+        assert!(sum_ds_sni_default.same_colo_dual_stack);
+        assert!(!sum_ds_sni_default.co_route_healed);
+        assert_eq!(cnt_ds_sni.load(std::sync::atomic::Ordering::Acquire), 2);
+
+        let sum_ds_sni_esc =
+            probe_system_route_core(Arc::clone(&connector), spec_ds_sni, 0, false, true, true)
+                .await;
+        assert!(sum_ds_sni_esc.same_colo_dual_stack);
+        assert!(!sum_ds_sni_esc.co_route_healed);
+        assert!(sum_ds_sni_esc.dual_stack_mismatch);
+        task_ds_sni.abort();
+
+        // F3. Domestic IPv6 leak landing on same `HKG` Anycast PoP (`loc=HK` vs `loc=CN`):
+        // NOT benign same-node dual-stack (`same_colo_dual_stack = false`), immediately healed!
+        let (addr_leak, _, task_leak) = spawn_mock_tls_connect_proxy(
+            Arc::clone(&ca),
+            MockProxyBehavior::DomesticIpv6LeakSameColo,
+        )
+        .await;
+        let spec_leak = SystemProxySpec::Proxy {
+            proxy: crate::proxy::UpstreamProxy::from_socket_addr(addr_leak),
+            bypass: Vec::new(),
+        };
+        let sum_leak =
+            probe_system_route_core(Arc::clone(&connector), spec_leak, 0, false, true, false).await;
+        assert!(!sum_leak.same_colo_dual_stack);
+        assert!(sum_leak.raw_egress_split_or_blocked);
+        assert!(sum_leak.co_route_healed);
+        assert_eq!(sum_leak.egress_ip_match, Some(true));
+        task_leak.abort();
+
+        // F4. Cross-colo dual-stack (`NRT` IPv4 vs `LAX` IPv6):
+        // NOT benign same-node dual-stack (`same_colo_dual_stack = false`), immediately healed!
+        let (addr_xcolo, _, task_xcolo) = spawn_mock_tls_connect_proxy(
+            Arc::clone(&ca),
+            MockProxyBehavior::CrossColoDualStackSplit,
+        )
+        .await;
+        let spec_xcolo = SystemProxySpec::Proxy {
+            proxy: crate::proxy::UpstreamProxy::from_socket_addr(addr_xcolo),
+            bypass: Vec::new(),
+        };
+        let sum_xcolo =
+            probe_system_route_core(Arc::clone(&connector), spec_xcolo, 0, false, true, false)
+                .await;
+        assert!(!sum_xcolo.same_colo_dual_stack);
+        assert!(sum_xcolo.raw_egress_split_or_blocked);
+        assert!(sum_xcolo.co_route_healed);
+        assert_eq!(sum_xcolo.egress_ip_match, Some(true));
+        task_xcolo.abort();
+
+        // F5. Fail-closed `is_benign_same_colo_dual_stack` on missing/empty or mismatched `loc`
+        let missing_chl_loc = PathProbeSummary {
+            forum_ok: true,
+            forum_colo: Some("HKG".to_string()),
+            forum_loc: Some("HK".to_string()),
+            challenge_ok: true,
+            challenge_colo: Some("HKG".to_string()),
+            challenge_loc: None,
+            dual_stack_mismatch: true,
+            colo_match: Some(true),
+            ..Default::default()
+        };
+        assert!(!is_benign_same_colo_dual_stack(&missing_chl_loc));
+        let cross_country_same_colo = PathProbeSummary {
+            challenge_loc: Some("TW".to_string()),
+            ..missing_chl_loc
+        };
+        assert!(!is_benign_same_colo_dual_stack(&cross_country_same_colo));
+
+        // F6. Read-only mobile diagnostic probe (`allow_co_route_heal = false`): fires strictly 2
+        // connections and never masks a healable cross-route split (`egress_ip_match == Some(false)`).
+        let (addr_ro, cnt_ro, task_ro) =
+            spawn_mock_tls_connect_proxy(Arc::clone(&ca), MockProxyBehavior::SplitHealableAnycast)
+                .await;
+        let spec_ro = SystemProxySpec::Proxy {
+            proxy: crate::proxy::UpstreamProxy::from_socket_addr(addr_ro),
+            bypass: Vec::new(),
+        };
+        let sum_ro =
+            probe_system_route_core(Arc::clone(&connector), spec_ro, 0, false, false, false).await;
+        assert_eq!(
+            cnt_ro.load(std::sync::atomic::Ordering::Acquire),
+            2,
+            "read-only mobile egress diagnosis must never fire extra co-route sockets"
+        );
+        assert!(!sum_ro.co_route_healed);
+        assert_eq!(sum_ro.egress_ip_match, Some(false));
+        assert!(!sum_ro.dual_stack_mismatch);
+        task_ro.abort();
     }
 }

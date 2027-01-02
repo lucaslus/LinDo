@@ -298,6 +298,9 @@ struct CoRouteProbeCache {
     in_flight: bool,
     applied: bool,
     healed: Option<bool>,
+    same_colo_dual_stack: bool,
+    cross_route_split: bool,
+    dual_stack_escalated: bool,
 }
 
 impl CoRouteProbeCache {
@@ -308,8 +311,45 @@ impl CoRouteProbeCache {
             in_flight: false,
             applied: false,
             healed: None,
+            same_colo_dual_stack: false,
+            cross_route_split: false,
+            dual_stack_escalated: false,
         };
     }
+
+    fn record_summary(
+        &mut self,
+        summary: &lindo_ech::net_probe::PathProbeSummary,
+        escalated_dual_stack: bool,
+        can_attach_gateway: bool,
+    ) -> bool {
+        if !summary.forum_ok {
+            // Total proxy/network timeout: inconclusive; never poison `healed` or escalation budget.
+            return false;
+        }
+        let healed_effective = can_attach_gateway && summary.co_route_healed;
+        self.same_colo_dual_stack = summary.same_colo_dual_stack && !healed_effective;
+        self.cross_route_split = summary.forum_ok
+            && summary.challenge_ok
+            && !summary.dual_stack_mismatch
+            && summary.egress_ip_match == Some(false)
+            && !healed_effective;
+        if !can_attach_gateway {
+            return true;
+        }
+        self.healed = Some(summary.co_route_healed);
+        if escalated_dual_stack && (summary.challenge_ok || summary.co_route_healed) {
+            self.dual_stack_escalated = true;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VerifyLoopEgressReport {
+    pub newly_healed_co_route: bool,
+    pub dual_stack_split: bool,
+    pub cross_route_split: bool,
 }
 
 static SYSTEM_CO_ROUTE_PROBE: OnceLock<(Mutex<CoRouteProbeCache>, Condvar)> = OnceLock::new();
@@ -351,9 +391,9 @@ fn spawn_background_co_route_probe(
     let _ = std::thread::Builder::new()
         .name("lindo-coroute-probe".into())
         .spawn(move || {
-            let healed = lindo_ech::probe_system_co_route_only_blocking(spec, listen_port)
-                .map(|summary| summary.co_route_healed)
-                .unwrap_or(false);
+            let summary = lindo_ech::probe_system_co_route_only_blocking(spec, listen_port)
+                .unwrap_or_default();
+            let healed = summary.co_route_healed;
             let cur_mode = EchRoutingMode::from_pref(&last_snapshot_lock().lock().unwrap().mode);
             let should_apply_runtime = healed
                 && !HOST_MANAGED_ECH.load(Ordering::Acquire)
@@ -366,12 +406,16 @@ fn spawn_background_co_route_probe(
                 let (lock, cvar) = co_route_probe_lock();
                 let mut cache = lock.lock().unwrap();
                 if cache.generation == probe_gen && cache.signature == target_sig {
-                    cache.healed = Some(healed);
+                    let conclusive = cache.record_summary(
+                        &summary,
+                        false,
+                        !windows_gateway_unpinned(),
+                    );
                     if should_apply_runtime {
                         lindo_ech::set_challenge_co_route_via_forum(true);
                         need_reconcile = true;
                     } else {
-                        cache.applied = true;
+                        cache.applied = conclusive && cache.healed.is_some();
                         cache.in_flight = false;
                         cvar.notify_all();
                     }
@@ -403,7 +447,14 @@ fn spawn_background_co_route_probe(
 /// Ensures the self-verifying challenge co-route check has settled before opening a verification
 /// or login navigation on a proxied `smart_auto` route. Returns immediately in 0ms once cached &
 /// applied for the active network signature or when `ech_force_direct` / `system_default` / unproxied.
-pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
+pub async fn ensure_co_route_ready_before_verify(app: &CoreHostHandle) {
+    ensure_co_route_ready_before_verify_with_loop_hint(app, false).await;
+}
+
+pub async fn ensure_co_route_ready_before_verify_with_loop_hint(
+    _app: &CoreHostHandle,
+    verify_loop_detected: bool,
+) {
     if HOST_MANAGED_ECH.load(Ordering::Acquire)
         || !is_platform_supported()
         || DESIRED_ECH.load(Ordering::Acquire)
@@ -424,10 +475,15 @@ pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
         let expected_sig = last_env_sig_lock().lock().unwrap().clone();
         let (lock, _) = co_route_probe_lock();
         let cache = lock.lock().unwrap();
+        let needs_dual_stack_escalation = verify_loop_detected
+            && cache.healed == Some(false)
+            && cache.same_colo_dual_stack
+            && !cache.dual_stack_escalated;
         if !expected_sig.is_empty()
             && cache.signature == expected_sig
             && cache.healed.is_some()
             && cache.applied
+            && !needs_dual_stack_escalation
         {
             return;
         }
@@ -447,38 +503,58 @@ pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
                 cache.reset(sig.clone());
                 lindo_ech::reset_challenge_co_route_circuit_breaker();
             }
-            if cache.healed.is_some() && cache.applied {
-                return;
-            }
             if cache.in_flight {
                 let gen = cache.generation;
-                if let Ok((waited, _)) = cvar.wait_timeout_while(
+                let Ok((waited, wait_res)) = cvar.wait_timeout_while(
                     cache,
                     CO_ROUTE_VERIFY_WAIT,
                     |c| c.generation == gen && (c.in_flight || (c.healed == Some(true) && !c.applied)),
-                ) {
-                    drop(waited);
+                ) else {
+                    return;
+                };
+                if wait_res.timed_out() || waited.in_flight {
+                    return;
                 }
-                None
-            } else if let Some(already) = cache.healed {
-                let should_apply_cached = already
-                    && !DESIRED_ECH.load(Ordering::Acquire)
-                    && !lindo_ech::is_challenge_co_route_circuit_broken();
-                if should_apply_cached {
-                    lindo_ech::set_challenge_co_route_via_forum(true);
-                    cache.in_flight = true;
-                    cached_reconcile_gen = Some(cache.generation);
+                cache = waited;
+            }
+            let needs_dual_stack_escalation = verify_loop_detected
+                && cache.healed == Some(false)
+                && cache.same_colo_dual_stack
+                && !cache.dual_stack_escalated;
+            if cache.healed.is_some() && cache.applied && !needs_dual_stack_escalation {
+                return;
+            }
+            if !needs_dual_stack_escalation {
+                if let Some(already) = cache.healed {
+                    let should_apply_cached = already
+                        && !DESIRED_ECH.load(Ordering::Acquire)
+                        && !lindo_ech::is_challenge_co_route_circuit_broken();
+                    if should_apply_cached {
+                        lindo_ech::set_challenge_co_route_via_forum(true);
+                        cache.in_flight = true;
+                        cached_reconcile_gen = Some(cache.generation);
+                    } else {
+                        cache.applied = true;
+                        cvar.notify_all();
+                    }
+                    None
                 } else {
-                    cache.applied = true;
-                    cvar.notify_all();
+                    cache.in_flight = true;
+                    Some((
+                        cache.generation,
+                        system_proxy_spec_for_env(&env),
+                        lindo_ech::current_gateway_port(),
+                        verify_loop_detected,
+                    ))
                 }
-                None
             } else {
                 cache.in_flight = true;
+                cache.applied = false;
                 Some((
                     cache.generation,
                     system_proxy_spec_for_env(&env),
                     lindo_ech::current_gateway_port(),
+                    true,
                 ))
             }
         };
@@ -491,10 +567,14 @@ pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
                 cache.in_flight = false;
             }
             cvar.notify_all();
-        } else if let Some((probe_gen, spec, listen_port)) = to_spawn {
-            let healed = lindo_ech::probe_system_co_route_only_blocking(spec, listen_port)
-                .map(|summary| summary.co_route_healed)
-                .unwrap_or(false);
+        } else if let Some((probe_gen, spec, listen_port, escalate_dual_stack)) = to_spawn {
+            let summary = lindo_ech::probe_system_co_route_with_options_blocking(
+                spec,
+                listen_port,
+                escalate_dual_stack,
+            )
+            .unwrap_or_default();
+            let healed = summary.co_route_healed;
             let should_apply_runtime = healed
                 && !DESIRED_ECH.load(Ordering::Acquire)
                 && EchRoutingMode::from_pref(&last_snapshot_lock().lock().unwrap().mode)
@@ -505,12 +585,12 @@ pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
                 let (lock, cvar) = co_route_probe_lock();
                 let mut cache = lock.lock().unwrap();
                 if cache.generation == probe_gen && cache.signature == sig {
-                    cache.healed = Some(healed);
+                    let conclusive = cache.record_summary(&summary, escalate_dual_stack, true);
                     if should_apply_runtime {
                         lindo_ech::set_challenge_co_route_via_forum(true);
                         need_reconcile = true;
                     } else {
-                        cache.applied = true;
+                        cache.applied = conclusive && cache.healed.is_some();
                         cache.in_flight = false;
                         cvar.notify_all();
                     }
@@ -523,7 +603,11 @@ pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
                     "INFO",
                     "NET",
                     "CoRoute",
-                    "验证前检测到代理分流，已自动对齐 challenges.cloudflare.com 与论坛同一代理出口",
+                    if escalate_dual_stack && summary.same_colo_dual_stack {
+                        "检测到同节点双栈重复验证，已将 challenges.cloudflare.com 对齐至论坛同一代理出口"
+                    } else {
+                        "验证前检测到代理分流，已自动对齐 challenges.cloudflare.com 与论坛同一代理出口"
+                    },
                     None,
                 );
                 let _ = reconcile_with_mode(mode);
@@ -538,6 +622,236 @@ pub async fn ensure_co_route_ready_before_verify(_app: &CoreHostHandle) {
         }
     })
     .await;
+}
+
+/// Lazily escalates co-routing (or inspects split family) when an active verification window
+/// encounters a real challenge loop (`ChallengeLoop`) on a proxied `smart_auto` route.
+///
+/// - Never runs on healthy sessions (zero background or startup overhead).
+/// - Attempts `CONNECT linux.do:443` co-route escalation at most ONCE per network signature for
+///   `same_colo_dual_stack` routes; if 3-way `/cdn-cgi/trace` confirms unified IPv4 egress,
+///   enables the passthrough gateway and returns `newly_healed_co_route = true` so the caller
+///   reloads the verification window once in-place.
+/// - When SNI sniffing or unpinned gateway prevents client-side unification, returns
+///   `dual_stack_split` / `cross_route_split` so UI surfaces accurate actionable guidance.
+pub async fn escalate_or_inspect_verify_loop_egress() -> VerifyLoopEgressReport {
+    if HOST_MANAGED_ECH.load(Ordering::Acquire) || DESIRED_ECH.load(Ordering::Acquire) {
+        return VerifyLoopEgressReport::default();
+    }
+    let snap = current_snapshot();
+    let mode = EchRoutingMode::from_pref(&snap.mode);
+    if snap.active || !(snap.proxy_or_vpn_active || snap.upstream_fake_ip) {
+        return VerifyLoopEgressReport::default();
+    }
+    tokio::task::spawn_blocking(move || {
+        let mut env = detect_net_env();
+        env.upstream_fake_ip = system_fake_ip(mode, &env, false);
+        if !(env.has_proxy_or_vpn() || env.upstream_fake_ip) {
+            return VerifyLoopEgressReport::default();
+        }
+        let sig = env.signature();
+        let can_attach_gateway = is_platform_supported()
+            && mode == EchRoutingMode::SmartAuto
+            && !windows_gateway_unpinned()
+            && !lindo_ech::is_challenge_co_route_circuit_broken();
+        let to_probe = {
+            let (lock, cvar) = co_route_probe_lock();
+            let mut cache = lock.lock().unwrap();
+            if cache.signature != sig {
+                cache.reset(sig.clone());
+                lindo_ech::reset_challenge_co_route_circuit_breaker();
+            }
+            if cache.in_flight {
+                let gen = cache.generation;
+                let Ok((waited, wait_res)) = cvar.wait_timeout_while(
+                    cache,
+                    CO_ROUTE_VERIFY_WAIT,
+                    |c| c.generation == gen && c.in_flight,
+                ) else {
+                    return VerifyLoopEgressReport::default();
+                };
+                if wait_res.timed_out() || waited.in_flight {
+                    return VerifyLoopEgressReport::default();
+                }
+                cache = waited;
+            }
+            if cache.healed == Some(true) {
+                return VerifyLoopEgressReport::default();
+            }
+            if !can_attach_gateway && (cache.same_colo_dual_stack || cache.cross_route_split) {
+                return VerifyLoopEgressReport {
+                    newly_healed_co_route: false,
+                    dual_stack_split: cache.same_colo_dual_stack,
+                    cross_route_split: cache.cross_route_split,
+                };
+            }
+            if cache.healed == Some(false)
+                && (cache.dual_stack_escalated || !cache.same_colo_dual_stack || !can_attach_gateway)
+            {
+                return VerifyLoopEgressReport {
+                    newly_healed_co_route: false,
+                    dual_stack_split: cache.same_colo_dual_stack,
+                    cross_route_split: cache.cross_route_split,
+                };
+            }
+            cache.in_flight = true;
+            if can_attach_gateway {
+                cache.applied = false;
+            }
+            (
+                cache.generation,
+                system_proxy_spec_for_env(&env),
+                lindo_ech::current_gateway_port(),
+            )
+        };
+        let (probe_gen, spec, listen_port) = to_probe;
+        let summary = if can_attach_gateway {
+            lindo_ech::probe_system_co_route_with_options_blocking(spec, listen_port, true)
+                .unwrap_or_default()
+        } else {
+            lindo_ech::probe_system_egress_readonly_blocking(spec, listen_port)
+                .unwrap_or_default()
+        };
+        let cur_mode = EchRoutingMode::from_pref(&last_snapshot_lock().lock().unwrap().mode);
+        let healed = can_attach_gateway && summary.co_route_healed;
+        let should_apply_runtime = healed
+            && !HOST_MANAGED_ECH.load(Ordering::Acquire)
+            && !DESIRED_ECH.load(Ordering::Acquire)
+            && cur_mode == EchRoutingMode::SmartAuto
+            && !lindo_ech::is_challenge_co_route_circuit_broken();
+        let dual_stack_split = summary.forum_ok
+            && summary.challenge_ok
+            && summary.dual_stack_mismatch
+            && !should_apply_runtime;
+        let cross_route_split = summary.forum_ok
+            && summary.challenge_ok
+            && !summary.dual_stack_mismatch
+            && summary.egress_ip_match == Some(false)
+            && !should_apply_runtime;
+        let mut need_reconcile = false;
+        {
+            let (lock, cvar) = co_route_probe_lock();
+            let mut cache = lock.lock().unwrap();
+            if cache.generation == probe_gen && cache.signature == sig {
+                let conclusive =
+                    cache.record_summary(&summary, can_attach_gateway, can_attach_gateway);
+                if should_apply_runtime {
+                    lindo_ech::set_challenge_co_route_via_forum(true);
+                    need_reconcile = true;
+                } else {
+                    if can_attach_gateway {
+                        cache.applied = conclusive && cache.healed.is_some();
+                    }
+                    cache.in_flight = false;
+                    cvar.notify_all();
+                }
+            } else {
+                cvar.notify_all();
+            }
+        }
+        if need_reconcile {
+            let _ = reconcile_with_mode(cur_mode);
+            let (lock, cvar) = co_route_probe_lock();
+            let mut cache = lock.lock().unwrap();
+            if cache.generation == probe_gen && cache.signature == sig {
+                cache.applied = true;
+                cache.in_flight = false;
+            }
+            cvar.notify_all();
+            return VerifyLoopEgressReport {
+                newly_healed_co_route: true,
+                dual_stack_split: false,
+                cross_route_split: false,
+            };
+        }
+        VerifyLoopEgressReport {
+            newly_healed_co_route: false,
+            dual_stack_split,
+            cross_route_split,
+        }
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// Cross-platform privacy-safe `/cdn-cgi/trace` egress split diagnostic for mobile/host-managed
+/// WebViews (Android `WebView` & HarmonyOS `ArkWeb`) when an active verification modal enters a
+/// challenge loop (`challengeLooping == true`). Never stores or returns raw IP addresses.
+pub fn diagnose_verify_loop_egress_for_host(
+    has_sys_proxy: bool,
+    proxy_host: Option<&str>,
+    proxy_port: Option<u16>,
+) -> Value {
+    let parsed_proxy = match (
+        proxy_host.map(str::trim).filter(|s| !s.is_empty()),
+        proxy_port.filter(|&p| p > 0),
+    ) {
+        (Some(host), Some(port)) => {
+            if host.contains("://")
+                || host.contains('/')
+                || host.contains('?')
+                || host.contains('#')
+                || (host.starts_with('[') != host.ends_with(']'))
+            {
+                None
+            } else {
+                let raw = if host.contains(':') && !host.starts_with('[') {
+                    format!("[{host}]:{port}")
+                } else {
+                    format!("{host}:{port}")
+                };
+                lindo_ech::proxy::parse_upstream_proxy(&raw)
+            }
+        }
+        _ => None,
+    };
+    let spec = match parsed_proxy {
+        Some(proxy) => SystemProxySpec::Proxy {
+            proxy,
+            bypass: Vec::new(),
+        },
+        None if has_sys_proxy => {
+            // Fail-closed: an active system HTTP proxy whose endpoint could not be parsed (e.g.
+            // PAC-only or authenticated proxy) MUST NOT fall back to `Direct`, which would probe
+            // the raw unproxied socket and produce an inaccurate split diagnosis.
+            return serde_json::json!({
+                "skipped": true,
+                "reason": "unresolvable_system_proxy",
+                "forumOk": false,
+                "challengeOk": false,
+                "dualStackSplit": false,
+                "crossRouteSplit": false,
+                "sameColoDualStack": false,
+                "hintZh": Value::Null,
+            });
+        }
+        None => SystemProxySpec::Direct,
+    };
+    let summary = lindo_ech::probe_system_egress_readonly_blocking(
+        spec,
+        lindo_ech::current_gateway_port(),
+    )
+    .unwrap_or_default();
+    let dual_stack_split =
+        summary.forum_ok && summary.challenge_ok && summary.dual_stack_mismatch;
+    let cross_route_split = summary.forum_ok
+        && summary.challenge_ok
+        && !summary.dual_stack_mismatch
+        && summary.egress_ip_match == Some(false);
+    let hint_zh = crate::domains::verify_routing::describe_verify_loop_egress_issue(
+        dual_stack_split,
+        cross_route_split,
+    );
+    serde_json::json!({
+        "forumOk": summary.forum_ok,
+        "challengeOk": summary.challenge_ok,
+        "dualStackSplit": dual_stack_split,
+        "crossRouteSplit": cross_route_split,
+        "sameColoDualStack": summary.same_colo_dual_stack,
+        "forumColo": summary.forum_colo,
+        "challengeColo": summary.challenge_colo,
+        "hintZh": hint_zh,
+    })
 }
 
 fn history() -> &'static Mutex<crate::network_memory::History> {
@@ -2349,6 +2663,7 @@ pub fn notify_ui_ech_updated(app: &CoreHostHandle, snap: &EchDesktopSnapshot) {
 struct CachedNetworkProbeAdvice {
     signature: String,
     mode: String,
+    verify_loop_detected: bool,
     fetched_at: Instant,
     advice: Value,
 }
@@ -2359,10 +2674,18 @@ const NETWORK_PROBE_CACHE_TTL: Duration = Duration::from_secs(15);
 
 /// Runs the privacy-safe parallel two-path `/cdn-cgi/trace` probe (`direct_ech` vs `system_route`)
 /// and evaluates the canonical `recommend_network_mode` decision table. Results are cached for 15s
-/// per `(network_signature, current_mode)` unless `force == true`.
+/// per `(network_signature, current_mode, verify_loop_detected)` unless `force == true`.
 pub fn probe_and_recommend_desktop_network(
     current_mode_pref: &str,
     force: bool,
+) -> Result<Value, String> {
+    probe_and_recommend_desktop_network_with_loop_state(current_mode_pref, force, false)
+}
+
+pub fn probe_and_recommend_desktop_network_with_loop_state(
+    current_mode_pref: &str,
+    force: bool,
+    verify_loop_detected: bool,
 ) -> Result<Value, String> {
     let mode = EchRoutingMode::from_pref(current_mode_pref);
     let supported = is_platform_supported();
@@ -2376,6 +2699,7 @@ pub fn probe_and_recommend_desktop_network(
         if let Some(cached) = cache_lock.lock().unwrap().as_ref() {
             if cached.signature == sig
                 && cached.mode == mode.as_str()
+                && cached.verify_loop_detected == verify_loop_detected
                 && cached.fetched_at.elapsed() < NETWORK_PROBE_CACHE_TTL
             {
                 return Ok(cached.advice.clone());
@@ -2401,6 +2725,12 @@ pub fn probe_and_recommend_desktop_network(
     };
     let listen_port = lindo_ech::current_gateway_port();
     let allow_co_route_heal = supported && (env.has_proxy_or_vpn() || env.upstream_fake_ip);
+    let prev_escalated_for_sig = {
+        let (co_lock, _) = co_route_probe_lock();
+        let co = co_lock.lock().unwrap();
+        co.signature == sig && co.dual_stack_escalated && co.healed == Some(true)
+    };
+    let effective_escalate = verify_loop_detected || prev_escalated_for_sig;
     let report = lindo_ech::probe_network_environment_blocking(
         lindo_ech::net_probe::NetProbeOptions {
             phys_handle,
@@ -2410,6 +2740,7 @@ pub fn probe_and_recommend_desktop_network(
             third_party_proxy_spec: system_proxy_spec,
             listen_port,
             allow_co_route_heal,
+            escalate_same_colo_dual_stack: effective_escalate,
         },
     )?;
 
@@ -2417,6 +2748,7 @@ pub fn probe_and_recommend_desktop_network(
     let windows_pinned_port = windows_webview_gateway_port().unwrap_or(listen_port) as u64;
     #[cfg(not(target_os = "windows"))]
     let windows_pinned_port = 1u64;
+    let can_attach_win = !(cfg!(target_os = "windows") && windows_pinned_port == 0);
 
     if !HOST_MANAGED_ECH.load(Ordering::Acquire) {
         if force {
@@ -2425,7 +2757,7 @@ pub fn probe_and_recommend_desktop_network(
         let healed = allow_co_route_heal && report.system_route.co_route_healed;
         let should_enable = !DESIRED_ECH.load(Ordering::Acquire)
             && mode == EchRoutingMode::SmartAuto
-            && !(cfg!(target_os = "windows") && windows_pinned_port == 0)
+            && can_attach_win
             && !lindo_ech::is_challenge_co_route_circuit_broken()
             && healed;
         let prev_co = lindo_ech::is_challenge_co_route_via_forum();
@@ -2437,12 +2769,16 @@ pub fn probe_and_recommend_desktop_network(
             if co.signature != sig {
                 co.reset(sig.clone());
             }
-            co.healed = Some(healed);
+            let conclusive = co.record_summary(
+                &report.system_route,
+                effective_escalate,
+                can_attach_win && mode == EchRoutingMode::SmartAuto,
+            );
             if need_reconcile {
                 co.applied = false;
                 co.in_flight = true;
             } else {
-                co.applied = true;
+                co.applied = conclusive && co.healed.is_some();
                 co.in_flight = false;
                 co_cvar.notify_all();
             }
@@ -2470,6 +2806,7 @@ pub fn probe_and_recommend_desktop_network(
         "canBindPhys": can_bind_phys,
         "isWindows": cfg!(target_os = "windows"),
         "windowsPinnedPort": windows_pinned_port,
+        "verifyLoopDetected": verify_loop_detected,
         "directEch": report.direct_ech,
         "systemRoute": report.system_route,
     });
@@ -2480,6 +2817,7 @@ pub fn probe_and_recommend_desktop_network(
     *cache_lock.lock().unwrap() = Some(CachedNetworkProbeAdvice {
         signature: sig,
         mode: mode.as_str().to_string(),
+        verify_loop_detected,
         fetched_at: Instant::now(),
         advice: advice.clone(),
     });
@@ -2942,6 +3280,91 @@ mod tests {
         assert!(is_windows_tun_adapter_metadata(6, "sing-box", "singtun"));
         assert!(!is_windows_tun_adapter_metadata(6, "Ethernet", "Intel(R) Ethernet Controller I225-V"));
         assert!(!is_windows_tun_adapter_metadata(71, "WLAN", "Intel(R) Wi-Fi 6E AX211"));
+    }
+
+    #[test]
+    fn co_route_cache_preserves_benign_dual_stack_until_verify_loop_escalation() {
+        let mut cache = CoRouteProbeCache::default();
+        cache.reset("sig-nrt-dual-stack".to_string());
+
+        // 0. Transient network/proxy timeout (`forum_ok == false`) MUST NOT poison `healed` or escalation budget
+        let timeout_summary = lindo_ech::net_probe::PathProbeSummary {
+            forum_ok: false,
+            challenge_ok: false,
+            forum_err: Some("timeout".to_string()),
+            challenge_err: Some("timeout".to_string()),
+            ..Default::default()
+        };
+        assert!(!cache.record_summary(&timeout_summary, true, true));
+        assert_eq!(cache.healed, None);
+        assert!(!cache.dual_stack_escalated);
+
+        let benign_summary = lindo_ech::net_probe::PathProbeSummary {
+            forum_ok: true,
+            forum_colo: Some("NRT".to_string()),
+            forum_loc: Some("JP".to_string()),
+            challenge_ok: true,
+            challenge_colo: Some("NRT".to_string()),
+            challenge_loc: Some("JP".to_string()),
+            egress_ip_match: Some(false),
+            dual_stack_mismatch: true,
+            colo_match: Some(true),
+            same_colo_dual_stack: true,
+            raw_egress_split_or_blocked: false,
+            co_route_healed: false,
+            ..Default::default()
+        };
+
+        // 1. `system_default` / unattachable inspection (`can_attach_gateway == false`) records split
+        //    observation without latching `healed = Some(false)` or `dual_stack_escalated = true`,
+        //    so switching to `smart_auto` on the same signature can still escalate and heal!
+        assert!(cache.record_summary(&benign_summary, false, false));
+        assert_eq!(cache.healed, None);
+        assert!(cache.same_colo_dual_stack);
+        assert!(!cache.dual_stack_escalated);
+
+        // 2. Normal `smart_auto` probe (`escalated_dual_stack == false`): leaves `dual_stack_escalated == false`
+        assert!(cache.record_summary(&benign_summary, false, true));
+        assert_eq!(cache.healed, Some(false));
+        assert!(cache.same_colo_dual_stack);
+        assert!(!cache.cross_route_split);
+        assert!(!cache.dual_stack_escalated);
+
+        // 3. Escalation on real verify loop when SNI sniffer blocks unification -> latches `dual_stack_escalated`
+        assert!(cache.record_summary(&benign_summary, true, true));
+        assert_eq!(cache.healed, Some(false));
+        assert!(cache.same_colo_dual_stack);
+        assert!(cache.dual_stack_escalated);
+
+        // 4. Network change resets escalation latch cleanly and records healed state
+        cache.reset("sig-nrt-healable".to_string());
+        let healed_summary = lindo_ech::net_probe::PathProbeSummary {
+            egress_ip_match: Some(true),
+            dual_stack_mismatch: false,
+            co_route_healed: true,
+            ..benign_summary
+        };
+        assert!(cache.record_summary(&healed_summary, true, true));
+        assert_eq!(cache.healed, Some(true));
+        assert!(!cache.same_colo_dual_stack);
+        assert!(!cache.cross_route_split);
+        assert!(cache.dual_stack_escalated);
+    }
+
+    #[test]
+    fn diagnose_verify_loop_egress_guards_unresolvable_sys_proxy_and_rejects_malformed_hosts() {
+        let skipped_missing = diagnose_verify_loop_egress_for_host(true, None, None);
+        assert_eq!(skipped_missing["skipped"], true);
+        assert_eq!(skipped_missing["reason"], "unresolvable_system_proxy");
+        assert!(skipped_missing["hintZh"].is_null());
+
+        let skipped_malformed_scheme =
+            diagnose_verify_loop_egress_for_host(true, Some("http://127.0.0.1"), Some(7890));
+        assert_eq!(skipped_malformed_scheme["skipped"], true);
+
+        let skipped_unmatched_bracket =
+            diagnose_verify_loop_egress_for_host(true, Some("[2001:db8::1"), Some(7890));
+        assert_eq!(skipped_unmatched_bracket["skipped"], true);
     }
 
     #[cfg(target_os = "macos")]

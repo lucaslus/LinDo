@@ -157,6 +157,8 @@ export class SessionStore {
   static saveShowFeedCreatedTime(show: boolean): void { PreferencesStore.saveShowFeedCreatedTime(show); }
   static saveShowFeedBookmarkBadge(show: boolean): void { PreferencesStore.saveShowFeedBookmarkBadge(show); }
   static saveShowFeedTopicExcerpt(show: boolean): void { PreferencesStore.saveShowFeedTopicExcerpt(show); }
+  static saveHideAvatars(hide: boolean): void { PreferencesStore.saveHideAvatars(hide); }
+  static saveFocusScrollAutoHide(enabled: boolean): void { PreferencesStore.saveFocusScrollAutoHide(enabled); }
   static saveEnableMessageNotifications(enabled: boolean): void { PreferencesStore.saveEnableMessageNotifications(enabled); }
   static loadMiniAppsRaw(ownerKey: string): string { return PreferencesStore.loadMiniAppsRaw(ownerKey); }
   static saveMiniAppsRaw(ownerKey: string, jsonStr: string): void { PreferencesStore.saveMiniAppsRaw(ownerKey, jsonStr); }

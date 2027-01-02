@@ -89,7 +89,7 @@ import {
   resolveContiguousJumpWindowPosts,
   shouldAnchorMiddleGapFromBelow,
 } from "../lib/postReplyJump";
-import { BoostInlineComposer, ExactFloorTime, LazyReaderLoad, MemoizedCookedBody, MemoizedPostSignature, NOTIFICATION_LEVELS, REACTION_EMOJI_MAP, REACTION_LABEL_MAP, ReaderLoadingHint, ReplyThumbPreview, ToolbarTopicTitle, type TopicReaderPaneProps, createReplyFetchQueue, mergeInlineReplies, middleGapsByNextPost, replaceQuote, resolveReactionFallbackImg } from "./reader/readerSections";
+import { BoostInlineComposer, ExactFloorTime, LazyReaderLoad, MemoizedCookedBody, MemoizedPostSignature, NOTIFICATION_LEVELS, REACTION_EMOJI_MAP, REACTION_LABEL_MAP, ReaderLoadingHint, ReplyThumbPreview, ToolbarTopicTitle, type TopicReaderPaneProps, createReplyFetchQueue, handleBoostEmojiErrorCapture, mergeInlineReplies, middleGapsByNextPost, replaceQuote, resolveReactionFallbackImg } from "./reader/readerSections";
 export { createReplyFetchQueue, middleGapsByNextPost, normalizeUserSignatureHtml } from "./reader/readerSections";
 
 export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
@@ -171,7 +171,10 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   readerPaperMode,
   onUpdateReaderTypography,
 }) => {
-  const { hideMascot } = useUiVisualMode();
+  const { hideMascot, hideAvatars, focusScrollAutoHide } = useUiVisualMode();
+  const [focusChromeHidden, setFocusChromeHidden] = useState(false);
+  const lastReaderScrollTopRef = useRef(0);
+  const readerScrollAccumRef = useRef(0);
   const onOpenComposer = useCallback(
     (req: ComposerLaunchRequest) => {
       if (req.action === "REPLY" && detail) {
@@ -535,7 +538,16 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
   useEffect(() => {
     setReaderManualRefreshing(false);
     setReaderRefreshFailed(false);
+    setFocusChromeHidden(false);
+    lastReaderScrollTopRef.current = 0;
+    readerScrollAccumRef.current = 0;
   }, [summary?.id]);
+  useEffect(() => {
+    if (!focusScrollAutoHide) {
+      setFocusChromeHidden(false);
+      readerScrollAccumRef.current = 0;
+    }
+  }, [focusScrollAutoHide]);
   const [tailFeedback, setTailFeedback] = useState<{ text: string; pose: "success" | "retry" } | null>(null);
   const tailFeedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
@@ -3268,11 +3280,24 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
       topicTitle !== `话题 #${summary.id}`
   );
 
+  const effectiveReaderFocusHidden =
+    focusScrollAutoHide &&
+    focusChromeHidden &&
+    !moreMenuOpen &&
+    !findOpen &&
+    !floorNavOpen &&
+    !titleDetailExpanded;
+
   const topBar = (
     <div
       ref={header.ref}
+      data-focus-hidden={effectiveReaderFocusHidden ? "true" : "false"}
       onMouseDown={handleTitlebarMouseDown}
-      className={`lindo-reader-top-scrim ${winCaptionInset ? "lindo-win-reader-header " : ""}sticky top-0 z-20`}
+      className={`lindo-reader-top-scrim ${winCaptionInset ? "lindo-win-reader-header " : ""}sticky top-0 z-20 transition-[transform,opacity] duration-200 ${
+        effectiveReaderFocusHidden
+          ? "-translate-y-full opacity-0 pointer-events-none"
+          : "translate-y-0 opacity-100"
+      }`}
     >
       <header
         className="lindo-reader-header-track flex items-center justify-between gap-2 overflow-x-clip px-3 py-1.5"
@@ -4154,8 +4179,34 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
     >
       <div
         ref={scrollContainerRef}
+        onScroll={(e) => {
+          if (!focusScrollAutoHide) return;
+          const top = e.currentTarget.scrollTop;
+          const delta = top - lastReaderScrollTopRef.current;
+          lastReaderScrollTopRef.current = top;
+          if (top <= 40) {
+            readerScrollAccumRef.current = 0;
+            if (focusChromeHidden) setFocusChromeHidden(false);
+            return;
+          }
+          if (Math.abs(delta) <= 0.5) return;
+          if (
+            (delta > 0 && readerScrollAccumRef.current < 0) ||
+            (delta < 0 && readerScrollAccumRef.current > 0)
+          ) {
+            readerScrollAccumRef.current = 0;
+          }
+          readerScrollAccumRef.current += delta;
+          if (readerScrollAccumRef.current > 36 && !focusChromeHidden) {
+            setFocusChromeHidden(true);
+            readerScrollAccumRef.current = 0;
+          } else if (readerScrollAccumRef.current < -24 && focusChromeHidden) {
+            setFocusChromeHidden(false);
+            readerScrollAccumRef.current = 0;
+          }
+        }}
         className="lindo-scroll lindo-reader-scroll relative flex-1 min-h-0"
-        style={{ scrollPaddingTop: header.height }}
+        style={{ scrollPaddingTop: effectiveReaderFocusHidden ? 0 : header.height }}
       >
         {topBar}
         <div
@@ -4455,11 +4506,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                       }}
                     >
                       <div className="flex min-w-0 items-center gap-2">
-                        <AvatarWithFlair
-                          username={post.username}
-                          avatarTemplate={post.avatarTemplate}
-                          sizePx={20}
-                        />
+                        {!hideAvatars && (
+                          <AvatarWithFlair
+                            username={post.username}
+                            displayName={post.displayName}
+                            avatarTemplate={post.avatarTemplate}
+                            sizePx={20}
+                          />
+                        )}
                         <span className="truncate font-medium">
                           {post.displayName || post.username}
                         </span>
@@ -4497,11 +4551,14 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <span style={{ color: "var(--ink-tertiary)" }}>{smallIcon}</span>
-                        <AvatarWithFlair
-                          username={post.username}
-                          avatarTemplate={post.avatarTemplate}
-                          sizePx={20}
-                        />
+                        {!hideAvatars && (
+                          <AvatarWithFlair
+                            username={post.username}
+                            displayName={post.displayName}
+                            avatarTemplate={post.avatarTemplate}
+                            sizePx={20}
+                          />
+                        )}
                         <button
                           type="button"
                           onClick={() => onInspectUser(post.username)}
@@ -4652,7 +4709,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
               const isReplyFloor = post.postNumber > 1;
               const isLastRenderedPost = postIdx === (detail?.posts.length ?? 1) - 1;
 
-              const authorAvatarButton = (
+              const authorAvatarButton = hideAvatars ? null : (
                 <button
                   type="button"
                   onClick={() => onInspectUser(post.username)}
@@ -4660,6 +4717,7 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                 >
                   <AvatarWithFlair
                     username={post.username}
+                    displayName={post.displayName}
                     avatarTemplate={post.avatarTemplate}
                     animatedAvatar={post.animatedAvatar}
                     primaryGroupName={post.primaryGroupName}
@@ -5159,19 +5217,24 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                                 );
                               }
                             }}
-                            className="lindo-interactive inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] select-none"
+                            className="lindo-interactive inline-flex max-w-full min-w-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] select-none"
                             style={{
                               backgroundColor: "var(--subtle-surface)",
                               border: "0.5px solid var(--hairline)",
                             }}
                           >
-                            <AvatarWithFlair
-                              username={boost.username}
-                              avatarTemplate={boost.avatarTemplate}
-                              sizePx={16}
-                            />
+                            {!hideAvatars && (
+                              <span className="inline-flex shrink-0 items-center">
+                                <AvatarWithFlair
+                                  username={boost.username}
+                                  avatarTemplate={boost.avatarTemplate}
+                                  sizePx={16}
+                                />
+                              </span>
+                            )}
                             <span
-                              className="lindo-cooked text-[12px] leading-none"
+                              className="lindo-cooked lindo-boost-html min-w-0 text-[12px]"
+                              onErrorCapture={handleBoostEmojiErrorCapture}
                               dangerouslySetInnerHTML={{ __html: prepareCookedHtmlCached(boost.cooked) }}
                             />
                             {isBoostExpanded && (
@@ -6173,20 +6236,23 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
                             }`}
                           >
                             <div className="flex items-start gap-2.5">
-                              <button
-                                type="button"
-                                onClick={() => onInspectUser(rep.username)}
-                                className="mt-0.5 shrink-0 cursor-pointer transition-opacity hover:opacity-85"
-                              >
-                                <AvatarWithFlair
-                                  username={rep.username}
-                                  avatarTemplate={rep.avatarTemplate}
-                                  animatedAvatar={rep.animatedAvatar}
-                                  primaryGroupName={rep.primaryGroupName}
-                                  flair={rep.flair}
-                                  sizePx={24}
-                                />
-                              </button>
+                              {!hideAvatars && (
+                                <button
+                                  type="button"
+                                  onClick={() => onInspectUser(rep.username)}
+                                  className="mt-0.5 shrink-0 cursor-pointer transition-opacity hover:opacity-85"
+                                >
+                                  <AvatarWithFlair
+                                    username={rep.username}
+                                    displayName={rep.displayName}
+                                    avatarTemplate={rep.avatarTemplate}
+                                    animatedAvatar={rep.animatedAvatar}
+                                    primaryGroupName={rep.primaryGroupName}
+                                    flair={rep.flair}
+                                    sizePx={24}
+                                  />
+                                </button>
+                              )}
 
                               <div className="min-w-0 flex-1">
                                 <div className={replyTime ? "flex flex-wrap items-center gap-x-2 gap-y-0.5" : "flex items-center justify-between gap-2"}>
@@ -7375,7 +7441,12 @@ export const TopicReaderPane: React.FC<TopicReaderPaneProps> = ({
           return typeof document !== "undefined" ? createPortal(pill, document.body) : pill;
         })()}
 
-      <div className="pointer-events-none absolute inset-x-4 bottom-3 z-20 mx-auto flex max-w-[900px] items-center justify-end gap-2">
+      <div
+        data-focus-hidden={effectiveReaderFocusHidden ? "true" : "false"}
+        className={`pointer-events-none absolute inset-x-4 bottom-3 z-20 mx-auto flex max-w-[900px] items-center justify-end gap-2 transition-[transform,opacity] duration-200 ${
+          effectiveReaderFocusHidden ? "translate-y-14 opacity-0" : "translate-y-0 opacity-100"
+        }`}
+      >
         {liveNotice && !pauseLiveUpdates && (
           <button type="button" className="lindo-reader-glass pointer-events-auto gap-1 px-3 text-[12px] font-medium whitespace-nowrap w-max"
             onClick={() => void jumpToFloor(liveNotice.first, undefined, false, "nearest")}>

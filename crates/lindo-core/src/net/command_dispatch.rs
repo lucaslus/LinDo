@@ -382,6 +382,12 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_bool(args, "canBindPhys", false),
         ),
         "ug_recommend_network_mode" => recommend_network_mode(args),
+        "ug_describe_verify_loop_egress_issue" => json!(
+            crate::domains::verify_routing::describe_verify_loop_egress_issue(
+                arg_bool(args, "dualStackSplit", false),
+                arg_bool(args, "crossRouteSplit", false),
+            )
+        ),
         "ug_post_login_settle_evaluate" => {
             let page_finished = args.get("pageFinishedElapsedMs").and_then(Value::as_i64);
             evaluate_post_login_settle(

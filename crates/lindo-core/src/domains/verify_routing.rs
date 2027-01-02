@@ -225,6 +225,28 @@ pub fn decide_rescue_banner_with_tried_modes(
     }
 }
 
+/// Canonical single-track guidance when an active verification window hits a repeated challenge
+/// loop (`ChallengeLoop`) on a proxied/VPN route whose egress IP family or exit node is split.
+///
+/// Distinguishes:
+/// - `dual_stack_split`: same proxy node exits `linux.do` over IPv4 (`A`-only) and
+///   `challenges.cloudflare.com` over IPv6 (`AAAA`), where switching to Global mode does not help
+///   and disabling IPv6 (`ipv6: false` / `ipv4_only`) or picking an IPv4-consistent node fixes it.
+/// - `cross_route_split`: `linux.do` and `challenges.cloudflare.com` exit through two different
+///   same-family IPs (e.g. rule split or load-balance/auto-test hopping).
+pub fn describe_verify_loop_egress_issue(
+    dual_stack_split: bool,
+    cross_route_split: bool,
+) -> Option<&'static str> {
+    if dual_stack_split {
+        Some("同一节点下论坛走 IPv4、验证码走 IPv6 导致验证循环（切全局模式无效），请在代理中关闭 IPv6 后重试")
+    } else if cross_route_split {
+        Some("检测到论坛与验证码走不同代理出口，请将二者放入同一固定节点策略组（勿开启自动测速/负载均衡）后重试")
+    } else {
+        None
+    }
+}
+
 /// LD-186: Canonical single-track arbiter for in-place quick network mode switching on
 /// foreground offline / connection failure / short-burst 429 states across Desktop, Android,
 /// HarmonyOS, and iOS.

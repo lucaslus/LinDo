@@ -45,6 +45,8 @@ export const DEFAULT_PREFS: UserPreferences = {
   autoOpenFirstTopic: false,
   rememberReadingFloor: true,
   hideMascot: false,
+  hideAvatars: false,
+  focusScrollAutoHide: false,
   expandFloorRepliesByDefault: false,
   flatPostStreamLayout: false,
   showExactPostTime: false,
@@ -115,6 +117,8 @@ export function normalizeUserPreferences(raw?: Partial<UserPreferences> | null):
     merged.fontScale = DEFAULT_PREFS.fontScale;
   }
   merged.rememberReadingFloor = merged.rememberReadingFloor !== false;
+  merged.hideAvatars = Boolean(merged.hideAvatars);
+  merged.focusScrollAutoHide = Boolean(merged.focusScrollAutoHide);
   merged.flatPostStreamLayout = Boolean(merged.flatPostStreamLayout);
   merged.compactAdjacentReplyQuote = true;
   merged.verticalFloorScrubber = Boolean(merged.verticalFloorScrubber);

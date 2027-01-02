@@ -2680,11 +2680,11 @@ export const LinDoTopicTagChip: React.FC<{
     <span
       onClick={onClick}
       className={`lindo-tag-chip inline-flex shrink-0 items-center gap-[3.5px] rounded-[4px] ${
-        compact ? "h-[19px] px-[5px] text-[10.8px]" : "h-[21px] px-[6px] text-[11.2px]"
+        compact ? "h-[18px] px-[5px] text-[10.6px]" : "h-[20px] px-[6px] text-[11px]"
       } font-normal leading-none ${onClick ? "cursor-pointer hover:opacity-80" : ""}`}
       style={{
-        backgroundColor: "var(--tonal-pill)",
-        color: "var(--ink-secondary)",
+        backgroundColor: "color-mix(in srgb, var(--tonal-pill) 52%, transparent)",
+        color: compact ? "var(--ink-tertiary)" : "var(--ink-secondary)",
       }}
     >
       <TagIcon

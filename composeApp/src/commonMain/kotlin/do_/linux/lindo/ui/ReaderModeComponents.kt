@@ -4,6 +4,10 @@ import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.reader.*
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -262,6 +266,35 @@ internal fun rememberImmersiveChromeVisible(
         }
     }
     return if (!active) true else visible
+}
+
+/**
+ * Shared smooth slide+fade chrome auto-hide wrapper for Focus Browse Mode (LD-050).
+ * Extracted to keep host @Composable bytecode minimal and D8 register usage low.
+ */
+@Composable
+internal fun FocusAutoHideChrome(
+    visible: Boolean,
+    fromTop: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalPalette.current
+    val motionAllowed = !palette.isLightweight && LocalLinDoAnimations.current
+    if (!motionAllowed) {
+        if (visible) {
+            Box(modifier = modifier) { content() }
+        }
+        return
+    }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = slideInVertically(initialOffsetY = { if (fromTop) -it else it }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { if (fromTop) -it else it }) + fadeOut()
+    ) {
+        content()
+    }
 }
 
 /**

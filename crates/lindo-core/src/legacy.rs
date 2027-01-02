@@ -263,6 +263,10 @@ pub struct UserPreferences {
     pub show_feed_bookmark_badge: bool,
     #[serde(default)]
     pub show_feed_topic_excerpt: bool,
+    #[serde(default)]
+    pub hide_avatars: bool,
+    #[serde(default)]
+    pub focus_scroll_auto_hide: bool,
     #[serde(default = "default_true")]
     pub enable_message_notifications: bool,
     #[serde(default = "default_true")]
@@ -568,6 +572,8 @@ impl Default for UserPreferences {
             show_feed_created_time: false,
             show_feed_bookmark_badge: false,
             show_feed_topic_excerpt: false,
+            hide_avatars: false,
+            focus_scroll_auto_hide: false,
             enable_message_notifications: true,
             compact_adjacent_reply_quote: true,
             flat_post_stream_layout: false,
@@ -2160,5 +2166,26 @@ mod tests {
         assert!(!is_cargo_test_binary(Some(Path::new(
             "/Applications/Lindo.app/Contents/MacOS/lindo-desktop"
         ))));
+    }
+
+    #[test]
+    fn user_preferences_persists_and_defaults_hide_avatars_and_focus_scroll_auto_hide() {
+        let empty_loaded: UserPreferences = serde_json::from_str("{}").unwrap();
+        assert!(!empty_loaded.hide_avatars);
+        assert!(!empty_loaded.focus_scroll_auto_hide);
+
+        let mut custom = UserPreferences::default();
+        assert!(!custom.hide_avatars);
+        assert!(!custom.focus_scroll_auto_hide);
+        custom.hide_avatars = true;
+        custom.focus_scroll_auto_hide = true;
+
+        let json = serde_json::to_string(&custom).unwrap();
+        assert!(json.contains("\"hideAvatars\":true"));
+        assert!(json.contains("\"focusScrollAutoHide\":true"));
+
+        let round_trip: UserPreferences = serde_json::from_str(&json).unwrap();
+        assert!(round_trip.hide_avatars);
+        assert!(round_trip.focus_scroll_auto_hide);
     }
 }

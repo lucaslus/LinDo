@@ -403,12 +403,34 @@ internal object AndroidVerificationEnginePolicy {
         }
     )
 
+    fun describeVerifyLoopEgressIssue(
+        dualStackSplit: Boolean = false,
+        crossRouteSplit: Boolean = false
+    ): String? = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncString(
+        "ug_describe_verify_loop_egress_issue",
+        buildJsonObject {
+            put("dualStackSplit", dualStackSplit)
+            put("crossRouteSplit", crossRouteSplit)
+        },
+        default = ""
+    ).trim().takeIf { it.isNotEmpty() }
+
     fun describeChallengeLooping(
         canSwitchForceDirect: Boolean = false,
-        vpnLockdownYielded: Boolean = false
-    ): String = when {
-        vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
-        else -> "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试"
+        vpnLockdownYielded: Boolean = false,
+        dualStackSplit: Boolean = false,
+        crossRouteSplit: Boolean = false,
+        egressHint: String? = null
+    ): String {
+        if (vpnLockdownYielded) {
+            return "验证反复跳转，可切换代理为全局模式重试"
+        }
+        val specific = egressHint?.trim()?.takeIf { it.isNotEmpty() }
+            ?: describeVerifyLoopEgressIssue(
+                dualStackSplit = dualStackSplit,
+                crossRouteSplit = crossRouteSplit
+            )
+        return specific ?: "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试"
     }
 
     fun decideLoginChallengePivot(

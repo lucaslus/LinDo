@@ -4400,25 +4400,37 @@ internal fun LinDoApp(
                             }
                         }
                         if (mobileWideNav) {
-                            GoogleM3NavigationBar(
-                                currentTab = feed.currentTab,
-                                trailingActionsWidth = readerActionsWidth,
-                                unreadCount = messageBadgeCount,
-                                chatUnread = chatUnreadCount > 0,
-                                hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
-                                onSelectTab = ::switchMainTabSafely,
-                                onPublishClick = {
-                                    if (isAuthorized) {
-                                        overlays.pendingNewTopicDraft = null
-                                        overlays.showCreateTopicSheet = true
-                                    } else {
-                                        requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
-                                    }
-                                },
-                                modifier = Modifier.align(Alignment.BottomCenter)
-                                    .then(measureNavigationDock)
-                                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                            val wideHomeFocusVisible = rememberImmersiveChromeVisible(
+                                feedListState,
+                                CommunityCustomization.preferences.focusScrollAutoHide &&
+                                    feed.currentTab == MainTab.HOME &&
+                                    displayedTopics.isNotEmpty()
                             )
+                            FocusAutoHideChrome(
+                                visible = wideHomeFocusVisible || displayedTopics.isEmpty(),
+                                fromTop = false,
+                                modifier = Modifier.align(Alignment.BottomCenter)
+                            ) {
+                                GoogleM3NavigationBar(
+                                    currentTab = feed.currentTab,
+                                    trailingActionsWidth = readerActionsWidth,
+                                    unreadCount = messageBadgeCount,
+                                    chatUnread = chatUnreadCount > 0,
+                                    hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
+                                    onSelectTab = ::switchMainTabSafely,
+                                    onPublishClick = {
+                                        if (isAuthorized) {
+                                            overlays.pendingNewTopicDraft = null
+                                            overlays.showCreateTopicSheet = true
+                                        } else {
+                                            requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .then(measureNavigationDock)
+                                        .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                                )
+                            }
                         }
                         }
                     } else {
@@ -4579,22 +4591,34 @@ internal fun LinDoApp(
                                     }
                                 }
 
-                                GoogleM3NavigationBar(
-                                    currentTab = feed.currentTab,
-                                    unreadCount = messageBadgeCount,
-                                    chatUnread = chatUnreadCount > 0,
-                                    hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
-                                    onSelectTab = ::switchMainTabSafely,
-                                    onPublishClick = {
-                                        if (isAuthorized) {
-                                            overlays.pendingNewTopicDraft = null
-                                            overlays.showCreateTopicSheet = true
-                                        } else {
-                                            requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
-                                        }
-                                    },
-                                    modifier = Modifier.align(Alignment.BottomCenter).then(measureNavigationDock)
+                                val homeDockFocusVisible = rememberImmersiveChromeVisible(
+                                    feedListState,
+                                    CommunityCustomization.preferences.focusScrollAutoHide &&
+                                        feed.currentTab == MainTab.HOME &&
+                                        displayedTopics.isNotEmpty()
                                 )
+                                FocusAutoHideChrome(
+                                    visible = homeDockFocusVisible || displayedTopics.isEmpty(),
+                                    fromTop = false,
+                                    modifier = Modifier.align(Alignment.BottomCenter)
+                                ) {
+                                    GoogleM3NavigationBar(
+                                        currentTab = feed.currentTab,
+                                        unreadCount = messageBadgeCount,
+                                        chatUnread = chatUnreadCount > 0,
+                                        hasUpdate = AppUpdateManager.latestInfo?.hasUpdate == true,
+                                        onSelectTab = ::switchMainTabSafely,
+                                        onPublishClick = {
+                                            if (isAuthorized) {
+                                                overlays.pendingNewTopicDraft = null
+                                                overlays.showCreateTopicSheet = true
+                                            } else {
+                                                requestGuestLogin(GuestGateScenario.PUBLISH_TOPIC)
+                                            }
+                                        },
+                                        modifier = Modifier.then(measureNavigationDock)
+                                    )
+                                }
                             }
                         }
                         }
