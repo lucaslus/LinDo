@@ -31,7 +31,7 @@ export const VERIFICATION_FAQ_ITEMS: VerificationFaqItem[] = [
   ),
   new VerificationFaqItem(
     '刚过完验证，刷几下又弹验证或提示请求频繁（429）？',
-    '说明当前代理节点共用人数太多，或开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效）。建议在代理软件中固定一个干净单节点，并保持「代理优先」。'
+    '说明当前代理节点共用人数太多、开启了“自动测速换节点”（中途变 IP 会让刚过的验证失效），或同一节点下论坛走 IPv4、验证码走 IPv6 触发了双栈校验不一致（此时切全局模式无效）。建议在代理软件中关闭 IPv6（如 ipv6: false / ipv4_only）、固定干净单节点，并保持「代理优先」。'
   ),
   new VerificationFaqItem(
     '验证界面字体异常或勾选框显示小圆点怎么办？',

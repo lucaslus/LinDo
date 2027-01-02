@@ -13,11 +13,12 @@ import {
 import { ArkWebApiBridge } from '../core/network/ArkWebApiBridge';
 import { ApiResult, DiscourseClient, GlobalSearchBundle } from '../core/network/DiscourseClient';
 import { postPreviewText } from '../core/render/PostPreviewText';
-import { LinuxDoInternalRoute, LinuxDoSiteRules } from '../core/site/LinuxDoSiteRules';
+import { LinuxDoInternalRoute, LinuxDoSiteRules, SearchDirectTopicTarget } from '../core/site/LinuxDoSiteRules';
 import { SessionStore } from '../core/storage/SessionStore';
 import {
   CategoryVisualSpec,
   DEFAULT_LIGHT_PALETTE,
+  HIDE_AVATARS_ENABLED_KEY,
   LinDoPalette,
   resolveOfficialCategoryVisual,
   resolveOfficialTagVisual,
@@ -66,8 +67,10 @@ class KeywordPairRow {
 const SEARCH_SORTS: SearchSortTab[] = [
   new SearchSortTab('relevance', '相关性', ''),
   new SearchSortTab('latest', '最新发帖', ' order:latest'),
+  new SearchSortTab('latest_topic', '最新话题', ' order:latest_topic'),
   new SearchSortTab('likes', '最多获赞', ' order:likes'),
-  new SearchSortTab('views', '最多浏览', ' order:views')
+  new SearchSortTab('views', '最多浏览', ' order:views'),
+  new SearchSortTab('read', '最近阅读', ' order:read')
 ];
 
 const HOT_SEARCH_KEYWORD_ROWS: KeywordPairRow[] = [
@@ -225,6 +228,7 @@ export struct GlobalSearchOverlay {
 
   @State @Watch('updateDirectLink') private queryText: string = '';
   @State private directRoute: LinuxDoInternalRoute | null = null;
+  @State private directRouteExplicit: boolean = false;
   @State private directPreview: DirectLinkTopicPreview | null = null;
   @State private resolvingPost: boolean = false;
   private linkRequest: number = 0;
@@ -265,6 +269,7 @@ export struct GlobalSearchOverlay {
   @State private openedResultKeys: string[] = [];
 
   @StorageProp(APP_STORAGE_KEYBOARD_HEIGHT_VP) private keyboardHeightVp: number = 0;
+  @StorageProp(HIDE_AVATARS_ENABLED_KEY) private hideAvatars: boolean = false;
 
   private searchReqSeq: number = 0;
   private lastConsumedVerifySignal: number = 0;
@@ -478,6 +483,7 @@ export struct GlobalSearchOverlay {
   }
 
   private skipNextAuthorSuggestFor: string = '';
+  private lastAvatarTapAtMs: number = 0;
 
   private searchPostsByAuthor(username: string): void {
     const clean: string = username.trim().replace(/^[@＠]+/, '').trim();
@@ -515,7 +521,8 @@ export struct GlobalSearchOverlay {
   }
 
   private canSubmitSearch(): boolean {
-    return !this.inputComposing && !this.resolvingPost && this.buildComposedQuery().length > 0;
+    return !this.inputComposing && !this.resolvingPost &&
+      (this.directRouteExplicit || this.buildComposedQuery().length > 0);
   }
 
   private hasPendingDraftEdit(): boolean {
@@ -676,10 +683,12 @@ export struct GlobalSearchOverlay {
     this.directPreviewReqSeq += 1;
     this.clearDirectPreviewTimer();
     this.resolvingPost = false;
-    const nextRoute: LinuxDoInternalRoute | null = this.userScope || this.inputComposing
+    const nextTarget: SearchDirectTopicTarget | null = this.userScope || this.inputComposing
       ? null
-      : LinuxDoSiteRules.pastedTopicLink(this.queryText);
+      : LinuxDoSiteRules.searchDirectTopicTarget(this.queryText);
+    const nextRoute: LinuxDoInternalRoute | null = nextTarget !== null ? nextTarget.route : null;
     this.directRoute = nextRoute;
+    this.directRouteExplicit = nextTarget !== null && nextTarget.isExplicit;
     if (nextRoute !== null) {
       this.scheduleDirectLinkPreview(nextRoute);
     } else {
@@ -743,9 +752,9 @@ export struct GlobalSearchOverlay {
     if (this.inputComposing) {
       return;
     }
-    const route: LinuxDoInternalRoute | null = this.userScope ? null : LinuxDoSiteRules.pastedTopicLink(this.queryText);
-    if (reset && route !== null) {
-      await this.openDirectLink(route);
+    const target: SearchDirectTopicTarget | null = this.userScope ? null : LinuxDoSiteRules.searchDirectTopicTarget(this.queryText);
+    if (reset && target !== null && target.isExplicit) {
+      await this.openDirectLink(target.route);
       return;
     }
     const composed: string = this.buildComposedQuery();
@@ -1314,44 +1323,49 @@ export struct GlobalSearchOverlay {
       .transition(this.panelTransition())
     }
 
-    // 4 排序 Tabs（1:1 对齐 Android LinDoSectionTabs D2）
-    Row({ space: 18 }) {
-      ForEach(SEARCH_SORTS, (st: SearchSortTab) => {
-        Stack({ alignContent: Alignment.Bottom }) {
-          Row() {
-            Text(st.label)
-              .fontSize(13.4)
-              .fontWeight(this.sortKey === st.key ? FontWeight.Bold : FontWeight.Medium)
-              .fontColor(this.sortKey === st.key ? this.palette.inkPrimary : this.palette.inkSecondary)
-              .maxLines(1)
+    // 6 排序 Tabs（1:1 对齐 Android LinDoSectionTabs 横向滚动条，LD-161）
+    Scroll() {
+      Row({ space: 14 }) {
+        ForEach(SEARCH_SORTS, (st: SearchSortTab) => {
+          Stack({ alignContent: Alignment.Bottom }) {
+            Row() {
+              Text(st.label)
+                .fontSize(13.4)
+                .fontWeight(this.sortKey === st.key ? FontWeight.Bold : FontWeight.Medium)
+                .fontColor(this.sortKey === st.key ? this.palette.inkPrimary : this.palette.inkSecondary)
+                .maxLines(1)
+            }
+            .height(48)
+            .alignItems(VerticalAlign.Center)
+
+            Row()
+              .width(14)
+              .height(3)
+              .borderRadius(1.5)
+              .backgroundColor(this.sortKey === st.key ? this.palette.tabIndicatorColor : Color.Transparent)
+              .animation({
+                duration: this.enableAnimations ? 160 : 0,
+                curve: Curve.FastOutSlowIn
+              })
           }
           .height(48)
-          .alignItems(VerticalAlign.Center)
-
-          Row()
-            .width(14)
-            .height(3)
-            .borderRadius(1.5)
-            .backgroundColor(this.sortKey === st.key ? this.palette.tabIndicatorColor : Color.Transparent)
-            .animation({
-              duration: this.enableAnimations ? 160 : 0,
-              curve: Curve.FastOutSlowIn
-            })
-        }
-        .height(48)
-        .padding({ left: 3, right: 3 })
-        .onClick(() => {
-          if (this.sortKey !== st.key) {
-            this.sortKey = st.key;
-            if (this.hasSearched && this.canSubmitSearch()) {
-              this.executeSearch(true);
+          .padding({ left: 3, right: 3 })
+          .onClick(() => {
+            if (this.sortKey !== st.key) {
+              this.sortKey = st.key;
+              if (this.hasSearched && this.canSubmitSearch()) {
+                this.executeSearch(true);
+              }
             }
-          }
-        })
-      }, (st: SearchSortTab) => st.key)
+          })
+        }, (st: SearchSortTab) => st.key)
+      }
+      .padding({ left: 14, right: 14 })
     }
+    .scrollable(ScrollDirection.Horizontal)
+    .scrollBar(BarState.Off)
+    .align(Alignment.Start)
     .width('100%')
-    .padding({ left: 14, right: 14 })
     .border({ width: { bottom: 0.5 }, color: this.palette.hairline })
   }
 
@@ -1468,7 +1482,7 @@ export struct GlobalSearchOverlay {
         .border({ width: 0.6, color: this.palette.hairline })
         .alignItems(VerticalAlign.Center)
 
-        Text(this.directRoute !== null ? (this.resolvingPost ? '解析中' : '直达') : LinDoCopy.SEARCH)
+        Text((this.directRoute !== null && this.directRouteExplicit) ? (this.resolvingPost ? '解析中' : '直达') : LinDoCopy.SEARCH)
           .constraintSize({ minWidth: 64, minHeight: 48 })
           .textAlign(TextAlign.Center).enabled(this.canSubmitSearch())
           .fontSize(14)
@@ -1503,7 +1517,14 @@ export struct GlobalSearchOverlay {
                   avatarTemplate: this.directPreview.authorAvatarTemplate,
                   username: this.directPreview.authorUsername,
                   sizeVp: 22,
-                  palette: this.palette
+                  palette: this.palette,
+                  onTap: () => {
+                    this.lastAvatarTapAtMs = Date.now();
+                    if (this.directPreview !== null && this.directPreview.authorUsername.length > 0) {
+                      this.dismissKeyboard();
+                      this.onInspectUser(this.directPreview.authorUsername);
+                    }
+                  }
                 })
                 Text('@' + this.directPreview.authorUsername)
                   .fontSize(12)
@@ -1579,7 +1600,14 @@ export struct GlobalSearchOverlay {
           .backgroundColor(this.palette.subtleSurface)
           .alignItems(HorizontalAlign.Start)
           .enabled(!this.resolvingPost)
-          .onClick(() => { this.executeSearch(true); })
+          .onClick(() => {
+            if (Date.now() - this.lastAvatarTapAtMs < 180) {
+              return;
+            }
+            if (this.directRoute !== null) {
+              this.openDirectLink(this.directRoute);
+            }
+          })
         } else {
           Row({ space: 10 }) {
             LinDoIcon({ name: 'Link', sizeVp: 18, color: this.palette.activeChipText })
@@ -1602,7 +1630,11 @@ export struct GlobalSearchOverlay {
           .border({ width: 0.6, color: this.palette.hairline }).borderRadius(12)
           .backgroundColor(this.palette.subtleSurface)
           .enabled(!this.resolvingPost)
-          .onClick(() => { this.executeSearch(true); })
+          .onClick(() => {
+            if (this.directRoute !== null) {
+              this.openDirectLink(this.directRoute);
+            }
+          })
         }
       }
 
@@ -1974,20 +2006,36 @@ export struct GlobalSearchOverlay {
                 Column({ space: 0 }) {
                   // Row 1: 26vp 头像 + username + (#floor · time) + 版块
                   Row({ space: 0 }) {
-                    SmartAvatar({
-                      avatarTemplate: hit.avatarTemplate,
-                      username: hit.username.length > 0 ? hit.username : 'L',
-                      flairUrl: '',
-                      sizeVp: 26,
-                      palette: this.palette
-                    })
-                    Column().width(8)
+                    if (!this.hideAvatars) {
+                      SmartAvatar({
+                        avatarTemplate: hit.avatarTemplate,
+                        username: hit.username.length > 0 ? hit.username : 'L',
+                        flairUrl: '',
+                        sizeVp: 26,
+                        palette: this.palette,
+                        onTap: () => {
+                          this.lastAvatarTapAtMs = Date.now();
+                          if (hit.username.trim().length > 0) {
+                            this.dismissKeyboard();
+                            this.onInspectUser(hit.username);
+                          }
+                        }
+                      })
+                      Column().width(8)
+                    }
                     Text(hit.username.length > 0 ? hit.username : 'linux.do')
                       .fontSize(13)
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.inkSecondary)
                       .maxLines(1)
                       .flexShrink(0)
+                      .onClick(() => {
+                        this.lastAvatarTapAtMs = Date.now();
+                        if (hit.username.trim().length > 0) {
+                          this.dismissKeyboard();
+                          this.onInspectUser(hit.username);
+                        }
+                      })
                     if (this.formatHitMeta(hit).length > 0) {
                       Text(this.formatHitMeta(hit))
                         .fontSize(11.2)
@@ -2083,6 +2131,9 @@ export struct GlobalSearchOverlay {
                   }
                 })
                 .onClick(() => {
+                  if (Date.now() - this.lastAvatarTapAtMs < 180) {
+                    return;
+                  }
                   this.dismissKeyboard();
                   this.markHitOpened(hit);
                   this.onOpenTopicFloor(hit.topicId, hit.postNumber);

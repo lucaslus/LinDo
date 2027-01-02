@@ -72,10 +72,10 @@ export interface RepliesFilterBarDescription {
 
 export function describeRepliesFilterBar(
   detail: Pick<TopicDetailModel, "postsCount" | "streamIds" | "posts">,
-  mode: { onlyOp: boolean; summary: boolean }
+  mode: { onlyOp: boolean; onlyMe?: boolean; summary: boolean }
 ): RepliesFilterBarDescription {
   const totalReplies = Math.max(0, (detail.postsCount || detail.posts.length || 1) - 1);
-  if (!mode.onlyOp && !mode.summary) {
+  if (!mode.onlyOp && !mode.onlyMe && !mode.summary) {
     return {
       label: `${totalReplies} 条回复`,
       filteredReplyCount: totalReplies,
@@ -89,6 +89,12 @@ export function describeRepliesFilterBar(
   const loadedReplyCount = detail.posts.filter((p) => p.postNumber > 1).length;
   const filteredReplyCount = Math.max(streamReplyCount, loadedReplyCount);
 
+  if (mode.onlyMe) {
+    return {
+      label: filteredReplyCount > 0 ? `我的发言 · ${filteredReplyCount} 条` : "我的发言",
+      filteredReplyCount,
+    };
+  }
   if (mode.onlyOp) {
     return {
       label: filteredReplyCount > 0 ? `楼主发言 · ${filteredReplyCount} 条` : "楼主发言",

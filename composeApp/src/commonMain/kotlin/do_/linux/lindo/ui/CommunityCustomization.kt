@@ -217,7 +217,13 @@ internal data class CustomizationPreferences(
     val colorSchemePreset: LinDoColorSchemePreset = LinDoColorSchemePreset.LINDO_DEFAULT,
     val defaultFeedSort: String = DefaultFeedSortOption.LATEST.prefKey,
     val quickImmersiveReader: Boolean = true,
-    val defaultImmersiveReader: Boolean = false
+    val defaultImmersiveReader: Boolean = false,
+    val showFeedCreatedTime: Boolean = false,
+    val showFeedBookmarkBadge: Boolean = false,
+    val showFeedTopicExcerpt: Boolean = false,
+    val hideAvatars: Boolean = false,
+    val focusScrollAutoHide: Boolean = false,
+    val enableMessageNotifications: Boolean = true
 )
 
 internal object CommunityCustomization {
@@ -254,7 +260,13 @@ internal object CommunityCustomization {
         colorSchemePreset: String? = null,
         defaultFeedSort: String? = null,
         quickImmersiveReader: Boolean = true,
-        defaultImmersiveReader: Boolean = false
+        defaultImmersiveReader: Boolean = false,
+        showFeedCreatedTime: Boolean = false,
+        showFeedBookmarkBadge: Boolean = false,
+        showFeedTopicExcerpt: Boolean = false,
+        hideAvatars: Boolean = false,
+        focusScrollAutoHide: Boolean = false,
+        enableMessageNotifications: Boolean = true
     ) {
         preferences = CustomizationPreferences(
             showHomeMotto = showMotto,
@@ -285,7 +297,13 @@ internal object CommunityCustomization {
             colorSchemePreset = LinDoColorSchemePreset.fromKey(colorSchemePreset),
             defaultFeedSort = DefaultFeedSortOption.normalizeKey(defaultFeedSort),
             quickImmersiveReader = quickImmersiveReader,
-            defaultImmersiveReader = defaultImmersiveReader
+            defaultImmersiveReader = defaultImmersiveReader,
+            showFeedCreatedTime = showFeedCreatedTime,
+            showFeedBookmarkBadge = showFeedBookmarkBadge,
+            showFeedTopicExcerpt = showFeedTopicExcerpt,
+            hideAvatars = hideAvatars,
+            focusScrollAutoHide = focusScrollAutoHide,
+            enableMessageNotifications = enableMessageNotifications
         )
     }
 
@@ -484,9 +502,94 @@ internal fun ReadingPreferencesSwitchesSection() {
         title = "仅提醒新发布的话题",
         checked = prefs.pendingFeedNewTopicsOnly,
         info = "首页「动态」流顶部的新帖提示条只统计刚发布的新话题，忽略老帖子因为新增回复而被顶起的变动。",
-        showDivider = false
+        showDivider = true
     ) {
         CommunityCustomization.update(prefs.copy(pendingFeedNewTopicsOnly = it))
+    }
+
+    FeedListDisplaySettingsSection()
+}
+
+@Composable
+internal fun FeedListDisplaySettingsSection() {
+    val prefs = CommunityCustomization.preferences
+    SettingsToggleRow(
+        icon = LinDoIcons.Calendar,
+        title = "列表显示话题创建时间",
+        checked = prefs.showFeedCreatedTime,
+        info = "开启后在首页与列表的话题卡片上额外展示该话题首次发布的日期（默认关闭）。"
+    ) {
+        CommunityCustomization.update(prefs.copy(showFeedCreatedTime = it))
+    }
+    SettingsToggleRow(
+        icon = LinDoIcons.Bookmark,
+        title = "列表显示已收藏标记",
+        checked = prefs.showFeedBookmarkBadge,
+        info = "开启后对已加入书签收藏的话题在列表标题旁显示金色收藏图标（默认关闭）。"
+    ) {
+        CommunityCustomization.update(prefs.copy(showFeedBookmarkBadge = it))
+    }
+    SettingsToggleRow(
+        icon = LinDoIcons.Quote,
+        title = "列表显示话题摘要预览",
+        checked = prefs.showFeedTopicExcerpt,
+        info = "开启后在宽松卡片列表模式下展示话题正文摘要预览（有摘要数据时生效，默认关闭）。"
+    ) {
+        CommunityCustomization.update(prefs.copy(showFeedTopicExcerpt = it))
+    }
+    SettingsToggleRow(
+        icon = LinDoIcons.Eye,
+        title = "专注浏览模式",
+        checked = prefs.focusScrollAutoHide,
+        info = "向下滚动列表或帖子时自动收起顶栏与底栏悬浮控件，向上滚动或回到顶部时恢复显示（默认关闭）。"
+    ) {
+        CommunityCustomization.update(prefs.copy(focusScrollAutoHide = it))
+    }
+    SettingsToggleRow(
+        icon = LinDoIcons.User,
+        title = "不加载用户头像",
+        checked = prefs.hideAvatars,
+        info = "隐藏话题列表与帖子楼层中的用户头像且不加载头像图片，省流并专注纯文本阅读（默认关闭）。",
+        showDivider = false
+    ) {
+        CommunityCustomization.update(prefs.copy(hideAvatars = it))
+    }
+}
+
+@Composable
+internal fun MessageNotificationSettingsSection() {
+    val prefs = CommunityCustomization.preferences
+    val palette = LocalPalette.current
+    val supportsOsCheck = PlatformAndroidSystemSettings.supportsNotificationSetting
+    val osAllowed = PlatformAndroidSystemSettings.areOsNotificationsEnabled
+    val showOsPermissionRow = prefs.enableMessageNotifications && supportsOsCheck && !osAllowed
+
+    SettingsToggleRow(
+        icon = LinDoIcons.Bell,
+        title = "消息推送提醒",
+        checked = prefs.enableMessageNotifications,
+        statusNote = if (showOsPermissionRow) "系统通知权限未开启" else null,
+        info = "开启后当收到新通知、私信或聊天消息（包括应用切换至后台期间）时发送手机系统推送横幅；关闭后停止系统通知与后台消息检查。"
+    ) { enabled ->
+        CommunityCustomization.update(prefs.copy(enableMessageNotifications = enabled))
+        if (enabled && supportsOsCheck && !PlatformAndroidSystemSettings.areOsNotificationsEnabled) {
+            PlatformAndroidSystemSettings.requestOrOpenNotificationSettings?.invoke()
+        }
+    }
+
+    if (showOsPermissionRow) {
+        LinDoSettingRow(
+            icon = LinDoIcons.AlertTriangle,
+            title = "开启手机系统通知权限",
+            value = "去开启",
+            valueColor = palette.brandGold,
+            valueFontWeight = FontWeight.SemiBold,
+            info = "当前应用通知开关已开启，但系统通知权限被关闭，后台无法弹出手机通知栏提醒，点击一键前往开启。",
+            modifier = Modifier.testTag("customization_os_notification_permission_row"),
+            onClick = {
+                PlatformAndroidSystemSettings.requestOrOpenNotificationSettings?.invoke()
+            }
+        )
     }
 }
 

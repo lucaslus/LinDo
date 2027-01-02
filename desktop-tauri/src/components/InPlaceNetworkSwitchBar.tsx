@@ -44,9 +44,7 @@ export const InPlaceNetworkSwitchBar: React.FC<InPlaceNetworkSwitchBarProps> = (
   const switchingRef = useRef(false);
 
   const normalizedMode: EchRoutingModePref =
-    currentMode === "ech_force_direct" || currentMode === "system_default"
-      ? currentMode
-      : "smart_auto";
+    currentMode === "ech_force_direct" ? "ech_force_direct" : "smart_auto";
 
   useEffect(() => {
     const cleanErr = (errorMessage ?? "").trim();
@@ -100,10 +98,21 @@ export const InPlaceNetworkSwitchBar: React.FC<InPlaceNetworkSwitchBarProps> = (
     void executeSwitch(target);
   };
 
-  const modes = (decision.availableModes?.length
+  const rawModes = (decision.availableModes?.length
     ? decision.availableModes
-    : (["smart_auto", "ech_force_direct", "system_default"] as EchRoutingModePref[])) as EchRoutingModePref[];
-  const recommended = decision.recommendedMode as EchRoutingModePref;
+    : (["smart_auto", "ech_force_direct"] as EchRoutingModePref[])) as EchRoutingModePref[];
+  const modes = rawModes.filter((m) => m === "smart_auto" || m === "ech_force_direct");
+  const rawRec = decision.recommendedMode as EchRoutingModePref;
+  const recommended: EchRoutingModePref | "" =
+    rawRec === "system_default"
+      ? normalizedMode === "ech_force_direct"
+        ? "smart_auto"
+        : ""
+      : rawRec;
+  const effectivePrimaryActionLabel =
+    rawRec === "system_default" && recommended === "smart_auto"
+      ? "切至代理优先并重试"
+      : decision.primaryActionLabel;
 
   return (
     <div
@@ -148,7 +157,7 @@ export const InPlaceNetworkSwitchBar: React.FC<InPlaceNetworkSwitchBarProps> = (
             }}
           >
             <LinDoIcons.Refresh size={11.5} className={switchingMode === recommended ? "animate-spin" : ""} />
-            <span>{switchingMode === recommended ? "正在切换并重试…" : decision.primaryActionLabel}</span>
+            <span>{switchingMode === recommended ? "正在切换并重试…" : effectivePrimaryActionLabel}</span>
           </button>
         )}
 

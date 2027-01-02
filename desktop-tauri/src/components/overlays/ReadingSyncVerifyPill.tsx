@@ -307,7 +307,7 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
           const rawMode = siteWindowRescue.recommendedMode;
           const targetMode =
             rawMode === "smart_auto" || rawMode === "system_default"
-              ? rawMode
+              ? "smart_auto"
               : null;
           // macOS native sheet already displays `_forceDirectBtn` in its header bar for
           // verify/login/otp windows; suppress duplicate background clickable card on macOS
@@ -315,34 +315,32 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
           if (isMacos && siteWindowRescue.mode !== "browser_callback" && Boolean(targetMode)) {
             return null;
           }
-          const targetLabel =
-            targetMode === "smart_auto"
-              ? "切换代理优先"
-              : targetMode === "system_default"
-                ? "跟随系统网络"
-                : null;
+          const targetLabel = targetMode === "smart_auto" ? "切换代理优先" : null;
+          const loopEgressHint =
+            siteWindowRescue.egressHint?.trim() ||
+            (siteWindowRescue.dualStackSplit
+              ? "同一节点下论坛走 IPv4、验证码走 IPv6 导致验证循环（切全局模式无效），请在代理中关闭 IPv6 后重试"
+              : siteWindowRescue.crossRouteSplit
+                ? "检测到论坛与验证码走不同代理出口，请将二者放入同一固定节点策略组（勿开启自动测速/负载均衡）后重试"
+                : "");
           const summaryText =
             siteWindowRescue.reason === "challenge_loop"
               ? siteWindowRescue.vpnYielded
                 ? "验证反复跳转，可切换代理为全局模式重试"
                 : targetMode === "smart_auto"
                   ? "直连验证反复跳转，可切换代理优先重试"
-                  : targetMode === "system_default"
-                    ? "直连验证反复跳转，可切换跟随系统网络重试"
-                    : "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
+                  : loopEgressHint || "验证反复跳转或触发限流，请固定代理单节点并稍候重试"
               : siteWindowRescue.vpnYielded
                 ? "验证码加载受阻，可切换代理为全局模式重试"
                 : targetMode === "smart_auto"
                   ? "直连验证码受阻，可切换代理优先重试"
-                  : targetMode === "system_default"
-                    ? "直连验证码受阻，可切换跟随系统网络重试"
-                    : "验证码加载较慢，请检查代理节点后刷新重试";
+                  : "验证码加载较慢，请检查代理节点后刷新重试";
           return createPortal(
             <div
               role="status"
               aria-live="polite"
               data-testid="site-window-rescue-card"
-              className="fixed bottom-16 right-5 z-[60] flex max-w-[calc(100vw-2.5rem)] items-center gap-2.5 rounded-2xl py-2 pl-3.5 pr-2 shadow-2xl"
+              className="fixed bottom-16 right-5 z-[60] flex max-w-[min(460px,calc(100vw-2.5rem))] items-center gap-2.5 rounded-2xl py-2 pl-3.5 pr-2 shadow-2xl"
             style={{
               backgroundColor: "color-mix(in srgb, var(--card-surface) 97%, transparent)",
               backdropFilter: "blur(16px)",
@@ -356,7 +354,7 @@ export const ReadingSyncVerifyPill: React.FC<ReadingSyncVerifyPillProps> = React
               className="shrink-0"
               style={{ color: "var(--brand-gold)" }}
             />
-            <span className="min-w-0 text-[12.2px] font-medium leading-snug">
+            <span className="min-w-0 break-words text-[12.2px] font-medium leading-snug">
               {summaryText}
             </span>
             {targetMode && targetLabel && (() => {

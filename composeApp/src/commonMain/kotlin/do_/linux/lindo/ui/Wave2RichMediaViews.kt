@@ -401,38 +401,40 @@ internal fun FootnotePopoverDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalPalette.current
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(
-            modifier = Modifier
-                .widthIn(max = 440.dp)
-                .fillMaxWidth(0.9f)
-                .testTag("footnote_popover_dialog")
-                .clip(RoundedCornerShape(16.dp))
-                .background(palette.cardSurface)
-                .border(0.6.dp, palette.hairline, RoundedCornerShape(16.dp))
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = footnote.label,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = palette.inkPrimary,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
-                    Icon(LinDoIcons.Close, "关闭脚注", Modifier.size(16.dp), tint = palette.inkSecondary)
+    IsolateSubwindowSelection(clearParentFloorSelectionOnOpen = true) {
+        Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(
+                modifier = Modifier
+                    .widthIn(max = 440.dp)
+                    .fillMaxWidth(0.9f)
+                    .testTag("footnote_popover_dialog")
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.cardSurface)
+                    .border(0.6.dp, palette.hairline, RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = footnote.label,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(modifier = Modifier.size(30.dp), onClick = onDismiss) {
+                        Icon(LinDoIcons.Close, "关闭脚注", Modifier.size(16.dp), tint = palette.inkSecondary)
+                    }
                 }
-            }
-            HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-            SelectionContainer {
-                Text(
-                    text = footnote.text,
-                    fontSize = 14.sp,
-                    lineHeight = 22.sp,
-                    color = palette.inkBody
-                )
+                HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+                SelectionContainer {
+                    Text(
+                        text = footnote.text,
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp,
+                        color = palette.inkBody
+                    )
+                }
             }
         }
     }
@@ -627,6 +629,7 @@ internal fun AcademicPreviewDialog(
             copied = false
         }
     }
+    IsolateSubwindowSelection(clearParentFloorSelectionOnOpen = true) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Column(
             modifier = Modifier
@@ -692,39 +695,41 @@ internal fun AcademicPreviewDialog(
                         fontWeight = FontWeight.SemiBold,
                         color = palette.activeChipText
                     )
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(palette.subtleSurface)
-                            .border(0.6.dp, palette.hairline, RoundedCornerShape(12.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        model.lines.forEachIndexed { idx, step ->
-                            val isEdge = step.contains("→") || step.contains("->") || step.contains("-->")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isEdge) palette.cardSurface else palette.activeChipBg.copy(alpha = 0.55f))
-                                    .border(0.5.dp, palette.hairline, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "${idx + 1}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = palette.activeChipText
-                                )
-                                Text(
-                                    text = step,
-                                    fontSize = 13.sp,
-                                    lineHeight = 19.sp,
-                                    color = palette.inkPrimary
-                                )
+                    SelectionContainer {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.subtleSurface)
+                                .border(0.6.dp, palette.hairline, RoundedCornerShape(12.dp))
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            model.lines.forEachIndexed { idx, step ->
+                                val isEdge = step.contains("→") || step.contains("->") || step.contains("-->")
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isEdge) palette.cardSurface else palette.activeChipBg.copy(alpha = 0.55f))
+                                        .border(0.5.dp, palette.hairline, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = palette.activeChipText
+                                    )
+                                    Text(
+                                        text = step,
+                                        fontSize = 13.sp,
+                                        lineHeight = 19.sp,
+                                        color = palette.inkPrimary
+                                    )
+                                }
                             }
                         }
                     }
@@ -754,6 +759,7 @@ internal fun AcademicPreviewDialog(
                 }
             }
         }
+    }
     }
 }
 

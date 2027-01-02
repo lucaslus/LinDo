@@ -308,6 +308,7 @@ internal fun CommunityTopicReaderPane(
         mutableStateOf(restoredView?.filter ?: TopicRepliesFilterMode.ALL)
     }
     val onlyOpFilter = filterMode == TopicRepliesFilterMode.ONLY_OP
+    val onlyMeFilter = filterMode == TopicRepliesFilterMode.ONLY_ME
     val summaryFilter = filterMode == TopicRepliesFilterMode.SUMMARY
     var cachedAllDetail by remember(summary.id) { mutableStateOf<TopicDetailModel?>(null) }
     var changingReaderFilter by remember(summary.id) { mutableStateOf(false) }
@@ -400,6 +401,14 @@ internal fun CommunityTopicReaderPane(
     }
     val effectiveOpUsername = remember(posts, op.username, detail?.originalPosterUsername) {
         detail?.originalPosterUsername ?: posts.firstOrNull { it.postNumber == 1 }?.username?.takeIf { it.isNotBlank() } ?: op.username
+    }
+    val currentViewerUsername = UserApiKeyAuthManager.currentUser?.username?.trim()
+        ?.takeUnless { it == "linuxdo_user" }
+        .orEmpty()
+    val activeFilterUsername = when (filterMode) {
+        TopicRepliesFilterMode.ONLY_OP -> effectiveOpUsername
+        TopicRepliesFilterMode.ONLY_ME -> currentViewerUsername
+        else -> ""
     }
     val streamIds = detail?.streamIds.orEmpty()
     val loadedIds = remember(posts) { posts.map { it.id }.toSet() }
@@ -593,9 +602,11 @@ internal fun CommunityTopicReaderPane(
             summary = summary,
             totalFloorCount = totalFloorCount,
             onlyOpFilter = onlyOpFilter,
+            onlyMeFilter = onlyMeFilter,
             summaryFilter = summaryFilter,
             changingReaderFilter = changingReaderFilter,
             effectiveOpUsername = effectiveOpUsername,
+            activeFilterUsername = activeFilterUsername,
             posts = posts,
             streamIds = streamIds,
             readerWindow = readerWindow,
@@ -810,12 +821,13 @@ internal fun CommunityTopicReaderPane(
         tailRefreshFeedback = null
         scope.launch {
             try {
-                if (summaryFilter) {
+                if (summaryFilter || ((onlyOpFilter || onlyMeFilter) && activeFilterUsername.isNotBlank())) {
                     val refreshed = LinuxDoRepository.fetchTopicDetail(
                         topicId = summary.id,
                         summaryFallback = summary,
                         trackVisit = false,
-                        filterSummary = true
+                        filterUsername = activeFilterUsername.takeIf { onlyOpFilter || onlyMeFilter },
+                        filterSummary = summaryFilter
                     )
                     if (refreshed.loadError == null) {
                         val added = (refreshed.posts.size - currentDetail.posts.size).coerceAtLeast(0)
@@ -839,7 +851,8 @@ internal fun CommunityTopicReaderPane(
                     prevDetail = latest,
                     incomingStreamTailIds = newIds,
                     fetchedPosts = incomingPosts,
-                    onlyOpFilter = onlyOpFilter
+                    onlyOpFilter = onlyOpFilter,
+                    filterUsername = activeFilterUsername.takeIf { onlyOpFilter || onlyMeFilter }
                 )
                 if (mergedResult.addedCount > 0 || newIds.isNotEmpty()) {
                     onDetailUpdated(mergedResult.detail)
@@ -1002,6 +1015,7 @@ internal fun CommunityTopicReaderPane(
         posts.size,
         afterTailPostIds.size,
         onlyOpFilter,
+        onlyMeFilter,
         summaryFilter,
         streamIds.size,
         detail?.postsCount,
@@ -1010,7 +1024,7 @@ internal fun CommunityTopicReaderPane(
         summary.unreadPosts
     ) {
         if (!isAuthorized || !UserApiKeyAuthManager.isAuthorized()) return@LaunchedEffect
-        if (onlyOpFilter || summaryFilter || afterTailPostIds.isNotEmpty() || posts.isEmpty()) return@LaunchedEffect
+        if (onlyOpFilter || onlyMeFilter || summaryFilter || afterTailPostIds.isNotEmpty() || posts.isEmpty()) return@LaunchedEffect
         // A partial ID stream can end at the current window even when later replies are confirmed.
         if (streamIds.size < (detail?.postsCount ?: 0)) return@LaunchedEffect
         val lastVisiblePost = posts.last()
@@ -1161,6 +1175,16 @@ internal fun CommunityTopicReaderPane(
     fun switchReaderFilterMode(targetMode: TopicRepliesFilterMode) {
         if (changingReaderFilter || floorJumpState.fetchingJumpWindow || isLoadingMorePosts) return
         if (targetMode == filterMode && filterError == null) return
+        val viewerName = UserApiKeyAuthManager.currentUser?.username?.trim()
+            ?.takeUnless { it == "linuxdo_user" }
+            .orEmpty()
+        if (targetMode == TopicRepliesFilterMode.ONLY_ME && (!UserApiKeyAuthManager.isAuthorized() || viewerName.isEmpty())) {
+            readerGuestLoginGate?.invoke(
+                "登录后筛选我的发言",
+                "登录账号后，即可在话题内一键筛选「只看自己」的回复楼层。"
+            ) ?: onRequestLogin()
+            return
+        }
         val retryingAfterFilterError = filterError != null
         val prevMode = filterMode
         filterMode = targetMode
@@ -1186,11 +1210,16 @@ internal fun CommunityTopicReaderPane(
                 if (retryingAfterFilterError) {
                     LinuxDoRepository.prepareForManualRecovery()
                 }
+                val targetFilterUser = when (targetMode) {
+                    TopicRepliesFilterMode.ONLY_OP -> effectiveOpUsername
+                    TopicRepliesFilterMode.ONLY_ME -> viewerName
+                    else -> null
+                }
                 val filtered = LinuxDoRepository.fetchTopicDetail(
                     topicId = summary.id,
                     summaryFallback = summary,
                     trackVisit = false,
-                    filterUsername = if (targetMode == TopicRepliesFilterMode.ONLY_OP) effectiveOpUsername else null,
+                    filterUsername = targetFilterUser,
                     filterSummary = targetMode == TopicRepliesFilterMode.SUMMARY
                 )
                 val error = filtered.loadError
@@ -1226,6 +1255,12 @@ internal fun CommunityTopicReaderPane(
     fun toggleOnlyOpMode() {
         switchReaderFilterMode(
             if (filterMode == TopicRepliesFilterMode.ONLY_OP) TopicRepliesFilterMode.ALL else TopicRepliesFilterMode.ONLY_OP
+        )
+    }
+
+    fun toggleOnlyMeMode() {
+        switchReaderFilterMode(
+            if (filterMode == TopicRepliesFilterMode.ONLY_ME) TopicRepliesFilterMode.ALL else TopicRepliesFilterMode.ONLY_ME
         )
     }
 
@@ -1307,7 +1342,8 @@ internal fun CommunityTopicReaderPane(
         readerRefreshNotice = null
         readerNeedsSiteVerify = false
         val curFloor = visibleFloorState.value
-        val fetchTarget = if (!fromPull && !onlyOpFilter && curFloor > 12) curFloor else null
+        val hasUserFilter = onlyOpFilter || onlyMeFilter
+        val fetchTarget = if (!fromPull && !hasUserFilter && curFloor > 12) curFloor else null
         val prevPostsCount = current.postsCount
         scope.launch {
             try {
@@ -1316,7 +1352,7 @@ internal fun CommunityTopicReaderPane(
                     topicId = summary.id,
                     summaryFallback = summary,
                     trackVisit = false,
-                    filterUsername = effectiveOpUsername.takeIf { onlyOpFilter },
+                    filterUsername = activeFilterUsername.takeIf { hasUserFilter && it.isNotBlank() },
                     targetPostNumber = fetchTarget,
                     filterSummary = summaryFilter
                 )
@@ -1331,7 +1367,7 @@ internal fun CommunityTopicReaderPane(
                         readerRefreshNotice = fresh.loadError
                     }
                 } else {
-                    val basePosts = if (onlyOpFilter) {
+                    val basePosts = if (hasUserFilter) {
                         emptyList()
                     } else if (fresh.streamIds.isNotEmpty()) {
                         val validIds = fresh.streamIds.toSet()
@@ -1488,7 +1524,11 @@ internal fun CommunityTopicReaderPane(
     )
 
     val showReaderActions = detail?.unavailable != true && !isTopicImeVisible
-    val immersiveChromeVisible = rememberImmersiveChromeVisible(readerListState, immersiveStyle.active)
+    val focusAutoHideActive = customPrefs.focusScrollAutoHide && !immersiveStyle.active
+    val immersiveChromeVisible = rememberImmersiveChromeVisible(
+        readerListState,
+        immersiveStyle.active || focusAutoHideActive
+    )
     val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val sharesNavigationRow = onFloatingActionsWidth != null
     val controlsBottom = systemBottom + if (sharesNavigationRow) NavigationBottomGap else 8.dp
@@ -1707,6 +1747,8 @@ internal fun CommunityTopicReaderPane(
             onToggleArchivePm = ::toggleArchivePrivateMessage,
             onlyOpFilter = onlyOpFilter,
             onToggleOnlyOpMode = ::toggleOnlyOpMode,
+            onlyMeFilter = onlyMeFilter,
+            onToggleOnlyMeMode = ::toggleOnlyMeMode,
             notificationLevel = notificationLevel,
             onOpenNotificationLevel = { showNotificationLevelSheet = true },
             copiedShareLink = copiedShareLink,
@@ -2281,7 +2323,7 @@ internal fun CommunityTopicReaderPane(
                 posts.size == 1 &&
                 posts.first().postNumber == 1 &&
                 afterTailPostIds.isEmpty() &&
-                (totalFloorCount <= 1 || onlyOpFilter || summaryFilter)
+                (totalFloorCount <= 1 || onlyOpFilter || onlyMeFilter || summaryFilter)
             if (hasZeroReplies) {
                 item(key = "empty_replies", contentType = "footer") {
                     val topicClosed = detail?.closed == true || detail?.archived == true
@@ -2303,6 +2345,24 @@ internal fun CommunityTopicReaderPane(
                             onlyOpFilter -> {
                                 Text(
                                     text = "楼主暂无更多发言",
+                                    fontSize = 12.5.sp,
+                                    color = palette.inkTertiary
+                                )
+                                Text(
+                                    text = " · ",
+                                    fontSize = 12.5.sp,
+                                    color = palette.inkTertiary.copy(alpha = 0.5f)
+                                )
+                                Text(
+                                    text = "查看全部",
+                                    fontSize = 12.5.sp,
+                                    color = palette.activeChipText,
+                                    modifier = Modifier.clickable { switchReaderFilterMode(TopicRepliesFilterMode.ALL) }
+                                )
+                            }
+                            onlyMeFilter -> {
+                                Text(
+                                    text = "你在此话题暂无发言",
                                     fontSize = 12.5.sp,
                                     color = palette.inkTertiary
                                 )
@@ -2394,62 +2454,21 @@ internal fun CommunityTopicReaderPane(
             }
 
             // 相关推荐话题（原生直达站内阅读，不跳转 Web）
-            val suggested = detail?.suggestedTopics.orEmpty()
-            if (suggested.isNotEmpty() && afterTailPostIds.isEmpty() && !isLoading) {
+            val currentFooterDetail = detail
+            val hasFooterTopics = currentFooterDetail != null && (
+                currentFooterDetail.suggestedTopics.isNotEmpty() ||
+                    currentFooterDetail.relatedTopics.isNotEmpty() ||
+                    currentFooterDetail.recommendedTopics.isNotEmpty()
+                )
+            if (hasFooterTopics && currentFooterDetail != null && !onlyOpFilter && !onlyMeFilter &&
+                currentFooterDetail.archetype != "private_message" && afterTailPostIds.isEmpty() && !isLoading
+            ) {
                 item(key = "suggested_topics_${summary.id}", contentType = "footer") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
-                        Text(
-                            text = "相关推荐话题",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = palette.inkSecondary,
-                            modifier = Modifier.padding(top = 4.dp)
-                        )
-                        suggested.forEach { item ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(palette.subtleSurface.copy(alpha = 0.55f))
-                                    .clickable { onOpenWebUrl("https://linux.do/t/-/${item.id}") }
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SmartAvatar(
-                                    username = item.originalPoster.username,
-                                    avatarTemplate = item.originalPoster.avatarTemplate,
-                                    animatedAvatar = item.originalPoster.animatedAvatar,
-                                    primaryGroupName = item.originalPoster.primaryGroupName,
-                                    flair = item.originalPoster.flair,
-                                    size = 28.dp,
-                                    enableAnimations = false
-                                )
-                                Spacer(Modifier.width(10.dp))
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = item.title,
-                                        fontSize = 13.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = palette.inkPrimary,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${item.categoryName} · ${item.replyCount} 回复",
-                                        fontSize = 11.5.sp,
-                                        color = palette.inkTertiary
-                                    )
-                                }
-                                Icon(LinDoIcons.ChevronRight, null, Modifier.size(14.dp), tint = palette.inkTertiary)
-                            }
-                        }
-                    }
+                    TopicFooterRecommendationsSection(
+                        detail = currentFooterDetail,
+                        onInspectUser = onInspectUser,
+                        onOpenWebUrl = onOpenWebUrl
+                    )
                 }
             }
         }
@@ -2560,44 +2579,50 @@ internal fun CommunityTopicReaderPane(
             }
         )
     } else {
-        TopicReaderFloatingTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
-            topicId = summary.id,
-            horizontalCenterInset = horizontalCenterInset,
-            showBackButton = showBackButton,
-            isFeedPaneCollapsed = isFeedPaneCollapsed,
-            showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
-            expandTopBarTitle = expandTopBarTitle,
-            resolvedTitle = resolvedPlainTitle,
-            pinMetadata = pinMetadata,
-            filterMode = filterMode,
-            hasLoadedDetail = detail != null,
-            hasLoadError = detail?.loadError != null,
-            isReaderRefreshing = isReaderRefreshing,
-            readerLastRefreshFailed = readerLastRefreshFailed,
-            isBookmarked = isBookmarked,
-            showTopMoreMenu = showTopMoreMenu,
-            onTopOverlayHeightsPx = { liveHeightPx, collapsedHeightPx ->
-                readerTopOverlayHeightPx = liveHeightPx
-                readerCollapsedTopOverlayHeightPx = collapsedHeightPx
-            },
-            onBack = onBack,
-            onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
-            onTitlePillClick = {
-                if (showCollapsedTitleInTopBar) {
-                    val nextExpanded = !expandTopBarTitle
-                    expandTopBarTitle = nextExpanded
-                    if (nextExpanded) showTopMoreMenu = false
-                } else {
-                    scope.launch { runCatching { readerListState.animateScrollToItem(0) } }
-                }
-            },
-            onCloseTopic = onCloseTopic,
-            onRefreshClick = { refreshTopicInPlace(fromPull = false) },
-            onBookmarkClick = ::handleTopBookmarkClick,
-            onToggleMoreMenu = { showTopMoreMenu = !showTopMoreMenu },
-            secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = true) }
-        )
+        FocusAutoHideChrome(
+            visible = !focusAutoHideActive || immersiveChromeVisible || showTopMoreMenu || showInTopicFind,
+            fromTop = true,
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            TopicReaderFloatingTopBar(
+                modifier = Modifier,
+                topicId = summary.id,
+                horizontalCenterInset = horizontalCenterInset,
+                showBackButton = showBackButton,
+                isFeedPaneCollapsed = isFeedPaneCollapsed,
+                showCollapsedTitleInTopBar = showCollapsedTitleInTopBar,
+                expandTopBarTitle = expandTopBarTitle,
+                resolvedTitle = resolvedPlainTitle,
+                pinMetadata = pinMetadata,
+                filterMode = filterMode,
+                hasLoadedDetail = detail != null,
+                hasLoadError = detail?.loadError != null,
+                isReaderRefreshing = isReaderRefreshing,
+                readerLastRefreshFailed = readerLastRefreshFailed,
+                isBookmarked = isBookmarked,
+                showTopMoreMenu = showTopMoreMenu,
+                onTopOverlayHeightsPx = { liveHeightPx, collapsedHeightPx ->
+                    readerTopOverlayHeightPx = liveHeightPx
+                    readerCollapsedTopOverlayHeightPx = collapsedHeightPx
+                },
+                onBack = onBack,
+                onToggleFeedPaneCollapse = onToggleFeedPaneCollapse,
+                onTitlePillClick = {
+                    if (showCollapsedTitleInTopBar) {
+                        val nextExpanded = !expandTopBarTitle
+                        expandTopBarTitle = nextExpanded
+                        if (nextExpanded) showTopMoreMenu = false
+                    } else {
+                        scope.launch { runCatching { readerListState.animateScrollToItem(0) } }
+                    }
+                },
+                onCloseTopic = onCloseTopic,
+                onRefreshClick = { refreshTopicInPlace(fromPull = false) },
+                onBookmarkClick = ::handleTopBookmarkClick,
+                onToggleMoreMenu = { showTopMoreMenu = !showTopMoreMenu },
+                secondaryStrips = { renderReaderSecondaryStrips(inFloatingGlass = true) }
+            )
+        }
     }
 
     if (showReaderActions) {
@@ -2637,9 +2662,14 @@ internal fun CommunityTopicReaderPane(
                 }
             }
         } else {
-            TopicReaderFloatingBottomActions(
-                modifier = Modifier.align(Alignment.BottomEnd),
-                controlsBottom = controlsBottom,
+            FocusAutoHideChrome(
+                visible = !focusAutoHideActive || immersiveChromeVisible,
+                fromTop = false,
+                modifier = Modifier.align(Alignment.BottomEnd)
+            ) {
+                TopicReaderFloatingBottomActions(
+                    modifier = Modifier,
+                    controlsBottom = controlsBottom,
                 navigationPillHeight = navigationPillHeight,
                 resumedFloorBanner = resumedFloorBanner,
                 replyReturnFloor = floorJumpState.replyReturnFloor,
@@ -2670,9 +2700,10 @@ internal fun CommunityTopicReaderPane(
                     showFloorNavigator = false
                     immersiveReaderActive = true
                 },
-                onOpenTopicReply = ::openTopicReply,
-                floorCounter = floorCounter
-            )
+                    onOpenTopicReply = ::openTopicReply,
+                    floorCounter = floorCounter
+                )
+            }
         }
     }
 
@@ -3058,6 +3089,119 @@ internal fun CommunityTopicReaderPane(
         )
     }
     }
+    }
+}
+
+@Composable
+private fun TopicFooterRecommendationsSection(
+    detail: TopicDetailModel,
+    onInspectUser: (String) -> Unit,
+    onOpenWebUrl: (String) -> Unit
+) {
+    val palette = LocalPalette.current
+    var selectedTab by remember(detail.id) { mutableIntStateOf(0) }
+    val hasDualTabs = detail.relatedTopics.isNotEmpty() && detail.recommendedTopics.isNotEmpty()
+    val activeList = when {
+        hasDualTabs -> if (selectedTab == 1) detail.recommendedTopics else detail.relatedTopics
+        detail.relatedTopics.isNotEmpty() -> detail.relatedTopics
+        detail.recommendedTopics.isNotEmpty() -> detail.recommendedTopics
+        else -> detail.suggestedTopics
+    }
+    if (activeList.isEmpty()) return
+    val singleTitle = if (detail.relatedTopics.isEmpty() && detail.recommendedTopics.isNotEmpty()) {
+        "推荐话题"
+    } else {
+        "相关推荐话题"
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
+        if (hasDualTabs) {
+            Row(
+                modifier = Modifier.padding(top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                listOf("相关话题" to 0, "推荐" to 1).forEach { (label, idx) ->
+                    val active = selectedTab == idx
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(if (active) palette.subtleSurface else Color.Transparent)
+                            .clickable { selectedTab = idx }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = label,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (active) palette.inkPrimary else palette.inkTertiary
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = singleTitle,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = palette.inkSecondary,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        activeList.forEach { item ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(palette.subtleSurface.copy(alpha = 0.55f))
+                    .clickable { onOpenWebUrl("https://linux.do/t/-/${item.id}") }
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = if (item.originalPoster.username.isNotBlank()) {
+                        Modifier
+                            .clip(CircleShape)
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onInspectUser(item.originalPoster.username) }
+                    } else {
+                        Modifier
+                    }
+                ) {
+                    SmartAvatar(
+                        username = item.originalPoster.username,
+                        avatarTemplate = item.originalPoster.avatarTemplate,
+                        animatedAvatar = item.originalPoster.animatedAvatar,
+                        primaryGroupName = item.originalPoster.primaryGroupName,
+                        flair = item.originalPoster.flair,
+                        size = 28.dp,
+                        enableAnimations = false
+                    )
+                }
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = item.title,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = palette.inkPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${item.categoryName} · ${item.replyCount} 回复",
+                        fontSize = 11.5.sp,
+                        color = palette.inkTertiary
+                    )
+                }
+                Icon(LinDoIcons.ChevronRight, null, Modifier.size(14.dp), tint = palette.inkTertiary)
+            }
+        }
     }
 }
 

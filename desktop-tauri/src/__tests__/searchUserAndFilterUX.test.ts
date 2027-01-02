@@ -4,7 +4,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import { buildDiscourseSearchQuery, searchCommunity, searchDirectoryUsers } from "../lib/search/api";
 import { GlobalSearchModal } from "../screens/SearchScreen";
-import { extractPastedLinuxDoTopicLink } from "../lib/cooked";
+import { extractPastedLinuxDoTopicLink, extractSearchDirectTopicTarget } from "../lib/cooked";
+import { describeRepliesFilterBar } from "../lib/topicTransition";
+import {
+  clearTopicDetailCache,
+  getCachedTopicDetail,
+  pruneTopicDetailCacheForBackground,
+  putCachedTopicDetail,
+} from "../lib/cache/topicDetailCache";
 import { readRecentSearches } from "../lib/recentSearches";
 import { clearSearchDirectLinkPreviewCacheForTest } from "../lib/searchDirectLinkPreview";
 
@@ -316,6 +323,78 @@ describe("P0-02 Global Search & User Search UX", () => {
     expect(extractPastedLinuxDoTopicLink("https://connect.linux.do/t/topic/3328943")).toBeNull();
     expect(extractPastedLinuxDoTopicLink("https://linux.do/login")).toBeNull();
     expect(extractPastedLinuxDoTopicLink("https://linux.do/u/lucas")).toBeNull();
+  });
+
+  it("extractSearchDirectTopicTarget supports #id, t/id, id/floor, p/id, and bare numeric Topic IDs while pruning background detail cache and formatting onlyMeFilter", () => {
+    expect(extractSearchDirectTopicTarget("#3374964")).toEqual({
+      kind: "topic",
+      topicId: 3374964,
+      matchedUrl: "https://linux.do/t/topic/3374964",
+      isExplicit: true,
+    });
+    expect(extractSearchDirectTopicTarget("t/3374964/28")).toEqual({
+      kind: "topic",
+      topicId: 3374964,
+      postNumber: 28,
+      matchedUrl: "https://linux.do/t/topic/3374964/28",
+      isExplicit: true,
+    });
+    expect(extractSearchDirectTopicTarget("3374964/last")).toEqual({
+      kind: "topic",
+      topicId: 3374964,
+      postNumber: 999_999,
+      matchedUrl: "https://linux.do/t/topic/3374964/last",
+      isExplicit: true,
+    });
+    expect(extractSearchDirectTopicTarget("p/987654")).toEqual({
+      kind: "post",
+      postId: 987654,
+      matchedUrl: "https://linux.do/p/987654",
+      isExplicit: true,
+    });
+    expect(extractSearchDirectTopicTarget("3374964")).toEqual({
+      kind: "topic",
+      topicId: 3374964,
+      matchedUrl: "https://linux.do/t/topic/3374964",
+      isExplicit: false,
+    });
+    expect(extractSearchDirectTopicTarget("80/443")).toEqual({
+      kind: "topic",
+      topicId: 80,
+      postNumber: 443,
+      matchedUrl: "https://linux.do/t/topic/80/443",
+      isExplicit: false,
+    });
+    expect(extractSearchDirectTopicTarget("0")).toBeNull();
+    expect(extractSearchDirectTopicTarget("#3374964/0")).toBeNull();
+    expect(extractSearchDirectTopicTarget("t/3374964/0")).toBeNull();
+    expect(extractSearchDirectTopicTarget("#3374964/9999999999")).toBeNull();
+    expect(extractSearchDirectTopicTarget("9999999999")).toBeNull();
+    expect(extractSearchDirectTopicTarget("claude 4")).toBeNull();
+
+    // Verify onlyMeFilter bar formatting
+    const onlyMeLabel = describeRepliesFilterBar(
+      {
+        postsCount: 25,
+        posts: [
+          { id: 1, postNumber: 1, username: "op" } as any,
+          { id: 9, postNumber: 9, username: "me" } as any,
+          { id: 14, postNumber: 14, username: "me" } as any,
+        ],
+        streamIds: [1, 9, 14],
+      },
+      { onlyOp: false, onlyMe: true, summary: false }
+    );
+    expect(onlyMeLabel).toEqual({ label: "我的发言 · 2 条", filteredReplyCount: 2 });
+
+    // Verify background cache pruning releases all non-active topics
+    clearTopicDetailCache();
+    putCachedTopicDetail({ id: 101, title: "A", posts: [{ id: 1, postNumber: 1 }] } as any);
+    putCachedTopicDetail({ id: 102, title: "B", posts: [{ id: 2, postNumber: 1 }] } as any);
+    pruneTopicDetailCacheForBackground([102]);
+    expect(getCachedTopicDetail(101)).toBeNull();
+    expect(getCachedTopicDetail(102)?.id).toBe(102);
+    clearTopicDetailCache();
   });
 
   it("GlobalSearchModal recognizes pasted linux.do topic & /p/ links with instant Enter/click direct jump, 0 /search.json calls, and clean RecentSearches", async () => {

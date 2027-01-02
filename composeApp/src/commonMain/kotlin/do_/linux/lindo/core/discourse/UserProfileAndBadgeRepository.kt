@@ -109,7 +109,18 @@ suspend fun LinuxDoRepository.fetchPublicUserCardImpl(username: String): UserFul
         canChatUser = data["canChatUser"]?.jsonPrimitive?.booleanOrNull ?: true,
         canFollow = data["canFollow"]?.jsonPrimitive?.booleanOrNull ?: true,
         isFollowing = data["isFollowing"]?.jsonPrimitive?.booleanOrNull
-            ?: (data["isFollowedHint"]?.jsonPrimitive?.booleanOrNull == true)
+            ?: (data["isFollowedHint"]?.jsonPrimitive?.booleanOrNull == true),
+        isSuspended = data["isSuspended"]?.jsonPrimitive?.booleanOrNull == true,
+        isPermanentlySuspended = data["isPermanentlySuspended"]?.jsonPrimitive?.booleanOrNull == true,
+        suspendedAt = data["suspendedAt"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
+        suspendedTill = data["suspendedTill"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
+        suspendReason = data["suspendReason"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+        isSilenced = data["isSilenced"]?.jsonPrimitive?.booleanOrNull == true,
+        isPermanentlySilenced = data["isPermanentlySilenced"]?.jsonPrimitive?.booleanOrNull == true,
+        silencedTill = data["silencedTill"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull.orEmpty().take(10),
+        silenceReason = data["silenceReason"]?.takeUnless { it is JsonNull }?.jsonPrimitive?.contentOrNull?.trim().orEmpty(),
+        profileHidden = data["profileHidden"]?.jsonPrimitive?.booleanOrNull == true,
+        inactive = data["inactive"]?.jsonPrimitive?.booleanOrNull == true
     )
 }
 

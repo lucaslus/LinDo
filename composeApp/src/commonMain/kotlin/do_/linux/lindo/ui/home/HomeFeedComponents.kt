@@ -716,6 +716,7 @@ internal fun CommunityHomeFeedPane(
     onClearLoadMoreError: () -> Unit = {},
     onOpenWebUrl: (String) -> Unit = {},
     onOpenTopicById: (Int, String) -> Unit = { _, _ -> },
+    onInspectUser: ((String) -> Unit)? = null,
     onSelectTopic: (TopicSummary) -> Unit,
     openTopicsBar: (@Composable (Int?) -> Unit)? = null,
     onOpenPinnedTopics: () -> Unit = {},
@@ -725,6 +726,7 @@ internal fun CommunityHomeFeedPane(
     val palette = LocalPalette.current
     val density = LocalDensity.current
     val isCompact = isCompactFeed
+    val mutedCategoryNewFallback by LinuxDoRepository.mutedCategoryNewFallback.collectAsState()
     val pinnedTopics = remember(topics, selectedCategoryId, selectedTag, searchQuery, currentSort, latestSubFilter) {
         if (selectedCategoryId == null && selectedTag == null && searchQuery.isBlank() &&
             currentSort == FeedSortFilter.LATEST && latestSubFilter == LatestFeedSubFilter.ACTIVITY
@@ -859,6 +861,15 @@ internal fun CommunityHomeFeedPane(
     } else {
         homeStatusTopInset + 96.dp
     }
+    var isCategoryBarExpanded by remember { mutableStateOf(false) }
+    var isTagBarExpanded by remember { mutableStateOf(false) }
+    val homeFocusAutoHide = CommunityCustomization.preferences.focusScrollAutoHide
+    val homeFocusScrollVisible = rememberImmersiveChromeVisible(listState, homeFocusAutoHide)
+    val effectiveHomeHeaderVisible = !homeFocusAutoHide ||
+        homeFocusScrollVisible ||
+        isCategoryBarExpanded ||
+        isTagBarExpanded ||
+        topics.isEmpty()
 
     @Composable
     fun renderHomeTopHeader() {
@@ -979,8 +990,6 @@ internal fun CommunityHomeFeedPane(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                var isCategoryBarExpanded by remember { mutableStateOf(false) }
-                var isTagBarExpanded by remember { mutableStateOf(false) }
                 var tagDraft by remember { mutableStateOf(TextFieldValue("")) }
                 val catalogVer = LinuxDoRepository.categoryCatalogVersion
                 val activeCategoryMeta = remember(selectedCategoryId, catalogVer) {
@@ -1607,6 +1616,16 @@ internal fun CommunityHomeFeedPane(
                             }
                         }
 
+                        if (mutedCategoryNewFallback &&
+                            currentSort == FeedSortFilter.NEW &&
+                            selectedCategoryId != null &&
+                            searchQuery.isBlank()
+                        ) {
+                            item(key = "muted_category_new_fallback", contentType = "notice") {
+                                MutedCategoryNewFallbackNoticeRow()
+                            }
+                        }
+
                         val feedAnnouncement = do_.linux.lindo.core.update.AppUpdateManager.activeAnnouncement
                         if (feedAnnouncement != null &&
                             feedAnnouncement.active &&
@@ -1953,10 +1972,12 @@ internal fun CommunityHomeFeedPane(
                                 topic = topic,
                                 isSelected = topic.id == selectedTopicId,
                                 isCompact = isCompact,
-                                showExcerpt = currentSort == FeedSortFilter.FOLLOW && searchQuery.isBlank(),
+                                showExcerpt = (currentSort == FeedSortFilter.FOLLOW && searchQuery.isBlank()) ||
+                                    CommunityCustomization.preferences.showFeedTopicExcerpt,
                                 enableAnimations = enableAnimations,
                                 containerBg = feedContainerBg,
                                 useElevatedSelection = useWideFeedSurface,
+                                onInspectUser = onInspectUser,
                                 onClick = { onSelectTopic(topic) }
                             )
                             if (idx < regularTopics.lastIndex) {
@@ -2092,23 +2113,30 @@ internal fun CommunityHomeFeedPane(
                 }
             }
         }
-        Column(
+        FocusAutoHideChrome(
+            visible = effectiveHomeHeaderVisible,
+            fromTop = true,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .onSizeChanged { measuredHeaderHeightPx = it.height }
-                .testTag("home_top_glass_bar")
-                .frostedTopBarGlass(palette, baseSurface = paneSurfaceBg)
-                .windowInsetsPadding(WindowInsets.statusBars)
         ) {
-            renderHomeTopHeader()
-            openTopicsBar?.invoke(null)
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(0.5.dp)
-                    .background(palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f))
-            )
+                    .onSizeChanged { measuredHeaderHeightPx = it.height }
+                    .testTag("home_top_glass_bar")
+                    .frostedTopBarGlass(palette, baseSurface = paneSurfaceBg)
+                    .windowInsetsPadding(WindowInsets.statusBars)
+            ) {
+                renderHomeTopHeader()
+                openTopicsBar?.invoke(null)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(0.5.dp)
+                        .background(palette.hairline.copy(alpha = if (palette.isDark) 0.78f else 0.85f))
+                )
+            }
         }
     }
 }
@@ -2565,10 +2593,20 @@ internal fun CommunityTopicItem(
     enableAnimations: Boolean,
     containerBg: Color = LocalPalette.current.cardSurface,
     useElevatedSelection: Boolean = false,
+    onInspectUser: ((String) -> Unit)? = null,
     trailingAction: (@Composable () -> Unit)? = null,
     onClick: () -> Unit
 ) {
     val palette = LocalPalette.current
+    val customPrefs = CommunityCustomization.preferences
+    val showBookmarkedBadge = customPrefs.showFeedBookmarkBadge && topic.bookmarked
+    val createdDateLabel = remember(topic.createdAtIso, customPrefs.showFeedCreatedTime) {
+        if (customPrefs.showFeedCreatedTime && topic.createdAtIso.length >= 10) {
+            topic.createdAtIso.take(10)
+        } else {
+            ""
+        }
+    }
     val op = topic.originalPoster
     val authorDisplay = op.name?.takeIf { it.isNotBlank() } ?: op.username
     val catDotColor = remember(topic.categoryColorHex) {
@@ -2661,7 +2699,7 @@ internal fun CommunityTopicItem(
     val remainingTagCount = (topic.tags.size - fittedTags.size).coerceAtLeast(0)
 
     if (isCompact) {
-        // 模式 B：紧凑列表模式（Web 端左头像 44dp 独占左侧高度 + 右侧上下两行：首行标题+行内未读蓝点，次行版块图标+锁+版块名 + 带图标标签胶囊 + 右侧回复/时间）
+        // 模式 B：紧凑列表模式（双行自然折行主标题 + 降噪标签底色 + 6.5dp 紧凑间距，与宽松模式拉开清晰密度差距，LD-164 / LD-131）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2672,78 +2710,114 @@ internal fun CommunityTopicItem(
                     indication = null,
                     onClick = onClick
                 )
-                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 9.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 6.5.dp),
+            verticalAlignment = Alignment.Top
         ) {
-            SmartAvatar(
-                username = op.username,
-                avatarTemplate = op.avatarTemplate,
-                animatedAvatar = op.animatedAvatar,
-                primaryGroupName = op.primaryGroupName,
-                flair = null,
-                size = 38.dp,
-                enableAnimations = false
-            )
+            if (!customPrefs.hideAvatars) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 1.5.dp)
+                        .then(
+                            if (onInspectUser != null && op.username.isNotBlank()) {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .testTag("topic_avatar_${topic.id}")
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { onInspectUser(op.username) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    SmartAvatar(
+                        username = op.username,
+                        avatarTemplate = op.avatarTemplate,
+                        animatedAvatar = op.animatedAvatar,
+                        primaryGroupName = op.primaryGroupName,
+                        flair = null,
+                        size = 34.dp,
+                        enableAnimations = false
+                    )
+                }
 
-            Spacer(modifier = Modifier.width(10.dp))
+                Spacer(modifier = Modifier.width(9.dp))
+            }
 
             Column(
                 modifier = Modifier.weight(1f)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (hasStatusPrefix) {
-                        TopicStatusLeadingBadges(topPadding = 0.dp)
+                        TopicStatusLeadingBadges(topPadding = 3.dp)
                     }
                     TopicTitleText(
                         title = topic.title,
                         fancyTitle = topic.fancyTitle,
-                        fontSize = LinDoTokens.CompactHeadline,
-                        lineHeight = 21.sp,
+                        fontSize = 14.6.sp,
+                        lineHeight = 19.6.sp,
                         letterSpacing = if (palette.isDark) 0.14.sp else 0.08.sp,
                         fontWeight = FontWeight.Medium,
                         color = resolvedTitleColor,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false).testTag("topic_title_${topic.id}")
                     )
-                    if (topic.hasAcceptedAnswer) {
-                        Box(
-                            modifier = Modifier
-                                .size(13.dp)
-                                .testTag("topic_solved_icon_${topic.id}")
-                                .clip(CircleShape)
-                                .background(solvedBadgeBg),
-                            contentAlignment = Alignment.Center
+                    if (topic.hasAcceptedAnswer || showBookmarkedBadge || showUnreadDotSlot) {
+                        Row(
+                            modifier = Modifier.padding(top = 3.5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = LinDoIcons.Check,
-                                contentDescription = "已解答",
-                                tint = rowBgColor,
-                                modifier = Modifier.size(8.5.dp)
-                            )
-                        }
-                    }
-                    if (showUnreadDotSlot) {
-                        Box(
-                            modifier = Modifier
-                                .size(7.5.dp)
-                                .graphicsLayer {
-                                    alpha = topicUnreadDotAlpha
-                                    val s = 0.85f + 0.15f * topicUnreadDotAlpha
-                                    scaleX = s
-                                    scaleY = s
+                            if (topic.hasAcceptedAnswer) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .testTag("topic_solved_icon_${topic.id}")
+                                        .clip(CircleShape)
+                                        .background(solvedBadgeBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = LinDoIcons.Check,
+                                        contentDescription = "已解答",
+                                        tint = rowBgColor,
+                                        modifier = Modifier.size(8.5.dp)
+                                    )
                                 }
-                                .clip(CircleShape)
-                                .background(unreadDotColor)
-                        )
+                            }
+                            if (showBookmarkedBadge) {
+                                Icon(
+                                    imageVector = LinDoIcons.BookmarkFilled,
+                                    contentDescription = "已收藏",
+                                    tint = palette.brandGold,
+                                    modifier = Modifier
+                                        .size(13.dp)
+                                        .testTag("topic_bookmarked_icon_${topic.id}")
+                                )
+                            }
+                            if (showUnreadDotSlot) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.5.dp)
+                                        .graphicsLayer {
+                                            alpha = topicUnreadDotAlpha
+                                            val s = 0.85f + 0.15f * topicUnreadDotAlpha
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                        .clip(CircleShape)
+                                        .background(unreadDotColor)
+                                )
+                            }
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(3.5.dp))
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2786,6 +2860,17 @@ internal fun CommunityTopicItem(
                         icon = LinDoIcons.MessageCircle,
                         text = "$replies"
                     )
+
+                    if (createdDateLabel.isNotEmpty()) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "发布 $createdDateLabel",
+                            fontSize = LinDoTokens.Meta,
+                            color = palette.inkTertiary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
 
                     if (topic.lastPostedAt.isNotBlank()) {
                         Spacer(modifier = Modifier.width(6.dp))
@@ -2897,19 +2982,35 @@ internal fun CommunityTopicItem(
                 .padding(horizontal = LinDoTokens.PageHorizontalPadding, vertical = 13.dp),
             verticalAlignment = Alignment.Top
         ) {
-            Box(modifier = Modifier.padding(top = 2.dp)) {
-                SmartAvatar(
-                    username = op.username,
-                    avatarTemplate = op.avatarTemplate,
-                    animatedAvatar = op.animatedAvatar,
-                    primaryGroupName = op.primaryGroupName,
-                    flair = null,
-                    size = 46.dp,
-                    enableAnimations = false
-                )
-            }
+            if (!customPrefs.hideAvatars) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .then(
+                            if (onInspectUser != null && op.username.isNotBlank()) {
+                                Modifier
+                                    .clip(CircleShape)
+                                    .testTag("topic_avatar_${topic.id}")
+                                    .pointerHoverIcon(PointerIcon.Hand)
+                                    .clickable { onInspectUser(op.username) }
+                            } else {
+                                Modifier
+                            }
+                        )
+                ) {
+                    SmartAvatar(
+                        username = op.username,
+                        avatarTemplate = op.avatarTemplate,
+                        animatedAvatar = op.animatedAvatar,
+                        primaryGroupName = op.primaryGroupName,
+                        flair = null,
+                        size = 46.dp,
+                        enableAnimations = false
+                    )
+                }
 
-            Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(12.dp))
+            }
 
             Column(
                 modifier = Modifier.weight(1f)
@@ -2947,6 +3048,17 @@ internal fun CommunityTopicItem(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f).testTag("topic_title_${topic.id}")
+                        )
+                    }
+                    if (showBookmarkedBadge) {
+                        Icon(
+                            imageVector = LinDoIcons.BookmarkFilled,
+                            contentDescription = "已收藏",
+                            tint = palette.brandGold,
+                            modifier = Modifier
+                                .padding(top = 5.dp)
+                                .size(13.5.dp)
+                                .testTag("topic_bookmarked_icon_${topic.id}")
                         )
                     }
                 }
@@ -3027,8 +3139,27 @@ internal fun CommunityTopicItem(
                             maxLines = 1,
                             softWrap = false,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier
+                                .weight(1f, fill = false)
+                                .then(
+                                    if (onInspectUser != null && op.username.isNotBlank()) {
+                                        Modifier
+                                            .clip(RoundedCornerShape(4.dp))
+                                            .clickable { onInspectUser(op.username) }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
                         )
+                        if (createdDateLabel.isNotEmpty()) {
+                            Text(
+                                text = " · 发布 $createdDateLabel",
+                                fontSize = LinDoTokens.Meta,
+                                color = palette.inkTertiary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                         if (topic.lastPostedAt.isNotBlank()) {
                             Text(
                                 text = " · ${topic.lastPostedAt}",
@@ -3073,6 +3204,40 @@ internal fun formatCompactNumber(value: Int): String {
         "${k / 10}.${k % 10}k"
     } else {
         value.toString()
+    }
+}
+
+@Composable
+private fun MutedCategoryNewFallbackNoticeRow() {
+    val palette = LocalPalette.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(palette.subtleSurface)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = LinDoIcons.InfoCircle,
+                contentDescription = null,
+                modifier = Modifier.size(13.dp),
+                tint = palette.inkTertiary
+            )
+            Text(
+                text = "该版块可能未纳入新帖提醒，已为你按最新发布展示",
+                fontSize = 12.sp,
+                color = palette.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+        }
+        HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
     }
 }
 

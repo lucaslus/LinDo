@@ -538,6 +538,108 @@ fn bdd_network_mode_advisor_covers_overseas_egress_split_tls_reset_and_windows_r
     .unwrap();
     assert_eq!(win_unproxied["recommendedMode"], "smart_auto");
     assert_eq!(win_unproxied["restartRequired"], false);
+
+    // 6. Proxy split / challenge block automatically healed by Challenge Egress Co-Routing ->
+    // recommends smart_auto with `proxy_split_auto_healed`, clears `egressSplitDetected` &
+    // `needsProxyGlobalRule` so user needs zero manual Clash rule changes!
+    let auto_healed = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "isWindows": true,
+            "windowsPinnedPort": 23079,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "NRT",
+                "challengeColo": "NRT",
+                "egressIpMatch": true,
+                "rawEgressSplitOrBlocked": true,
+                "coRouteHealed": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(auto_healed["recommendedMode"], "smart_auto");
+    assert_eq!(auto_healed["reasonCode"], "proxy_split_auto_healed");
+    assert_eq!(auto_healed["coRouteHealed"], true);
+    assert_eq!(auto_healed["rawEgressSplitOrBlocked"], true);
+    assert_eq!(auto_healed["egressSplitDetected"], false);
+    assert_eq!(auto_healed["needsProxyGlobalRule"], false);
+    assert_eq!(auto_healed["alreadyOptimal"], true);
+
+    // 7. Windows launched without gateway (`windowsPinnedPort: 0`) + healable split ->
+    // requires restart once (`restartRequired: true`, `alreadyOptimal: false`)
+    let win_unpinned_heal = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "isWindows": true,
+            "windowsPinnedPort": 0,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "egressIpMatch": true,
+                "rawEgressSplitOrBlocked": true,
+                "coRouteHealed": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(win_unpinned_heal["recommendedMode"], "smart_auto");
+    assert_eq!(win_unpinned_heal["reasonCode"], "proxy_split_auto_healed");
+    assert_eq!(win_unpinned_heal["restartRequired"], true);
+    assert_eq!(win_unpinned_heal["alreadyOptimal"], false);
+
+    // 8. Unhealable split (`rawEgressSplitOrBlocked: true, coRouteHealed: false`) ->
+    // honestly reports `proxy_split_requires_global_rule`
+    let unhealable = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "egressIpMatch": false,
+                "rawEgressSplitOrBlocked": true,
+                "coRouteHealed": false
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(unhealable["reasonCode"], "proxy_split_requires_global_rule");
+    assert_eq!(unhealable["egressSplitDetected"], true);
+    assert_eq!(unhealable["needsProxyGlobalRule"], true);
+
+    // 9. Ineligible unproxied / unsupported platform never claims `proxy_split_auto_healed`
+    let ineligible = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasProxyOrVpn": false,
+            "upstreamFakeIp": false,
+            "echSupported": false,
+            "directEch": { "forumOk": true, "challengeOk": true, "egressIpMatch": true },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "egressIpMatch": true,
+                "coRouteHealed": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_ne!(ineligible["reasonCode"], "proxy_split_auto_healed");
+    assert_eq!(ineligible["coRouteHealed"], false);
 }
 
 #[test]
@@ -1265,4 +1367,253 @@ fn bdd_active_ech_direct_transient_keepalive_prevents_doze_wake_vpn_leak_and_res
     assert_eq!(b3["keepActive"], false);
     assert_eq!(b3["shouldYield"], true);
     assert_eq!(b3["reason"], "transient_budget_exhausted");
+}
+
+#[test]
+fn bdd_same_colo_dual_stack_passes_through_by_default_and_escalates_only_on_verify_loop() {
+    // 1. Benign same-node dual-stack proxy (`linux.do` IPv4 -> NRT/JP, `challenges.cloudflare.com`
+    //    IPv6 -> NRT/JP, zero verification loop): MUST pass through natively without false
+    //    `egressSplitDetected` or misleading "switch to Global mode" warnings.
+    let benign_dual_stack = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "echSupported": true,
+            "verifyLoopDetected": false,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "NRT",
+                "forumLoc": "JP",
+                "challengeColo": "NRT",
+                "challengeLoc": "JP",
+                "egressIpMatch": false,
+                "dualStackMismatch": true,
+                "coloMatch": true,
+                "rawEgressSplitOrBlocked": false,
+                "coRouteHealed": false
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(benign_dual_stack["recommendedMode"], "smart_auto");
+    assert_eq!(benign_dual_stack["alreadyOptimal"], true);
+    assert_eq!(benign_dual_stack["sameColoDualStack"], true);
+    assert_eq!(benign_dual_stack["egressSplitDetected"], false);
+    assert_eq!(benign_dual_stack["dualStackSplitDetected"], false);
+    assert_eq!(benign_dual_stack["needsProxyGlobalRule"], false);
+    assert_eq!(benign_dual_stack["needsProxyIpv4Only"], false);
+
+    // 2. Same-node dual-stack proxy WITH an active verification loop (`verifyLoopDetected: true`)
+    //    where SNI sniffing prevented client-side co-routing (`coRouteHealed: false`):
+    //    MUST NOT mislead the user to switch to Global mode; MUST accurately surface IPv6-disable
+    //    / IPv4-only proxy guidance (`reasonCode = "proxy_dual_stack_verify_loop"`).
+    let looping_dual_stack = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "echSupported": true,
+            "verifyLoopDetected": true,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "NRT",
+                "forumLoc": "JP",
+                "challengeColo": "NRT",
+                "challengeLoc": "JP",
+                "egressIpMatch": false,
+                "dualStackMismatch": true,
+                "coloMatch": true,
+                "sameColoDualStack": true,
+                "rawEgressSplitOrBlocked": false,
+                "coRouteHealed": false
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(looping_dual_stack["recommendedMode"], "smart_auto");
+    assert_eq!(looping_dual_stack["reasonCode"], "proxy_dual_stack_verify_loop");
+    assert_eq!(looping_dual_stack["alreadyOptimal"], false);
+    assert_eq!(looping_dual_stack["dualStackSplitDetected"], true);
+    assert_eq!(looping_dual_stack["needsProxyIpv4Only"], true);
+    assert_eq!(looping_dual_stack["needsProxyGlobalRule"], false);
+    assert!(
+        looping_dual_stack["detailZh"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("IPv6"),
+        "expected IPv6 guidance in detailZh, got: {:?}",
+        looping_dual_stack["detailZh"]
+    );
+
+    // 3. Cross-colo dual-stack (`NRT` IPv4 vs `LAX` IPv6) or domestic IPv6 leak (`HKG/HK` vs `HKG/CN`)
+    //    is a TRUE cross-route split even without a prior verify loop (`needsProxyGlobalRule = true`).
+    let cross_colo_v6 = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "echSupported": true,
+            "verifyLoopDetected": false,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "NRT",
+                "forumLoc": "JP",
+                "challengeColo": "LAX",
+                "challengeLoc": "US",
+                "egressIpMatch": false,
+                "dualStackMismatch": true,
+                "coloMatch": false
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(cross_colo_v6["reasonCode"], "proxy_split_requires_global_rule");
+    assert_eq!(cross_colo_v6["sameColoDualStack"], false);
+    assert_eq!(cross_colo_v6["egressSplitDetected"], true);
+    assert_eq!(cross_colo_v6["needsProxyGlobalRule"], true);
+
+    let domestic_v6_leak = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "echSupported": true,
+            "verifyLoopDetected": false,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "HKG",
+                "forumLoc": "HK",
+                "challengeColo": "HKG",
+                "challengeLoc": "CN",
+                "egressIpMatch": false,
+                "dualStackMismatch": true,
+                "coloMatch": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(domestic_v6_leak["reasonCode"], "proxy_split_requires_global_rule");
+    assert_eq!(domestic_v6_leak["sameColoDualStack"], false);
+    assert_eq!(domestic_v6_leak["egressSplitDetected"], true);
+    assert_eq!(domestic_v6_leak["needsProxyGlobalRule"], true);
+
+    // 3b. Missing/empty `challengeLoc` fails closed (`sameColoDualStack = false`) instead of
+    //     silently treating an unknown country exit as same-node benign dual-stack.
+    let missing_chl_loc = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "echSupported": true,
+            "verifyLoopDetected": false,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "HKG",
+                "forumLoc": "HK",
+                "challengeColo": "HKG",
+                "egressIpMatch": false,
+                "dualStackMismatch": true,
+                "coloMatch": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(missing_chl_loc["sameColoDualStack"], false);
+    assert_eq!(missing_chl_loc["egressSplitDetected"], true);
+    assert_eq!(missing_chl_loc["needsProxyGlobalRule"], true);
+
+    // 3c. Omitted `sameColoDualStack` field derives accurately from matching non-empty `colo + loc`
+    //     on verify loop, and `coRouteHealed: true` takes precedence when lazy escalation succeeded.
+    let derived_loop = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "echSupported": true,
+            "verifyLoopDetected": true,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "NRT",
+                "forumLoc": "JP",
+                "challengeColo": "NRT",
+                "challengeLoc": "JP",
+                "egressIpMatch": false,
+                "dualStackMismatch": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(derived_loop["sameColoDualStack"], true);
+    assert_eq!(derived_loop["reasonCode"], "proxy_dual_stack_verify_loop");
+
+    let escalated_healed = dispatch_sync_command(
+        "ug_recommend_network_mode",
+        &json!({
+            "currentMode": "smart_auto",
+            "hasSysProxy": true,
+            "hasProxyOrVpn": true,
+            "echSupported": true,
+            "verifyLoopDetected": true,
+            "directEch": { "forumOk": false, "challengeOk": false },
+            "systemRoute": {
+                "forumOk": true,
+                "challengeOk": true,
+                "forumColo": "NRT",
+                "forumLoc": "JP",
+                "challengeColo": "NRT",
+                "challengeLoc": "JP",
+                "egressIpMatch": true,
+                "dualStackMismatch": false,
+                "sameColoDualStack": true,
+                "coRouteHealed": true
+            }
+        }),
+    )
+    .unwrap();
+    assert_eq!(escalated_healed["reasonCode"], "proxy_split_auto_healed");
+    assert_eq!(escalated_healed["alreadyOptimal"], true);
+    assert_eq!(escalated_healed["dualStackSplitDetected"], false);
+    assert_eq!(escalated_healed["needsProxyIpv4Only"], false);
+
+    // 4. Canonical cross-platform challenge-loop egress hint (`ug_describe_verify_loop_egress_issue`):
+    let hint_none = dispatch_sync_command(
+        "ug_describe_verify_loop_egress_issue",
+        &json!({ "dualStackSplit": false, "crossRouteSplit": false }),
+    )
+    .unwrap();
+    assert!(hint_none.is_null());
+
+    let hint_dual_stack = dispatch_sync_command(
+        "ug_describe_verify_loop_egress_issue",
+        &json!({ "dualStackSplit": true, "crossRouteSplit": false }),
+    )
+    .unwrap();
+    assert!(hint_dual_stack.as_str().unwrap_or_default().contains("关闭 IPv6"));
+    assert!(hint_dual_stack.as_str().unwrap_or_default().contains("全局模式无效"));
+
+    let hint_cross_route = dispatch_sync_command(
+        "ug_describe_verify_loop_egress_issue",
+        &json!({ "dualStackSplit": false, "crossRouteSplit": true }),
+    )
+    .unwrap();
+    assert!(hint_cross_route.as_str().unwrap_or_default().contains("同一固定节点"));
 }

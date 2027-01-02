@@ -271,6 +271,37 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             ),
         )
         .unwrap_or(Value::Null),
+        "ug_is_linux_do_ecosystem_or_challenge_host" => json!(
+            crate::domains::verify_routing::is_linux_do_ecosystem_or_challenge_host(
+                arg_str(args, "rawHost").unwrap_or(""),
+            )
+        ),
+        "ug_is_linux_do_ecosystem_or_challenge_url" => json!(
+            crate::domains::verify_routing::is_linux_do_ecosystem_or_challenge_url(
+                arg_str(args, "rawUrl").unwrap_or(""),
+            )
+        ),
+        "ug_should_enable_modal_linux_do_challenge_protection" => json!(
+            crate::domains::verify_routing::should_enable_modal_linux_do_challenge_protection(
+                arg_bool(args, "isLoginOrVerify", false),
+                arg_str(args, "initialUrl").unwrap_or(""),
+                arg_str(args, "currentUrl").unwrap_or(""),
+            )
+        ),
+        "ug_resolve_modal_post_challenge_return_url" => json!(
+            crate::domains::verify_routing::resolve_modal_post_challenge_return_url(
+                arg_bool(args, "isLogin", false),
+                arg_str(args, "startUrl").unwrap_or(""),
+                arg_str(args, "prePivotUrl").unwrap_or(""),
+            )
+        ),
+        "ug_should_navigate_back_inside_modal" => json!(
+            crate::domains::verify_routing::should_navigate_back_inside_modal(
+                arg_bool(args, "isLogin", false),
+                arg_bool(args, "canGoBack", false),
+                arg_str(args, "currentUrl").unwrap_or(""),
+            )
+        ),
 
         // --- Retry-After & Challenge 429 Helpers ---
         "ug_server_retry_after_ms" => json!(server_retry_after_ms(
@@ -351,6 +382,12 @@ pub fn dispatch_sync_command(cmd: &str, args: &Value) -> Option<Value> {
             arg_bool(args, "canBindPhys", false),
         ),
         "ug_recommend_network_mode" => recommend_network_mode(args),
+        "ug_describe_verify_loop_egress_issue" => json!(
+            crate::domains::verify_routing::describe_verify_loop_egress_issue(
+                arg_bool(args, "dualStackSplit", false),
+                arg_bool(args, "crossRouteSplit", false),
+            )
+        ),
         "ug_post_login_settle_evaluate" => {
             let page_finished = args.get("pageFinishedElapsedMs").and_then(Value::as_i64);
             evaluate_post_login_settle(

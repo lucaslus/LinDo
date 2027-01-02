@@ -1,6 +1,7 @@
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -739,6 +740,59 @@ mod challenge_tunnel {
 static THIRD_PARTY_PROXY_SPEC: parking_lot::RwLock<SystemProxySpec> =
     parking_lot::RwLock::new(SystemProxySpec::Direct);
 
+/// Positively-compatible co-routing flag for primary `challenges.cloudflare.com:443` tunnels
+/// in `SystemPassThrough*` modes. Enabled ONLY after an isolated probe verifies that tunneling
+/// `SNI = challenges.cloudflare.com` over `linux.do:443` presents a WebPKI-valid
+/// `challenges.cloudflare.com` certificate AND unifies a previously split/blocked egress IP.
+static CHALLENGE_CO_ROUTE_VIA_FORUM: AtomicBool = AtomicBool::new(false);
+static CHALLENGE_CO_ROUTE_CONSECUTIVE_FAILS: AtomicU8 = AtomicU8::new(0);
+static CHALLENGE_CO_ROUTE_CIRCUIT_BROKEN: AtomicBool = AtomicBool::new(false);
+const CHALLENGE_CO_ROUTE_FORUM_HOST: &str = "linux.do";
+const CHALLENGE_CO_ROUTE_FORUM_PORT: u16 = 443;
+
+/// Strictly matches ONLY the primary Turnstile origin `challenges.cloudflare.com:443`.
+/// Never matches auxiliary shards such as `brunhild.challenges.cloudflare.com` (which has no
+/// IPv4 `A` record and exists specifically for Cloudflare's IPv6 capability probing).
+pub fn is_co_routable_primary_challenge_host(host: &str, port: u16) -> bool {
+    port == 443 && normalize_host(host) == "challenges.cloudflare.com"
+}
+
+pub fn set_challenge_co_route_via_forum(enabled: bool) {
+    CHALLENGE_CO_ROUTE_CONSECUTIVE_FAILS.store(0, Ordering::Release);
+    CHALLENGE_CO_ROUTE_VIA_FORUM.store(enabled, Ordering::Release);
+}
+
+pub fn is_challenge_co_route_via_forum() -> bool {
+    CHALLENGE_CO_ROUTE_VIA_FORUM.load(Ordering::Acquire)
+}
+
+pub fn is_challenge_co_route_circuit_broken() -> bool {
+    CHALLENGE_CO_ROUTE_CIRCUIT_BROKEN.load(Ordering::Acquire)
+}
+
+pub fn reset_challenge_co_route_circuit_breaker() {
+    CHALLENGE_CO_ROUTE_CIRCUIT_BROKEN.store(false, Ordering::Release);
+    CHALLENGE_CO_ROUTE_CONSECUTIVE_FAILS.store(0, Ordering::Release);
+}
+
+pub(crate) fn note_co_routed_tunnel_stage(final_stage: &str) {
+    if final_stage == "exchanged" {
+        CHALLENGE_CO_ROUTE_CONSECUTIVE_FAILS.store(0, Ordering::Release);
+    } else if matches!(final_stage, "closed_before_reply" | "io_error") {
+        let fails = CHALLENGE_CO_ROUTE_CONSECUTIVE_FAILS
+            .fetch_add(1, Ordering::AcqRel)
+            .saturating_add(1);
+        if fails >= 2 {
+            // Circuit-breaker: if an upstream proxy starts resetting mismatched SNI mid-session,
+            // automatically revert to standard `CONNECT challenges.cloudflare.com:443` and latch
+            // `CHALLENGE_CO_ROUTE_CIRCUIT_BROKEN` for the active network signature.
+            CHALLENGE_CO_ROUTE_CIRCUIT_BROKEN.store(true, Ordering::Release);
+            CHALLENGE_CO_ROUTE_VIA_FORUM.store(false, Ordering::Release);
+            CHALLENGE_CO_ROUTE_CONSECUTIVE_FAILS.store(0, Ordering::Release);
+        }
+    }
+}
+
 /// Configures the optional system proxy used for non-forum third-party hosts (e.g. `github.com`
 /// OAuth, external embeds) while running in `EchDirect` mode without VPN/TUN bypass.
 /// Forum & Cloudflare challenge origins always stay on direct ECH/DoH so `cf_clearance` IP matches.
@@ -1244,17 +1298,23 @@ async fn handle_proxy_client(
         let attempt = forum_tunnel::begin(&mode_now, &host, port);
         let challenge_attempt = challenge_tunnel::begin(&host, port);
         let is_ech_direct = matches!(mode_now, GatewayRouteMode::EchDirect);
-        let remote = match mode_now {
-            GatewayRouteMode::SystemPassThrough { http_proxy }
-            | GatewayRouteMode::SystemTlsBridge { http_proxy } => {
-                connect_passthrough_target(&host, port, http_proxy, listen_port).await
+        let (remote, used_co_route) = match mode_now {
+            GatewayRouteMode::SystemPassThrough { http_proxy } => {
+                connect_passthrough_target_tracked(&host, port, http_proxy, listen_port, true).await
+            }
+            GatewayRouteMode::SystemTlsBridge { http_proxy } => {
+                (
+                    connect_passthrough_target_raw(&host, port, http_proxy, listen_port).await,
+                    false,
+                )
             }
             GatewayRouteMode::SystemPassThroughSpec { spec } => {
-                connect_passthrough_with_spec(&host, port, &spec, listen_port).await
+                connect_passthrough_with_spec_tracked(&host, port, &spec, listen_port, true).await
             }
-            GatewayRouteMode::EchDirect => {
-                connect_tunnel_target(&doh, &host, port, listen_port).await?
-            }
+            GatewayRouteMode::EchDirect => (
+                connect_tunnel_target(&doh, &host, port, listen_port).await?,
+                false,
+            ),
         };
         let mut remote_stream = match remote {
             Ok(s) => s,
@@ -1310,6 +1370,9 @@ async fn handle_proxy_client(
         #[cfg(any(windows, test))]
         forum_tunnel::update(attempt, final_stage);
         challenge_tunnel::update(challenge_attempt, final_stage);
+        if used_co_route {
+            note_co_routed_tunnel_stage(final_stage);
+        }
         // If an EchDirect transparent tunnel accepted TCP SYN-ACK but dropped/reset before replying
         // to the client's TLS ClientHello (down > 0, up == 0) or errored out, rotate that blackholed
         // Anycast IP to the back of host_cache so the next Turnstile retry picks a healthy edge.
@@ -1324,7 +1387,35 @@ async fn handle_proxy_client(
     }
 }
 
-pub(crate) async fn connect_passthrough_target(
+pub(crate) async fn connect_passthrough_target_tracked(
+    host: &str,
+    port: u16,
+    http_proxy: Option<SocketAddr>,
+    listen_port: u16,
+    allow_co_route: bool,
+) -> (Result<TcpStream, String>, bool) {
+    if allow_co_route
+        && is_challenge_co_route_via_forum()
+        && is_co_routable_primary_challenge_host(host, port)
+    {
+        if let Ok(stream) = connect_passthrough_target_raw(
+            CHALLENGE_CO_ROUTE_FORUM_HOST,
+            CHALLENGE_CO_ROUTE_FORUM_PORT,
+            http_proxy,
+            listen_port,
+        )
+        .await
+        {
+            return (Ok(stream), true);
+        }
+    }
+    (
+        connect_passthrough_target_raw(host, port, http_proxy, listen_port).await,
+        false,
+    )
+}
+
+pub(crate) async fn connect_passthrough_target_raw(
     host: &str,
     port: u16,
     http_proxy: Option<SocketAddr>,
@@ -1339,6 +1430,46 @@ pub(crate) async fn connect_passthrough_target(
 }
 
 pub(crate) async fn connect_passthrough_with_spec(
+    host: &str,
+    port: u16,
+    spec: &SystemProxySpec,
+    listen_port: u16,
+) -> Result<TcpStream, String> {
+    connect_passthrough_with_spec_tracked(host, port, spec, listen_port, true)
+        .await
+        .0
+}
+
+pub(crate) async fn connect_passthrough_with_spec_tracked(
+    host: &str,
+    port: u16,
+    spec: &SystemProxySpec,
+    listen_port: u16,
+    allow_co_route: bool,
+) -> (Result<TcpStream, String>, bool) {
+    if allow_co_route
+        && !matches!(spec, SystemProxySpec::Unresolvable(_))
+        && is_challenge_co_route_via_forum()
+        && is_co_routable_primary_challenge_host(host, port)
+    {
+        if let Ok(stream) = connect_passthrough_with_spec_raw(
+            CHALLENGE_CO_ROUTE_FORUM_HOST,
+            CHALLENGE_CO_ROUTE_FORUM_PORT,
+            spec,
+            listen_port,
+        )
+        .await
+        {
+            return (Ok(stream), true);
+        }
+    }
+    (
+        connect_passthrough_with_spec_raw(host, port, spec, listen_port).await,
+        false,
+    )
+}
+
+pub(crate) async fn connect_passthrough_with_spec_raw(
     host: &str,
     port: u16,
     spec: &SystemProxySpec,
@@ -2888,5 +3019,144 @@ mod tests {
         );
         assert!(crate::doh::is_cloudflare_zone_host("brunhild.challenges.cloudflare.com"));
         let _ = accept_task.await;
+    }
+
+    #[tokio::test]
+    async fn challenge_co_route_only_rewrites_primary_host_falls_back_on_error_and_trips_circuit_breaker() {
+        let _serial = crate::tests::global_test_lock().lock().await;
+        struct CoRouteResetGuard;
+        impl Drop for CoRouteResetGuard {
+            fn drop(&mut self) {
+                set_challenge_co_route_via_forum(false);
+                reset_challenge_co_route_circuit_breaker();
+            }
+        }
+        let _reset_guard = CoRouteResetGuard;
+        reset_challenge_co_route_circuit_breaker();
+        set_challenge_co_route_via_forum(false);
+        assert!(is_co_routable_primary_challenge_host("challenges.cloudflare.com", 443));
+        assert!(is_co_routable_primary_challenge_host("CHALLENGES.CLOUDFLARE.COM.", 443));
+        assert!(!is_co_routable_primary_challenge_host("brunhild.challenges.cloudflare.com", 443));
+        assert!(!is_co_routable_primary_challenge_host("challenges.cloudflare.com", 80));
+        assert!(!is_co_routable_primary_challenge_host("linux.do", 443));
+
+        let recorded = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let reject_forum = Arc::new(AtomicBool::new(false));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let recorded_srv = Arc::clone(&recorded);
+        let reject_srv = Arc::clone(&reject_forum);
+
+        let srv_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let rec = Arc::clone(&recorded_srv);
+                let rej = Arc::clone(&reject_srv);
+                tokio::spawn(async move {
+                    let mut reader = BufReader::new(stream);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).await.unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let req_line = line.trim().to_string();
+                    rec.lock().push(req_line.clone());
+                    loop {
+                        let mut hdr = String::new();
+                        if reader.read_line(&mut hdr).await.unwrap_or(0) == 0 || hdr == "\r\n" {
+                            break;
+                        }
+                    }
+                    let mut sock = reader.into_inner();
+                    if rej.load(Ordering::Acquire) && req_line.contains("linux.do:443") {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n")
+                            .await;
+                    } else {
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                            .await;
+                    }
+                });
+            }
+        });
+
+        let spec = SystemProxySpec::Proxy {
+            proxy: UpstreamProxy::from_socket_addr(proxy_addr),
+            bypass: Vec::new(),
+        };
+
+        // 1. Default disabled -> standard CONNECT challenges.cloudflare.com:443
+        let (res_off, used_off) = connect_passthrough_with_spec_tracked(
+            "challenges.cloudflare.com",
+            443,
+            &spec,
+            0,
+            true,
+        )
+        .await;
+        assert!(res_off.is_ok());
+        assert!(!used_off);
+
+        // 2. Enabled -> primary challenges.cloudflare.com:443 co-routes via CONNECT linux.do:443,
+        // while auxiliary shard brunhild.challenges.cloudflare.com:443 stays untouched!
+        set_challenge_co_route_via_forum(true);
+        let (res_co, used_co) = connect_passthrough_with_spec_tracked(
+            "challenges.cloudflare.com",
+            443,
+            &spec,
+            0,
+            true,
+        )
+        .await;
+        assert!(res_co.is_ok());
+        assert!(used_co);
+
+        let (res_shard, used_shard) = connect_passthrough_with_spec_tracked(
+            "brunhild.challenges.cloudflare.com",
+            443,
+            &spec,
+            0,
+            true,
+        )
+        .await;
+        assert!(res_shard.is_ok());
+        assert!(!used_shard);
+
+        // 3. Fallback: if CONNECT linux.do:443 fails, transparently falls back to challenges.cloudflare.com:443
+        reject_forum.store(true, Ordering::Release);
+        let (res_fb, used_fb) = connect_passthrough_with_spec_tracked(
+            "challenges.cloudflare.com",
+            443,
+            &spec,
+            0,
+            true,
+        )
+        .await;
+        assert!(res_fb.is_ok());
+        assert!(!used_fb);
+
+        let seen = recorded.lock().clone();
+        assert_eq!(
+            seen,
+            vec![
+                "CONNECT challenges.cloudflare.com:443 HTTP/1.1",
+                "CONNECT linux.do:443 HTTP/1.1",
+                "CONNECT brunhild.challenges.cloudflare.com:443 HTTP/1.1",
+                "CONNECT linux.do:443 HTTP/1.1",
+                "CONNECT challenges.cloudflare.com:443 HTTP/1.1",
+            ]
+        );
+
+        // 4. Runtime circuit-breaker: 1 transient failure + 1 exchange stays active; 2 consecutive failures disable
+        note_co_routed_tunnel_stage("closed_before_reply");
+        assert!(is_challenge_co_route_via_forum());
+        note_co_routed_tunnel_stage("exchanged");
+        note_co_routed_tunnel_stage("closed_before_reply");
+        assert!(is_challenge_co_route_via_forum());
+        assert!(!is_challenge_co_route_circuit_broken());
+        note_co_routed_tunnel_stage("closed_before_reply");
+        assert!(!is_challenge_co_route_via_forum());
+        assert!(is_challenge_co_route_circuit_broken());
+
+        srv_task.abort();
     }
 }

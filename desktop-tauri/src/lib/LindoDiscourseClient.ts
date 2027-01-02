@@ -429,6 +429,7 @@ export class LindoDiscourseClient {
     hasMore: boolean;
     nextCursor?: string | null;
     sourceFormat?: string;
+    mutedCategoryNewFallback?: boolean;
   }> {
     return LindoDiscourseClient.call("fetch_topic_feed", params);
   }

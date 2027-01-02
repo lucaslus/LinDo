@@ -15,7 +15,9 @@ import { fetchPostLocationById } from "../lib/topics/api";
 import { searchCommunity, searchDirectoryUsers, type CommunitySearchHit } from "../lib/search/api";
 import {
 extractPastedLinuxDoTopicLink,
-type PastedLinuxDoLinkTarget
+extractSearchDirectTopicTarget,
+type PastedLinuxDoLinkTarget,
+type SearchDirectTopicTarget
 } from "../lib/cooked";
 import {
 type SearchableHistoryItem
@@ -41,7 +43,10 @@ CommunitySearchUserHit
 } from "../lib/types";
 
 import { classifyVerifyRecoveryError, resolveVerifyRecoveryLabel, type SubLoadErrorState } from "./DiscoverScreen";
+import { useUiVisualMode } from "../lib/uiVisualMode";
 import { AvatarWithFlair } from "./sharedUi";
+
+type SearchOrderKey = "" | "latest" | "latest_topic" | "likes" | "views" | "read";
 
 export const historyCloudSearchCache = new SearchResultLruCache<SearchableHistoryItem[]>(24, 60_000);
 
@@ -66,16 +71,41 @@ export const HOT_SEARCH_KEYWORDS = [
 ] as const;
 
 /** 全站搜索结果行内容（普通搜索命中与粘贴帖子链接预览共用，保证两者视觉完全一致） */
-const SearchHitRowBody: React.FC<{ hit: CommunitySearchHit; opened: boolean }> = ({ hit: h, opened }) => {
+const SearchHitRowBody: React.FC<{
+  hit: CommunitySearchHit;
+  opened: boolean;
+  onInspectUser?: (username: string) => void;
+}> = ({ hit: h, opened, onInspectUser }) => {
+  const { hideAvatars } = useUiVisualMode();
   const cv = resolveCategoryVisual(h.categoryName || "", h.categoryColorHex);
   return (
     <>
-      <AvatarWithFlair
-        username={h.username}
-        avatarTemplate={h.avatarTemplate}
-        sizePx={32}
-        className="mt-0.5"
-      />
+      {!hideAvatars &&
+        (onInspectUser && h.username ? (
+          <span
+            role="button"
+            tabIndex={-1}
+            title={`查看 @${h.username} 的主页`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onInspectUser(h.username);
+            }}
+            className="mt-0.5 shrink-0 rounded-full cursor-pointer hover:opacity-85"
+          >
+            <AvatarWithFlair
+              username={h.username}
+              avatarTemplate={h.avatarTemplate}
+              sizePx={32}
+            />
+          </span>
+        ) : (
+          <AvatarWithFlair
+            username={h.username}
+            avatarTemplate={h.avatarTemplate}
+            sizePx={32}
+            className="mt-0.5"
+          />
+        ))}
       <div className="min-w-0 flex-1">
         <div className="min-w-0">
           <div title={opened ? "已浏览" : undefined} className="text-[13.8px] font-semibold"
@@ -111,7 +141,22 @@ const SearchHitRowBody: React.FC<{ hit: CommunitySearchHit; opened: boolean }> =
               className="text-[11px]"
             />
           )}
-          {h.username && <span>@{h.username}</span>}
+          {h.username &&
+            (onInspectUser ? (
+              <span
+                role="button"
+                tabIndex={-1}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onInspectUser(h.username);
+                }}
+                className="hover:underline cursor-pointer"
+              >
+                @{h.username}
+              </span>
+            ) : (
+              <span>@{h.username}</span>
+            ))}
           {h.username && h.createdAt && <span>·</span>}
           {h.createdAt && <span>{formatRelativeTime(h.createdAt)}</span>}
           {h.postsCount > 0 && <span>· {h.postsCount} 帖</span>}
@@ -162,11 +207,11 @@ export const GlobalSearchModal: React.FC<{
   const [submitted, setSubmitted] = useState<{
     scope: "all" | "users";
     query: string;
-    order: "" | "latest" | "likes" | "views";
+    order: SearchOrderKey;
     filters: CommunitySearchFilters;
   } | null>(null);
   const [immediateNonce, setImmediateNonce] = useState(0);
-  const [order, setOrder] = useState<"" | "latest" | "likes" | "views">("");
+  const [order, setOrder] = useState<SearchOrderKey>("");
   const [showFilters, setShowFilters] = useState(false);
   const [categorySlug, setCategorySlug] = useState("");
   const tagFilterInput = useImeSearchInput("");
@@ -195,7 +240,13 @@ export const GlobalSearchModal: React.FC<{
   const searchSeqRef = useRef(0);
   const lastImmediateNonceRef = useRef(0);
   const lastHandledVerifyAtRef = useRef<number | null>(lastVerifiedAtMs ?? null);
-  const recognizedLink = useMemo(() => extractPastedLinuxDoTopicLink(query), [query]);
+  const recognizedLink: SearchDirectTopicTarget | null = useMemo(() => {
+    if (searchScope === "users") {
+      const urlOnly = extractPastedLinuxDoTopicLink(query);
+      return urlOnly ? { ...urlOnly, isExplicit: true } : null;
+    }
+    return extractSearchDirectTopicTarget(query);
+  }, [query, searchScope]);
   const previewOwner = historyOwner || "guest";
   const recognizedLinkKey = recognizedLink ? searchDirectLinkPreviewKey(recognizedLink, previewOwner) : "";
   const [directPreview, setDirectPreview] = useState<{
@@ -269,7 +320,8 @@ export const GlobalSearchModal: React.FC<{
   }
 
   function recordTerm(raw: string) {
-    if (isValidSearchQuery(raw) && !extractPastedLinuxDoTopicLink(raw)) {
+    const direct = extractSearchDirectTopicTarget(raw);
+    if (isValidSearchQuery(raw) && !direct?.isExplicit) {
       updateRecent(withRecentSearch(recent, raw));
     }
   }
@@ -279,6 +331,9 @@ export const GlobalSearchModal: React.FC<{
     scope: "all" | "users",
     filters: CommunitySearchFilters
   ): boolean {
+    if (scope === "all" && extractSearchDirectTopicTarget(raw)?.isExplicit) {
+      return true;
+    }
     if (extractPastedLinuxDoTopicLink(raw)) {
       return true;
     }
@@ -299,19 +354,25 @@ export const GlobalSearchModal: React.FC<{
     raw: string,
     overrides?: {
       scope?: "all" | "users";
-      order?: "" | "latest" | "likes" | "views";
+      order?: SearchOrderKey;
       filters?: CommunitySearchFilters;
       skipRecord?: boolean;
     }
   ) {
     if (queryInput.isComposing) return;
-    const directLink = extractPastedLinuxDoTopicLink(raw);
-    if (directLink) {
+    const nextScope = overrides?.scope ?? searchScope;
+    const directLink =
+      nextScope === "all"
+        ? extractSearchDirectTopicTarget(raw)
+        : (() => {
+            const u = extractPastedLinuxDoTopicLink(raw);
+            return u ? { ...u, isExplicit: true } : null;
+          })();
+    if (directLink?.isExplicit) {
       setAuthorSuggestOpen(false);
       openRecognizedLink(directLink);
       return;
     }
-    const nextScope = overrides?.scope ?? searchScope;
     const nextOrder = overrides?.order ?? order;
     const nextFilters = overrides?.filters ?? activeFilters;
     if (!canSubmitForScope(raw, nextScope, nextFilters)) return;
@@ -362,7 +423,7 @@ export const GlobalSearchModal: React.FC<{
   );
 
   const applyDiscreteSearchUpdate = (next: {
-    order?: "" | "latest" | "likes" | "views";
+    order?: SearchOrderKey;
     filters?: CommunitySearchFilters;
   }) => {
     if (!submitted || submitted.scope !== "all" || searchScope !== "all") return;
@@ -587,11 +648,11 @@ export const GlobalSearchModal: React.FC<{
       aria-modal={visible ? "true" : undefined}
       aria-hidden={visible ? undefined : true}
       style={visible ? undefined : { display: "none" }}
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/62 pt-12 px-4"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/62 pt-[min(6vh,48px)] px-4"
       onClick={onClose}
     >
       <div
-        className="flex h-[min(620px,82vh)] w-[680px] max-w-full flex-col rounded-2xl shadow-2xl overflow-hidden"
+        className="flex h-[clamp(520px,76vh,780px)] max-h-[84vh] w-[clamp(680px,56vw,880px)] max-w-full flex-col rounded-2xl shadow-2xl overflow-hidden"
         style={{
           backgroundColor: "var(--card-surface)",
           border: "0.5px solid var(--hairline)",
@@ -685,14 +746,16 @@ export const GlobalSearchModal: React.FC<{
               [
                 { key: "", label: "相关性" },
                 { key: "latest", label: "最新发帖" },
+                { key: "latest_topic", label: "最新话题" },
                 { key: "likes", label: "最多获赞" },
                 { key: "views", label: "最多浏览" },
+                { key: "read", label: "最近阅读" },
               ].map((opt) => (
                 <button
                   key={opt.key}
                   type="button"
                   onClick={() => {
-                    const nextOrder = opt.key as "" | "latest" | "likes" | "views";
+                    const nextOrder = opt.key as SearchOrderKey;
                     setOrder(nextOrder);
                     applyDiscreteSearchUpdate({ order: nextOrder });
                   }}
@@ -961,7 +1024,11 @@ export const GlobalSearchModal: React.FC<{
               className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left disabled:opacity-60"
             >
               {activeDirectPreview?.hit ? (
-                <SearchHitRowBody hit={activeDirectPreview.hit} opened={activeDirectPreview.hit.visited === true} />
+                <SearchHitRowBody
+                  hit={activeDirectPreview.hit}
+                  opened={activeDirectPreview.hit.visited === true}
+                  onInspectUser={onInspectUser}
+                />
               ) : (
                 <>
                   {activeDirectPreview?.loading ? (
@@ -1320,7 +1387,7 @@ export const GlobalSearchModal: React.FC<{
                     }}
                     className="lindo-interactive flex w-full items-start gap-3 px-4 py-3 text-left"
                   >
-                    <SearchHitRowBody hit={h} opened={opened} />
+                    <SearchHitRowBody hit={h} opened={opened} onInspectUser={onInspectUser} />
                   </button>
                 );
               })}

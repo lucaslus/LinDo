@@ -38,6 +38,7 @@ import {
 } from "./LinDoIcons";
 import { AvatarWithFlair, SmoothRefreshIcon } from "../screens/sharedUi";
 import { PanelRightToggleIcon } from "../screens/screenSharedPrimitives";
+import { useUiVisualMode } from "../lib/uiVisualMode";
 
 interface HomeFeedPaneProps {
   showHomeMotto?: boolean;
@@ -58,6 +59,7 @@ interface HomeFeedPaneProps {
   isLoading: boolean;
   isLoadingMore: boolean;
   hasMore: boolean;
+  mutedCategoryNewFallback?: boolean;
   errorMessage: string | null;
   errorIsChallenge429?: boolean;
   retryAt?: number;
@@ -66,8 +68,13 @@ interface HomeFeedPaneProps {
   loadMoreRetryAt?: number;
   cfAttentionNeeded?: boolean;
   isCompact: boolean;
+  showExactPostTime?: boolean;
+  showFeedCreatedTime?: boolean;
+  showFeedBookmarkBadge?: boolean;
+  showFeedTopicExcerpt?: boolean;
   defaultSearchExpanded?: boolean;
   readFloors: Record<string, number>;
+  onInspectUser?: (username: string) => void;
   onSelectSort: (sort: FeedSort) => void;
   onSelectTopPeriod: (period: TopPeriod) => void;
   onSelectCategory: (categoryId: number | null) => void;
@@ -164,11 +171,32 @@ interface FeedTopicRowProps {
   isUnread: boolean;
   currentSort: FeedSort;
   keepOpenTopics?: boolean;
+  showExactPostTime?: boolean;
+  showFeedCreatedTime?: boolean;
+  showFeedBookmarkBadge?: boolean;
+  showFeedTopicExcerpt?: boolean;
+  onInspectUser?: (username: string) => void;
   onSelectTopic: (
     topic: TopicSummary,
     resumeFloor?: number | null,
     opts?: { newTab?: boolean }
   ) => void;
+}
+
+function formatFeedOptionalTimestamp(iso: string, exact?: boolean): string {
+  if (!iso) return "";
+  if (exact) {
+    const d = new Date(iso);
+    if (!Number.isNaN(d.getTime())) {
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const day = String(d.getDate()).padStart(2, "0");
+      const hh = String(d.getHours()).padStart(2, "0");
+      const mm = String(d.getMinutes()).padStart(2, "0");
+      return `${y}-${m}-${day} ${hh}:${mm}`;
+    }
+  }
+  return formatRelativeTime(iso);
 }
 
 const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
@@ -182,8 +210,14 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
     isUnread,
     currentSort,
     keepOpenTopics = false,
+    showExactPostTime = false,
+    showFeedCreatedTime = false,
+    showFeedBookmarkBadge = false,
+    showFeedTopicExcerpt = false,
+    onInspectUser,
     onSelectTopic,
   }) => {
+    const { hideAvatars } = useUiVisualMode();
     const catVis = resolveCategoryVisual(topic.categoryName || "", topic.categoryColorHex);
     const authorName = topic.originalPoster.name?.trim() || topic.originalPoster.username;
     const catLen = (topic.categoryName || "").length;
@@ -196,11 +230,26 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
         title="已采纳最佳解答"
         role="img"
         aria-label="已解答"
-        className={`inline-flex shrink-0 align-[-0.18em] leading-none transition-opacity ${isCompact ? "" : "ml-1"} ${isReadDimmed && !selected ? "opacity-65" : "opacity-92"}`}
+        className={`inline-flex shrink-0 align-[-0.18em] leading-none transition-opacity ml-1 ${isReadDimmed && !selected ? "opacity-65" : "opacity-92"}`}
       >
         <LinDoIcons.CheckCircleFilled size="1.15em" style={{ color: "var(--solved-fg)" }} />
       </span>
     );
+    const bookmarkBadge = showFeedBookmarkBadge && topic.bookmarked && (
+      <span
+        title="已收藏该话题"
+        role="img"
+        aria-label="已收藏"
+        data-testid={`feed-bookmark-badge-${topic.id}`}
+        className="inline-flex shrink-0 align-[-0.14em] leading-none ml-1"
+      >
+        <LinDoIcons.BookmarkFilled size="0.95em" style={{ color: "var(--brand-gold)" }} />
+      </span>
+    );
+    const createdTimeLabel =
+      showFeedCreatedTime && topic.createdAt
+        ? formatFeedOptionalTimestamp(topic.createdAt, showExactPostTime)
+        : "";
 
     return (
       <>
@@ -235,8 +284,8 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
           }}
           className={`lindo-feed-card cursor-pointer select-none flex text-left ${
             isCompact
-              ? "mx-2 my-[1px] items-center gap-2.5 rounded-lg px-2.5 py-2"
-              : "mx-2.5 my-[2px] items-start gap-3 rounded-xl px-3 py-[13px]"
+              ? "mx-2 my-[0.5px] items-start gap-2.5 rounded-lg px-2.5 py-[6.5px]"
+              : "mx-2.5 my-[2.5px] items-start gap-3 rounded-xl px-3 py-[14px]"
           }`}
           style={
             selected
@@ -248,51 +297,75 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
               : undefined
           }
         >
-          <AvatarWithFlair
-            username={topic.originalPoster.username}
-            avatarTemplate={topic.originalPoster.avatarTemplate}
-            animatedAvatar={topic.originalPoster.animatedAvatar}
-            primaryGroupName={topic.originalPoster.primaryGroupName}
-            flair={topic.originalPoster.flair}
-            sizePx={isCompact ? 36 : 38}
-            className={isCompact ? "shrink-0" : "mt-0.5 shrink-0"}
-          />
+          {!hideAvatars &&
+            (onInspectUser && topic.originalPoster.username.trim() ? (
+              <span
+                role="button"
+                tabIndex={-1}
+                title={`查看 @${topic.originalPoster.username.trim()} 的主页`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onInspectUser(topic.originalPoster.username.trim());
+                }}
+                className="mt-0.5 shrink-0 rounded-full cursor-pointer hover:opacity-85"
+              >
+                <AvatarWithFlair
+                  username={topic.originalPoster.username}
+                  displayName={topic.originalPoster.name}
+                  avatarTemplate={topic.originalPoster.avatarTemplate}
+                  animatedAvatar={topic.originalPoster.animatedAvatar}
+                  primaryGroupName={topic.originalPoster.primaryGroupName}
+                  flair={topic.originalPoster.flair}
+                  sizePx={isCompact ? 32 : 40}
+                />
+              </span>
+            ) : (
+              <AvatarWithFlair
+                username={topic.originalPoster.username}
+                displayName={topic.originalPoster.name}
+                avatarTemplate={topic.originalPoster.avatarTemplate}
+                animatedAvatar={topic.originalPoster.animatedAvatar}
+                primaryGroupName={topic.originalPoster.primaryGroupName}
+                flair={topic.originalPoster.flair}
+                sizePx={isCompact ? 32 : 40}
+                className="mt-0.5 shrink-0"
+              />
+            ))}
 
           {isCompact ? (
-            /* 紧凑模式：大厂信息流主标题 15px SemiBold（消除标题小于正文的倒挂）+ 清晰 12px 元信息 */
+            /* 紧凑模式：双行自然折行主标题 14.6px SemiBold（长标题不截断）+ 降噪元信息，与宽松模式拉开清晰密度层级 (LD-164) */
             <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between gap-2">
-                <div
-                  className="lindo-feed-title flex min-w-0 flex-1 items-center gap-1 text-[15px] font-semibold leading-[1.4]"
-                  style={{
-                    color:
-                      isReadDimmed && !selected
-                        ? "color-mix(in srgb, var(--ink-primary) 72%, var(--ink-tertiary))"
-                        : "var(--ink-primary)",
-                  }}
-                >
-                  {topic.closed && (
-                    <LinDoIcons.Lock
-                      size={12.5}
-                      className="shrink-0"
-                      style={{ color: "var(--ink-tertiary)" }}
-                    />
-                  )}
-                  <span className="truncate">
-                    <TopicTitleText title={topic.title} fancyTitle={topic.fancyTitle} />
-                  </span>
-                  {solvedBadge}
-                  {isUnread && (
-                    <span
-                      className="ml-0.5 h-[5.5px] w-[5.5px] shrink-0 rounded-full opacity-75"
-                      style={{ backgroundColor: "var(--brand-gold)" }}
-                    />
-                  )}
-                </div>
+              <div
+                className="lindo-feed-title line-clamp-2 text-[14.6px] font-semibold leading-[1.36]"
+                style={{
+                  color:
+                    isReadDimmed && !selected
+                      ? "color-mix(in srgb, var(--ink-primary) 72%, var(--ink-tertiary))"
+                      : "var(--ink-primary)",
+                }}
+              >
+                {topic.closed && (
+                  <LinDoIcons.Lock
+                    size={12}
+                    className="mr-1 inline-block align-[-1.5px]"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  />
+                )}
+                <span>
+                  <TopicTitleText title={topic.title} fancyTitle={topic.fancyTitle} />
+                </span>
+                {solvedBadge}
+                {bookmarkBadge}
+                {isUnread && (
+                  <span
+                    className="ml-1.5 inline-block h-[5.5px] w-[5.5px] rounded-full align-middle opacity-75"
+                    style={{ backgroundColor: "var(--brand-gold)" }}
+                  />
+                )}
               </div>
 
               <div
-                className="mt-1.5 flex items-center justify-between gap-2 text-[12px] tabular-nums leading-none"
+                className="mt-1 flex items-center justify-between gap-2 text-[11.6px] tabular-nums leading-none"
                 style={{ color: "var(--ink-tertiary)" }}
               >
                 <span className="flex min-w-0 items-center gap-1.5 overflow-hidden">
@@ -319,6 +392,9 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
                     <LinDoIcons.MessageCircle size={13} />
                     <span>{formatCompactCount(topic.replyCount)}</span>
                   </span>
+                  {createdTimeLabel && (
+                    <span title="话题创建时间">创建 {createdTimeLabel}</span>
+                  )}
                   {topic.lastPostedAt && (
                     <span>{formatRelativeTime(topic.lastPostedAt)}</span>
                   )}
@@ -348,6 +424,7 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
                   <TopicTitleText title={topic.title} fancyTitle={topic.fancyTitle} />
                 </span>
                 {solvedBadge}
+                {bookmarkBadge}
                 {isUnread && (
                   <span
                     className="ml-1.5 inline-block h-[5.5px] w-[5.5px] rounded-full align-middle opacity-75"
@@ -380,7 +457,7 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
                 </div>
               )}
 
-              {currentSort === "follow" && topic.excerpt && (
+              {(currentSort === "follow" || showFeedTopicExcerpt) && topic.excerpt && (
                 <p
                   className="mt-1.5 line-clamp-2 text-[12.8px] leading-relaxed"
                   style={{ color: "var(--ink-secondary)" }}
@@ -394,8 +471,23 @@ const FeedTopicRow: React.FC<FeedTopicRowProps> = React.memo(
                 style={{ color: "var(--ink-tertiary)" }}
               >
                 <span className="truncate">
-                  <span className="font-medium">{authorName}</span>
-                  {topic.lastPostedAt ? ` · ${formatRelativeTime(topic.lastPostedAt)}` : ""}
+                  {onInspectUser && topic.originalPoster.username.trim() ? (
+                    <span
+                      role="button"
+                      tabIndex={-1}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onInspectUser(topic.originalPoster.username.trim());
+                      }}
+                      className="font-medium hover:underline cursor-pointer"
+                    >
+                      {authorName}
+                    </span>
+                  ) : (
+                    <span className="font-medium">{authorName}</span>
+                  )}
+                  {createdTimeLabel ? ` · 发布 ${createdTimeLabel}` : ""}
+                  {topic.lastPostedAt ? ` · ${createdTimeLabel ? "活跃 " : ""}${formatRelativeTime(topic.lastPostedAt)}` : ""}
                 </span>
                 <span className="flex shrink-0 items-center gap-3">
                   <span className="inline-flex items-center gap-[3px]">
@@ -443,6 +535,7 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   isLoading,
   isLoadingMore,
   hasMore,
+  mutedCategoryNewFallback = false,
   errorMessage,
   errorIsChallenge429 = false,
   retryAt = 0,
@@ -450,7 +543,12 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
   loadMoreErrorIsChallenge429 = false,
   loadMoreRetryAt = 0,
   isCompact,
+  showExactPostTime = false,
+  showFeedCreatedTime = false,
+  showFeedBookmarkBadge = false,
+  showFeedTopicExcerpt = false,
   readFloors,
+  onInspectUser,
   onSelectSort,
   onSelectTopPeriod,
   onSelectCategory,
@@ -502,8 +600,16 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
     if (customTopAppliedRange.before) setCustomBeforeDraft(customTopAppliedRange.before);
     if (customTopAppliedRange.order) setCustomOrderDraft(customTopAppliedRange.order);
   }, [customTopAppliedRange]);
+  const { focusScrollAutoHide } = useUiVisualMode();
   const [catDrawerOpen, setCatDrawerOpen] = useState(false);
   const [tagDrawerOpen, setTagDrawerOpen] = useState(false);
+  const [focusHeaderHidden, setFocusHeaderHidden] = useState(false);
+  const lastFeedScrollTopRef = useRef(0);
+  const feedScrollAccumRef = useRef(0);
+  useEffect(() => {
+    setFocusHeaderHidden(false);
+    feedScrollAccumRef.current = 0;
+  }, [focusScrollAutoHide, catDrawerOpen, tagDrawerOpen, currentSort, selectedCategoryId, selectedTag]);
   const [subFilterMenuState, setSubFilterMenuState] = useState<{
     sort: "latest" | "new";
     left: number;
@@ -993,11 +1099,27 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
     </>
   );
 
+  const effectiveFocusHeaderHidden =
+    focusScrollAutoHide &&
+    focusHeaderHidden &&
+    topics.length > 0 &&
+    !catDrawerOpen &&
+    !tagDrawerOpen &&
+    !subFilterMenuState;
+
   const topBar = (
-    <div ref={header.ref} className="pointer-events-none sticky top-0 z-20 flex shrink-0 flex-col">
+    <div
+      ref={header.ref}
+      data-focus-hidden={effectiveFocusHeaderHidden ? "true" : "false"}
+      className={`pointer-events-none sticky top-0 z-20 flex shrink-0 flex-col transition-[transform,opacity] duration-200 ${
+        effectiveFocusHeaderHidden ? "-translate-y-full opacity-0" : "translate-y-0 opacity-100"
+      }`}
+    >
       <div
         onMouseDown={handleTitlebarMouseDown}
-        className="lindo-feed-header lindo-hairline-b pointer-events-auto select-none"
+        className={`lindo-feed-header lindo-hairline-b select-none ${
+          effectiveFocusHeaderHidden ? "pointer-events-none" : "pointer-events-auto"
+        }`}
       >
         <div className="lindo-feed-centered-track px-4 pt-3 pb-2" style={centeredTrackStyle}>
         {!topHeaderCollapsed && (
@@ -1781,12 +1903,38 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
       <div
         ref={scrollRef}
         onScroll={(e) => {
+          const top = e.currentTarget.scrollTop;
           if (savedScrollTopRef) {
-            savedScrollTopRef.current = e.currentTarget.scrollTop;
+            savedScrollTopRef.current = top;
+          }
+          if (focusScrollAutoHide && !catDrawerOpen && !tagDrawerOpen) {
+            const delta = top - lastFeedScrollTopRef.current;
+            lastFeedScrollTopRef.current = top;
+            if (top <= 36) {
+              feedScrollAccumRef.current = 0;
+              if (focusHeaderHidden) setFocusHeaderHidden(false);
+            } else if (Math.abs(delta) > 0.5) {
+              if (
+                (delta > 0 && feedScrollAccumRef.current < 0) ||
+                (delta < 0 && feedScrollAccumRef.current > 0)
+              ) {
+                feedScrollAccumRef.current = 0;
+              }
+              feedScrollAccumRef.current += delta;
+              if (feedScrollAccumRef.current > 32 && !focusHeaderHidden) {
+                setFocusHeaderHidden(true);
+                feedScrollAccumRef.current = 0;
+              } else if (feedScrollAccumRef.current < -22 && focusHeaderHidden) {
+                setFocusHeaderHidden(false);
+                feedScrollAccumRef.current = 0;
+              }
+            }
+          } else {
+            lastFeedScrollTopRef.current = top;
           }
         }}
         className="lindo-scroll flex min-h-0 flex-1 flex-col"
-        style={{ scrollPaddingTop: header.height }}
+        style={{ scrollPaddingTop: effectiveFocusHeaderHidden ? 0 : header.height }}
       >
         {topBar}
         {openTopicBar}
@@ -1988,6 +2136,27 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                     }}
                   />
                 )}
+                </div>
+              )}
+
+              {mutedCategoryNewFallback && currentSort === "new" && selectedCategoryId !== null && (
+                <div
+                  data-muted-category-new-fallback="1"
+                  className="flex items-center gap-1.5 px-4 py-1.5 text-[12px]"
+                  style={{
+                    background: "var(--subtle-surface)",
+                    borderBottom: "0.5px solid var(--hairline)",
+                    color: "var(--ink-secondary)",
+                  }}
+                >
+                  <LinDoIcons.InfoCircle
+                    size={13}
+                    className="shrink-0"
+                    style={{ color: "var(--ink-tertiary)" }}
+                  />
+                  <span className="min-w-0 flex-1 truncate">
+                    该版块可能未纳入新帖提醒，已为你按最新发布展示
+                  </span>
                 </div>
               )}
 
@@ -2210,6 +2379,11 @@ export const HomeFeedPane: React.FC<HomeFeedPaneProps> = ({
                     isUnread={isUnread}
                     currentSort={currentSort}
                     keepOpenTopics={keepOpenTopics}
+                    showExactPostTime={showExactPostTime}
+                    showFeedCreatedTime={showFeedCreatedTime}
+                    showFeedBookmarkBadge={showFeedBookmarkBadge}
+                    showFeedTopicExcerpt={showFeedTopicExcerpt}
+                    onInspectUser={onInspectUser}
                     onSelectTopic={onSelectTopic}
                   />
                 );

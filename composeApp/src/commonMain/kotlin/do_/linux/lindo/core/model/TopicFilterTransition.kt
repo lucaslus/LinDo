@@ -1,12 +1,13 @@
 package do_.linux.lindo.core.model
 
 /**
- * Replies filter mode inside the topic reader (全部 / 热门回复 / 只看楼主).
+ * Replies filter mode inside the topic reader (全部 / 热门回复 / 只看楼主 / 只看自己).
  */
 enum class TopicRepliesFilterMode {
     ALL,
     SUMMARY,
-    ONLY_OP
+    ONLY_OP,
+    ONLY_ME
 }
 
 data class MobileRepliesFilterBarInfo(
@@ -84,6 +85,10 @@ object TopicFilterTransition {
             )
             TopicRepliesFilterMode.ONLY_OP -> MobileRepliesFilterBarInfo(
                 label = if (filteredCount > 0) "楼主发言 · $filteredCount 条" else "楼主回复",
+                filteredReplyCount = filteredCount
+            )
+            TopicRepliesFilterMode.ONLY_ME -> MobileRepliesFilterBarInfo(
+                label = if (filteredCount > 0) "我的发言 · $filteredCount 条" else "我的回复",
                 filteredReplyCount = filteredCount
             )
             TopicRepliesFilterMode.ALL -> MobileRepliesFilterBarInfo(

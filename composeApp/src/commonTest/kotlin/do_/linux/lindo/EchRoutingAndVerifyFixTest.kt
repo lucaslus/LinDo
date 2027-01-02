@@ -972,6 +972,45 @@ class EchRoutingAndVerifyFixTest {
             "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试",
             policy.describeChallengeLooping(canSwitchForceDirect = false, vpnLockdownYielded = false)
         )
+        val dualStackLoopCopy = policy.describeChallengeLooping(
+            canSwitchForceDirect = false,
+            vpnLockdownYielded = false,
+            dualStackSplit = true
+        )
+        assertTrue(dualStackLoopCopy.contains("关闭 IPv6"), "Expected IPv6 guidance, got: $dualStackLoopCopy")
+        assertTrue(dualStackLoopCopy.contains("全局模式无效"), "Expected Global-mode non-applicability note, got: $dualStackLoopCopy")
+        assertTrue(
+            policy.describeChallengeLooping(
+                canSwitchForceDirect = false,
+                vpnLockdownYielded = false,
+                crossRouteSplit = true
+            ).contains("同一固定节点策略组")
+        )
+        assertEquals(
+            "自定义双栈提示",
+            policy.describeChallengeLooping(
+                canSwitchForceDirect = false,
+                vpnLockdownYielded = false,
+                egressHint = "  自定义双栈提示  "
+            )
+        )
+        assertTrue(
+            policy.describeChallengeLooping(
+                canSwitchForceDirect = false,
+                vpnLockdownYielded = false,
+                dualStackSplit = true,
+                egressHint = "   "
+            ).contains("关闭 IPv6")
+        )
+        assertEquals(
+            "验证反复跳转，可切换代理为全局模式重试",
+            policy.describeChallengeLooping(
+                canSwitchForceDirect = false,
+                vpnLockdownYielded = true,
+                dualStackSplit = true,
+                egressHint = "自定义双栈提示"
+            )
+        )
     }
 }
 class Issue9RoutingPolicyTest {

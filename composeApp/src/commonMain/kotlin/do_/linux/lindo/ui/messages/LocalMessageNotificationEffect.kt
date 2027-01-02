@@ -41,12 +41,13 @@ internal fun LinDoLocalMessageNotificationEffect(
     onOpenMessagesRoute: (MessagesSubTab) -> Unit
 ) {
     val latestOpenRoute by rememberUpdatedState(onOpenMessagesRoute)
+    val notificationsEnabled = do_.linux.lindo.ui.CommunityCustomization.preferences.enableMessageNotifications
 
     var activeOwner by remember { mutableStateOf("") }
     var lastEvaluatedPushSeq by remember { mutableStateOf(0L) }
 
-    LaunchedEffect(isAuthorized, homeReady) {
-        if (isAuthorized && homeReady) {
+    LaunchedEffect(isAuthorized, homeReady, notificationsEnabled) {
+        if (isAuthorized && homeReady && notificationsEnabled) {
             LocalMessageNotificationBridge.onRequestPermissionIfNeeded?.invoke()
         }
     }
@@ -54,6 +55,7 @@ internal fun LinDoLocalMessageNotificationEffect(
     LaunchedEffect(
         isAuthorized,
         homeReady,
+        notificationsEnabled,
         username,
         notificationCount,
         pmUnreadCount,
@@ -111,7 +113,7 @@ internal fun LinDoLocalMessageNotificationEffect(
             chatUnread = chatUnreadCount,
             appInForeground = UserPresenceService.isForeground,
             activeSurface = activeSurface,
-            enabled = true,
+            enabled = notificationsEnabled,
             forumReady = forumReady,
             chatReady = chatReady,
             latestNotificationId = latestId,

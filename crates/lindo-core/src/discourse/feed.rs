@@ -347,8 +347,9 @@ pub fn parse_topic_summary_from_obj(
         "categoryColorHex": cat_color,
         "tags": tags,
         "excerpt": excerpt,
-        "pinned": t.get("pinned").and_then(Value::as_bool).unwrap_or(false)
-            || t.get("pinned_globally").and_then(Value::as_bool).unwrap_or(false),
+        "pinned": !t.get("unpinned").and_then(Value::as_bool).unwrap_or(false)
+            && (t.get("pinned").and_then(Value::as_bool).unwrap_or(false)
+                || t.get("pinned_globally").and_then(Value::as_bool).unwrap_or(false)),
         "closed": t.get("closed").and_then(Value::as_bool).unwrap_or(false),
         "archived": t.get("archived").and_then(Value::as_bool).unwrap_or(false),
         "bookmarked": t.get("bookmarked").and_then(Value::as_bool).unwrap_or(false),
@@ -474,8 +475,17 @@ fn build_feed_request_url(params: &Value) -> Result<(String, String), DiscourseE
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let max_posts = params
+        .get("maxPosts")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 0);
 
-    let sort_suffix = if matches!(sort.as_str(), "top" | "new" | "unread" | "hot") {
+    // Explicit `/l/latest.json` inside categories overrides any category custom `default_view`
+    // (`top`/`hot`) to match Official Discourse Web's `最新` tab, while keeping `/latest.json`,
+    // `/tag/{tag}.json`, and `/c/{slug}/{id}.json?order=created` intact.
+    let sort_suffix = if matches!(sort.as_str(), "top" | "new" | "unread" | "hot")
+        || (sort == "latest" && category_id.is_some() && order.is_none())
+    {
         format!("/l/{sort}.json")
     } else {
         ".json".to_string()
@@ -552,6 +562,9 @@ fn build_feed_request_url(params: &Value) -> Result<(String, String), DiscourseE
                 qs.push(format!("order={}", encode_url_component(o)));
             }
         }
+    }
+    if let Some(mp) = max_posts {
+        qs.push(format!("max_posts={mp}"));
     }
     if page > 0 {
         qs.push(format!("page={page}"));
@@ -657,8 +670,11 @@ fn parse_follow_posts_into_topics(scope: Option<&str>, posts_arr: &[Value]) -> V
             "categoryColorHex": cat_color,
             "tags": tags,
             "excerpt": excerpt,
-            "pinned": topic_obj.and_then(|t| t.get("pinned").and_then(Value::as_bool)).unwrap_or(false)
-                || topic_obj.and_then(|t| t.get("pinned_globally").and_then(Value::as_bool)).unwrap_or(false),
+            "pinned": !topic_obj
+                .and_then(|t| t.get("unpinned").and_then(Value::as_bool))
+                .unwrap_or(false)
+                && (topic_obj.and_then(|t| t.get("pinned").and_then(Value::as_bool)).unwrap_or(false)
+                    || topic_obj.and_then(|t| t.get("pinned_globally").and_then(Value::as_bool)).unwrap_or(false)),
             "closed": topic_obj.and_then(|t| t.get("closed").and_then(Value::as_bool)).unwrap_or(false),
             "archived": topic_obj.and_then(|t| t.get("archived").and_then(Value::as_bool)).unwrap_or(false),
             "bookmarked": topic_obj.and_then(|t| t.get("bookmarked").and_then(Value::as_bool)).unwrap_or(false),

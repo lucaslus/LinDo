@@ -186,13 +186,26 @@ describe("Incremental topic tail refresh (append only new comments without full 
     expect(mergeIncrementalTailPosts(partial, [14], freshPosts.slice(-1), { onlyOpFilter: false }).detail.postsCount).toBe(3874);
   });
 
-  it("respects onlyOpFilter during tail refresh and reports addedCount=0 when no new OP posts", () => {
+  it("respects onlyOpFilter and filterUsername during tail refresh without polluting filtered streamIds", () => {
     const nonOp = [makePost({ id: 13, postNumber: 4, userId: 99, username: "other" })];
     const resNoOp = mergeIncrementalTailPosts(baseDetail, [13], nonOp, {
       onlyOpFilter: true,
     });
     expect(resNoOp.addedCount).toBe(0);
     expect(resNoOp.detail.posts.map((p) => p.id)).toEqual([10, 11, 12]);
+    expect(resNoOp.detail.streamIds).toEqual([10, 11, 12]);
+
+    const onlyMeMixed = [
+      makePost({ id: 13, postNumber: 4, userId: 99, username: "other" }),
+      makePost({ id: 14, postNumber: 5, userId: 7, username: "Lucas_Me" }),
+    ];
+    const resOnlyMe = mergeIncrementalTailPosts(baseDetail, [13, 14], onlyMeMixed, {
+      onlyOpFilter: false,
+      filterUsername: "lucas_me",
+    });
+    expect(resOnlyMe.addedCount).toBe(1);
+    expect(resOnlyMe.detail.posts.map((p) => p.id)).toEqual([10, 11, 12, 14]);
+    expect(resOnlyMe.detail.streamIds).toEqual([10, 11, 12, 14]);
   });
 });
 

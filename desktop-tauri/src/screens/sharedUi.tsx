@@ -9,6 +9,7 @@ import React,{ useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import {
 LinDoIcons
 } from "../components/LinDoIcons";
+import { openAvatarContextMenu } from "../features/pc-only/avatarContextMenu";
 import {
 sanitizeForumExcerpt
 } from "../lib/cooked";
@@ -682,6 +683,7 @@ function observeAvatarInViewport(el: Element, cb: (visible: boolean) => void): (
 
 export const AvatarWithFlair: React.FC<{
   username: string;
+  displayName?: string | null;
   avatarTemplate?: string | null;
   animatedAvatar?: string | null;
   primaryGroupName?: string | null;
@@ -691,6 +693,7 @@ export const AvatarWithFlair: React.FC<{
   allowOriginFallback?: boolean;
 }> = React.memo(({
   username,
+  displayName,
   avatarTemplate,
   animatedAvatar,
   primaryGroupName,
@@ -699,11 +702,11 @@ export const AvatarWithFlair: React.FC<{
   className = "",
   allowOriginFallback = true,
 }) => {
-  const { lightweight, enableAnimations } = useUiVisualMode();
-  const flairVis = !lightweight && sizePx >= 28 ? resolveFlairVisual(flair) : null;
+  const { lightweight, enableAnimations, hideAvatars } = useUiVisualMode();
+  const flairVis = !hideAvatars && !lightweight && sizePx >= 28 ? resolveFlairVisual(flair) : null;
   // Unify <=48px CSS avatars onto Discourse's 96px bucket (~3KB, 2.6x Retina) so Feed, Notifications, and Topic floors hit 100% RAM cache!
   const targetBucket = sizePx <= 48 ? 96 : sizePx <= 96 ? 144 : 288;
-  const hasTemplate = Boolean(avatarTemplate && avatarTemplate.trim());
+  const hasTemplate = !hideAvatars && Boolean(avatarTemplate && avatarTemplate.trim());
   const staticAvatarSrc = hasTemplate ? resolveAvatarUrl(avatarTemplate, targetBucket) : "";
   const staticNeedsBridge = needsSameOriginMediaBridge(staticAvatarSrc);
   const bridgedPrimarySrc = useForumImageSrc(staticNeedsBridge ? staticAvatarSrc : null, "");
@@ -809,7 +812,7 @@ export const AvatarWithFlair: React.FC<{
           ? "lindo-avatar-halo lindo-avatar-halo-blue"
           : ""
       : "";
-  const hasAnimCandidate = Boolean(animatedAvatar && animatedAvatar !== avatarTemplate);
+  const hasAnimCandidate = !hideAvatars && Boolean(animatedAvatar && animatedAvatar !== avatarTemplate);
   // CSS frame limits do not throttle GIF/WebP decoders. Preview one avatar
   // on deliberate hover, and stop even when the pointer is parked on it.
   const previewable = enableAnimations && (hasAnimCandidate || Boolean(haloClass));
@@ -881,6 +884,9 @@ export const AvatarWithFlair: React.FC<{
       ref={wrapRef}
       onMouseEnter={previewable ? startPreview : undefined}
       onMouseLeave={previewable ? stopPreview : undefined}
+      onContextMenu={(e) => {
+        openAvatarContextMenu(e, { username, displayName });
+      }}
       className={`lindo-avatar-wrap relative inline-flex shrink-0 ${className}`}
       style={{ width: sizePx, height: sizePx }}
     >

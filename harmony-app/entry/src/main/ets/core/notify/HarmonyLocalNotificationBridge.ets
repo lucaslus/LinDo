@@ -148,6 +148,69 @@ export class HarmonyLocalNotificationBridge {
     }
   }
 
+  static async isOsNotificationEnabled(): Promise<boolean> {
+    try {
+      return await notificationManager.isNotificationEnabled();
+    } catch (_err) {
+      return true;
+    }
+  }
+
+  static requestOrOpenNotificationSettings(): Promise<void> {
+    const ctx: common.UIAbilityContext | null = HarmonyLocalNotificationBridge.abilityContext;
+    if (ctx === null) {
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      try {
+        notificationManager.isNotificationEnabled().then((enabled: boolean) => {
+          if (enabled) {
+            resolve();
+            return;
+          }
+          notificationManager.requestEnableNotification(ctx).then(() => {
+            resolve();
+          }).catch(() => {
+            HarmonyLocalNotificationBridge.openSystemNotificationSettings(ctx);
+            resolve();
+          });
+        }).catch(() => {
+          HarmonyLocalNotificationBridge.openSystemNotificationSettings(ctx);
+          resolve();
+        });
+      } catch (_err) {
+        resolve();
+      }
+    });
+  }
+
+  private static openSystemNotificationSettings(ctx: common.UIAbilityContext): void {
+    const bundleName: string = ctx.abilityInfo !== undefined ? ctx.abilityInfo.bundleName : 'do.linux.lindo';
+    const notifWant: Want = {
+      bundleName: 'com.huawei.hmos.settings',
+      abilityName: 'com.huawei.hmos.settings.MainAbility',
+      uri: 'systemui_notification_settings',
+      parameters: {
+        'pushParams': {
+          'bundleName': bundleName
+        }
+      }
+    };
+    ctx.startAbility(notifWant).catch(() => {
+      const appInfoWant: Want = {
+        bundleName: 'com.huawei.hmos.settings',
+        abilityName: 'com.huawei.hmos.settings.MainAbility',
+        uri: 'application_info_entry',
+        parameters: {
+          'pushParams': bundleName
+        }
+      };
+      ctx.startAbility(appInfoWant).catch(() => {
+        // Ignore if Settings ability route differs on emulator.
+      });
+    });
+  }
+
   static syncBadgeAndClearDelivered(badgeCount: number, clearAll: boolean, clearSlots: string[]): void {
     const safeBadge: number = Math.max(0, Math.floor(badgeCount));
     if (HarmonyLocalNotificationBridge.customBadgeClearHook !== null) {

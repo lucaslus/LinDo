@@ -39,15 +39,6 @@ import {
  *   零 WebView 销毁重建、零双 WebView 分脑；
  * - `"hide"` 或用户点击关闭时原地折叠回隐蔽常驻态。
  */
-const CF_CHALLENGE_INTERACTIVE_DOC_START_JS: string =
-  '(function(){try{if(window.__lindoCfMsgInstalled)return;window.__lindoCfMsgInstalled=true;var sent=false;' +
-  'function notify(){if(!sent){sent=true;try{if(window.LinDoJsBridge&&window.LinDoJsBridge.onCfInteractive)window.LinDoJsBridge.onCfInteractive();}catch(_){}}}' +
-  'window.addEventListener("message",function(e){try{var d=e&&e.data;if(typeof d==="string"){var t=d.trim();' +
-  'if(t==="interactiveBegin"||t==="interactive-begin"||t==="interactiveTimeout"){notify();return;}' +
-  'if(t.charAt(0)==="{"){d=JSON.parse(t);}}' +
-  'if(d&&d.source==="cloudflare-challenge"&&(d.event==="interactiveBegin"||d.event==="interactiveTimeout")){notify();}}' +
-  'catch(_){}},false);}catch(_){}})();';
-
 @Component
 export struct HiddenApiWebHost {
   private controller: webview.WebviewController = new webview.WebviewController();
@@ -163,6 +154,16 @@ export struct HiddenApiWebHost {
     const epoch: number = this.pageEpoch;
     const bridgeManaged: boolean = HarmonyLindoWebViewHost.shared().isRegistered();
     if (bridgeManaged) {
+      if (!HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+        url,
+        retryIndex === 0 && HarmonyLindoWebViewHost.shared().isMainFrameChallengeActive()
+      )) {
+        // Keep `/challenge`, `/login`, `/session/otp`, and HTTP 403/429/503 challenge documents
+        // completely untouched by host JS probes while allowing non-`/challenge` HTTP 200 DOM
+        // retries (retryIndex >= 1) to promote `interactiveRequired` when needed.
+        this.bridge.markOriginLeftValidHost(url);
+        return;
+      }
       // BridgeEngine 统一托管时绝不清空 Turnstile 挑战 DOM，只检测并上报真实挑战/交互态
       try {
         const res: string = await this.controller.runJavaScript(
@@ -493,12 +494,6 @@ export struct HiddenApiWebHost {
             methodList: this.bridge.proxyMethodList,
             controller: this.controller
           })
-          .javaScriptOnDocumentStart([
-            {
-              script: CF_CHALLENGE_INTERACTIVE_DOC_START_JS,
-              scriptRules: ['https://linux.do']
-            }
-          ])
           .onControllerAttached(() => {
             this.bridge.attachController(this.controller);
           })
@@ -589,6 +584,14 @@ export struct HiddenApiWebHost {
             const isValid: boolean = WebBridgeContract.isValidLinuxDoDocumentUrl(url);
             HarmonyLindoWebViewHost.shared().notePageEnd(url, isValid);
             if (!isValid) {
+              return;
+            }
+            if (HarmonyLindoWebViewHost.shared().isRegistered() &&
+              !HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes(
+                url,
+                HarmonyLindoWebViewHost.shared().isMainFrameChallengeActive()
+              )) {
+              this.bridge.markOriginLeftValidHost(url);
               return;
             }
             this.probeOrigin(url);

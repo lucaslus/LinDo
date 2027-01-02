@@ -195,3 +195,91 @@ fun extractPastedLinuxDoTopicLink(rawInput: String): PastedLinuxDoLinkTarget? {
     }
     return null
 }
+
+data class SearchDirectTopicTarget(
+    val target: PastedLinuxDoLinkTarget,
+    val isExplicit: Boolean
+)
+
+private val shortPostIdSearchRegex = Regex("""^/?p/([1-9]\d{0,9})/?$""", RegexOption.IGNORE_CASE)
+private val hashTopicSearchRegex = Regex("""^#([1-9]\d{0,9})(?:/([1-9]\d{0,9}|last)|#post_([1-9]\d{0,9}))?$""", RegexOption.IGNORE_CASE)
+private val tPathTopicSearchRegex = Regex("""^/?t/(?:(?!\d+(?:/|#|$))[^/\s]+/)?([1-9]\d{0,9})(?:/([1-9]\d{0,9}|last))?/?(?:#post_([1-9]\d{0,9}))?$""", RegexOption.IGNORE_CASE)
+private val idWithExplicitAnchorRegex = Regex("""^([1-9]\d{0,9})(?:/(last)|#post_([1-9]\d{0,9}))$""", RegexOption.IGNORE_CASE)
+private val bareNumericTopicOrFloorRegex = Regex("""^([1-9]\d{0,9})(?:/([1-9]\d{0,9}))?$""")
+
+/**
+ * Recognizes direct topic/post targets typed into Global Search:
+ * - Full or scheme-less `linux.do/t/...` & `linux.do/p/...` links (`isExplicit = true`)
+ * - Explicit short syntax `#3374964`, `t/3374964`, `/t/slug/3374964/28`, `3374964/last`, `3374964#post_28`, `p/987654` (`isExplicit = true`)
+ * - Bare numeric Topic ID `3374964` or `3374964/28` (`isExplicit = false`, shows live preview card at #1 while keeping keyword search on Enter)
+ */
+fun extractSearchDirectTopicTarget(rawInput: String): SearchDirectTopicTarget? {
+    extractPastedLinuxDoTopicLink(rawInput)?.let { pasted ->
+        return SearchDirectTopicTarget(target = pasted, isExplicit = true)
+    }
+    val clean = rawInput.trim()
+    if (clean.isEmpty()) return null
+
+    shortPostIdSearchRegex.matchEntire(clean)?.let { m ->
+        val postId = m.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        return SearchDirectTopicTarget(
+            target = PastedLinuxDoLinkTarget.Post(
+                postId = postId,
+                matchedUrl = "https://linux.do/p/$postId"
+            ),
+            isExplicit = true
+        )
+    }
+
+    val explicitMatch = hashTopicSearchRegex.matchEntire(clean)
+        ?: tPathTopicSearchRegex.matchEntire(clean)
+        ?: idWithExplicitAnchorRegex.matchEntire(clean)
+    if (explicitMatch != null) {
+        val topicId = explicitMatch.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val floorRaw = explicitMatch.groupValues.getOrNull(2).orEmpty()
+            .ifEmpty { explicitMatch.groupValues.getOrNull(3).orEmpty() }
+        val postNumber = when {
+            floorRaw.isEmpty() -> null
+            floorRaw.equals("last", ignoreCase = true) -> 999_999
+            else -> floorRaw.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        }
+        val matchedUrl = if (postNumber != null) {
+            val floorSeg = if (postNumber == 999_999) "last" else postNumber.toString()
+            "https://linux.do/t/topic/$topicId/$floorSeg"
+        } else {
+            "https://linux.do/t/topic/$topicId"
+        }
+        return SearchDirectTopicTarget(
+            target = PastedLinuxDoLinkTarget.Topic(
+                topicId = topicId,
+                postNumber = postNumber,
+                matchedUrl = matchedUrl
+            ),
+            isExplicit = true
+        )
+    }
+
+    bareNumericTopicOrFloorRegex.matchEntire(clean)?.let { m ->
+        val topicId = m.groupValues[1].toIntOrNull()?.takeIf { it > 0 } ?: return null
+        val floorRaw = m.groupValues.getOrNull(2).orEmpty()
+        val postNumber = if (floorRaw.isEmpty()) {
+            null
+        } else {
+            floorRaw.toIntOrNull()?.takeIf { it > 0 } ?: return null
+        }
+        val matchedUrl = if (postNumber != null) {
+            "https://linux.do/t/topic/$topicId/$postNumber"
+        } else {
+            "https://linux.do/t/topic/$topicId"
+        }
+        return SearchDirectTopicTarget(
+            target = PastedLinuxDoLinkTarget.Topic(
+                topicId = topicId,
+                postNumber = postNumber,
+                matchedUrl = matchedUrl
+            ),
+            isExplicit = false
+        )
+    }
+    return null
+}

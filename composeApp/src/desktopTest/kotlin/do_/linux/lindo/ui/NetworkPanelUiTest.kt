@@ -79,10 +79,12 @@ class NetworkPanelUiTest {
     }
 
     @Test fun staleResultAfterSwitchIsDiscarded() = runDesktopComposeUiTest(width=360,height=210) {
+        EchRoutingPolicy.selectMode(EchRoutingMode.FORCE_DIRECT)
+        EchRoutingPolicy.publishSnapshot(EchRuntimeSnapshot(supported = true, mode = EchRoutingMode.FORCE_DIRECT))
         val answer = CompletableDeferred<LinuxDoRepository.ForumProbeResult>()
         setContent { NetworkRoutingSetting(true) { answer.await() } }
         onNodeWithText("测试连接").performClick()
-        onNodeWithText("跟随系统网络").performClick()
+        onNodeWithText("代理优先").performClick()
         waitForIdle()
         answer.complete(LinuxDoRepository.ForumProbeResult(200))
         waitForIdle()

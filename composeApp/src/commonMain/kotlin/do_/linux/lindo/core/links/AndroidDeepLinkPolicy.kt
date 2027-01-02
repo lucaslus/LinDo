@@ -75,6 +75,10 @@ object PlatformAndroidSystemSettings {
     var supportsAppLinkDefaultSetting by mutableStateOf(false)
     var isLinuxDoDefaultOpenEnabled by mutableStateOf(false)
     var openAppLinkDefaultSettings: (() -> Unit)? = null
+
+    var supportsNotificationSetting by mutableStateOf(false)
+    var areOsNotificationsEnabled by mutableStateOf(true)
+    var requestOrOpenNotificationSettings: (() -> Unit)? = null
 }
 
 /**

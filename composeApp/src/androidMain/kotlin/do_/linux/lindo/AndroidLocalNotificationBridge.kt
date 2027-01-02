@@ -66,6 +66,77 @@ internal object AndroidLocalNotificationBridge {
         }
     }
 
+    fun areNotificationsEnabled(context: Context): Boolean {
+        if (!NotificationManagerCompat.from(context).areNotificationsEnabled()) return false
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return false
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            val ch = nm?.getNotificationChannel(CHANNEL_ID)
+            if (ch != null && ch.importance == NotificationManager.IMPORTANCE_NONE) {
+                return false
+            }
+        }
+        return true
+    }
+
+    fun requestOrOpenNotificationSettings(activity: ComponentActivity, prefs: SharedPreferences) {
+        if (activity.isFinishing || activity.isDestroyed) return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                activity,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            val askedBefore = prefs.getBoolean(PREF_PERMISSION_ASKED, false)
+            val canPromptRuntime = !granted && (
+                !askedBefore ||
+                    ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.POST_NOTIFICATIONS)
+                )
+            if (canPromptRuntime) {
+                prefs.edit().putBoolean(PREF_PERMISSION_ASKED, true).apply()
+                runCatching {
+                    ActivityCompat.requestPermissions(
+                        activity,
+                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                        REQ_CODE_POST_NOTIFICATIONS
+                    )
+                }
+                return
+            }
+        }
+        ensureChannel(activity.applicationContext)
+        val openedNotifSettings = runCatching {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                    putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, activity.packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(
+                    android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    android.net.Uri.parse("package:${activity.packageName}")
+                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            activity.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!openedNotifSettings) {
+            runCatching {
+                activity.startActivity(
+                    Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:${activity.packageName}")
+                    ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
     fun install(activity: ComponentActivity, prefs: SharedPreferences) {
         val appContext = activity.applicationContext
         activityRef = WeakReference(activity)

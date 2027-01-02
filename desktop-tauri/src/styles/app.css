@@ -2462,20 +2462,54 @@ html.lindo-theme-lightweight .lindo-floor-flash {
   max-height: min(68vh, 560px);
 }
 
-/* Boost 短评内的富文本段落连排显示 */
+/* 常规阅读器与增强阅读器 Boost 短评内的富文本段落连排显示与弱网表情防撑爆约束 (#63) */
+.lindo-boost-html,
+.lindo-enhanced-boost-html {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+
+.lindo-boost-html p,
 .lindo-enhanced-boost-html p {
   margin: 0;
   display: inline;
 }
 
+.lindo-boost-html p + p,
 .lindo-enhanced-boost-html p + p {
   margin-left: 3px;
 }
 
+.lindo-boost-html img.emoji,
 .lindo-enhanced-boost-html img.emoji {
+  display: inline-block;
   width: 14px;
   height: 14px;
+  min-width: 14px;
+  max-width: 14px;
+  min-height: 14px;
+  max-height: 14px;
+  object-fit: contain;
+  overflow: hidden;
   vertical-align: -2px;
+  margin: 0 1px;
+  font-size: 0;
+  color: transparent;
+}
+
+.lindo-boost-html img.emoji[data-lindo-icon-error="1"],
+.lindo-enhanced-boost-html img.emoji[data-lindo-icon-error="1"] {
+  display: none !important;
+}
+
+.lindo-boost-emoji-fallback {
+  display: inline-block;
+  font-size: 13px;
+  line-height: 1;
+  vertical-align: -1px;
+  margin: 0 1px;
 }
 
 /* 投票标题/选项富文本与图片尺寸约束 */

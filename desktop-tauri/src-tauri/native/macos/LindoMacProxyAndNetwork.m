@@ -664,6 +664,8 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
     @autoreleasepool {
         BOOL sysProxy = NO;
         NSString *httpProxy = @"";
+        NSString *pacUrl = @"";
+        NSString *proxyBypass = @"";
         NSDictionary *settings = CFBridgingRelease(CFNetworkCopySystemProxySettings());
         if ([settings isKindOfClass:NSDictionary.class]) {
             BOOL httpEn = [settings[(__bridge NSString *)kCFNetworkProxiesHTTPEnable] boolValue];
@@ -672,17 +674,44 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
             BOOL pacEn = [settings[(__bridge NSString *)kCFNetworkProxiesProxyAutoConfigEnable] boolValue];
             BOOL autoDisc = [settings[(__bridge NSString *)kCFNetworkProxiesProxyAutoDiscoveryEnable] boolValue];
             sysProxy = httpEn || httpsEn || socksEn || pacEn || autoDisc;
-            if (httpEn) {
-                NSString *h = settings[(__bridge NSString *)kCFNetworkProxiesHTTPProxy];
-                NSNumber *p = settings[(__bridge NSString *)kCFNetworkProxiesHTTPPort];
-                if ([h isKindOfClass:NSString.class] && h.length > 0 && p.intValue > 0) {
-                    httpProxy = [NSString stringWithFormat:@"%@:%d", h, p.intValue];
+            NSString *(^formatHostPort)(NSString *, NSString *, id) = ^NSString *(NSString *prefix, NSString *rawHost, id rawPort) {
+                if (![rawHost isKindOfClass:NSString.class] || ![rawPort respondsToSelector:@selector(intValue)]) {
+                    return @"";
                 }
-            } else if (httpsEn) {
-                NSString *h = settings[(__bridge NSString *)kCFNetworkProxiesHTTPSProxy];
-                NSNumber *p = settings[(__bridge NSString *)kCFNetworkProxiesHTTPSPort];
-                if ([h isKindOfClass:NSString.class] && h.length > 0 && p.intValue > 0) {
-                    httpProxy = [NSString stringWithFormat:@"%@:%d", h, p.intValue];
+                NSString *trimmed = [rawHost stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+                int portVal = [rawPort intValue];
+                if (trimmed.length == 0 || portVal <= 0 || portVal > 65535) {
+                    return @"";
+                }
+                BOOL needsBrackets = [trimmed containsString:@":"] && ![trimmed hasPrefix:@"["];
+                NSString *hostPart = needsBrackets ? [NSString stringWithFormat:@"[%@]", trimmed] : trimmed;
+                return [NSString stringWithFormat:@"%@%@:%d", prefix, hostPart, portVal];
+            };
+            if (httpsEn) {
+                httpProxy = formatHostPort(@"", settings[(__bridge NSString *)kCFNetworkProxiesHTTPSProxy], settings[(__bridge NSString *)kCFNetworkProxiesHTTPSPort]);
+            }
+            if (httpProxy.length == 0 && httpEn) {
+                httpProxy = formatHostPort(@"", settings[(__bridge NSString *)kCFNetworkProxiesHTTPProxy], settings[(__bridge NSString *)kCFNetworkProxiesHTTPPort]);
+            }
+            if (httpProxy.length == 0 && socksEn) {
+                httpProxy = formatHostPort(@"socks5://", settings[(__bridge NSString *)kCFNetworkProxiesSOCKSProxy], settings[(__bridge NSString *)kCFNetworkProxiesSOCKSPort]);
+            }
+            if (pacEn) {
+                NSString *pac = settings[(__bridge NSString *)kCFNetworkProxiesProxyAutoConfigURLString];
+                if ([pac isKindOfClass:NSString.class] && pac.length > 0) {
+                    pacUrl = pac;
+                }
+            }
+            NSArray *exceptions = settings[(__bridge NSString *)kCFNetworkProxiesExceptionsList];
+            if ([exceptions isKindOfClass:NSArray.class] && exceptions.count > 0) {
+                NSMutableArray<NSString *> *items = [NSMutableArray arrayWithCapacity:exceptions.count];
+                for (id item in exceptions) {
+                    if ([item isKindOfClass:NSString.class] && [(NSString *)item length] > 0) {
+                        [items addObject:(NSString *)item];
+                    }
+                }
+                if (items.count > 0) {
+                    proxyBypass = [items componentsJoinedByString:@";"];
                 }
             }
         }
@@ -798,6 +827,8 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
         NSDictionary *out = @{
             @"sysProxy": @(sysProxy),
             @"httpProxy": httpProxy,
+            @"pacUrl": pacUrl,
+            @"proxyBypass": proxyBypass,
             @"routeIface": routeIface,
             @"hasTunIface": @(hasTunIface),
             @"physIface": physIface,
@@ -806,10 +837,15 @@ __attribute__((visibility("default"))) void lindo_macos_detect_proxy_json(const 
             @"networkIdentity": identity,
         };
         NSData *jsonData = [NSJSONSerialization dataWithJSONObject:out options:0 error:nil];
-        if (jsonData.length > 0) {
-            size_t copyLen = MIN(jsonData.length, buf_len - 1);
-            memcpy(buf, jsonData.bytes, copyLen);
-            buf[copyLen] = '\0';
+        if (jsonData.length >= buf_len) {
+            NSMutableDictionary *compact = [out mutableCopy];
+            compact[@"proxyBypass"] = @"";
+            compact[@"pacUrl"] = @"";
+            jsonData = [NSJSONSerialization dataWithJSONObject:compact options:0 error:nil];
+        }
+        if (jsonData.length > 0 && jsonData.length < buf_len) {
+            memcpy(buf, jsonData.bytes, jsonData.length);
+            buf[jsonData.length] = '\0';
         }
     }
 }

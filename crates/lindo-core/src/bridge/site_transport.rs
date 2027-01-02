@@ -1173,17 +1173,19 @@ impl BridgeEngine {
         let session_gen = self.session_generation.load(Ordering::Acquire);
         let method_upper = method.to_uppercase();
         let has_host_api_key = self.inner.lock().unwrap().host_user_api_key.is_some();
-        let (is_logged_in, csrf_owner) = {
+        let (is_logged_in, csrf_owner, notifications_enabled) = {
             let st = self.state.lock().unwrap();
             if let Some(expected) = expected_session {
                 expected.check(&st, session_gen)?;
             }
-            match st.current_user.as_ref() {
+            let enabled = st.preferences.enable_message_notifications;
+            let (logged_in, owner) = match st.current_user.as_ref() {
                 Some(u) if !u.username.trim().is_empty() => (true, u.username.to_ascii_lowercase()),
                 Some(_) => (true, "__auth__".to_string()),
                 None if has_host_api_key => (true, "__auth__".to_string()),
                 None => (false, "__anon__".to_string()),
-            }
+            };
+            (logged_in, owner, enabled)
         };
         let mut safe_headers = HashMap::new();
         safe_headers.insert(
@@ -1269,8 +1271,9 @@ impl BridgeEngine {
             if !in_verification {
                 if rt.login_window_open { return Err("正在确认登录账号，请稍后再试".into()); }
                 let wake_for_message_sync = !rt.verifying
-                    && crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync(
+                    && crate::bridge::route_recycle::should_wake_evicted_bridge_for_message_sync_with_pref(
                         is_logged_in,
+                        notifications_enabled,
                         rt.bridge_evicted_idle,
                         crate::ech_desktop::is_host_managed(),
                         crate::bridge::route_recycle::MAIN_WINDOW_ACTIVE.load(Ordering::Acquire),

@@ -143,6 +143,7 @@ internal fun GlobalSearchResultRow(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    onInspectUser: ((String) -> Unit)? = null,
     avatarOverride: (@Composable () -> Unit)? = null,
     blurbOverride: (@Composable () -> Unit)? = null
 ) {
@@ -166,28 +167,43 @@ internal fun GlobalSearchResultRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (avatarOverride != null) {
-                    avatarOverride()
-                } else {
-                    SmartAvatar(
-                        username = item.username.ifBlank { "L" },
-                        avatarTemplate = item.avatarTemplate,
-                        animatedAvatar = null,
-                        primaryGroupName = null,
-                        flair = null,
-                        size = 26.dp,
-                        enableAnimations = false
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                if (item.username.isNotBlank()) {
-                    Text(
-                        text = item.username,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = palette.inkSecondary,
-                        maxLines = 1
-                    )
+                val canInspectAuthor = onInspectUser != null && item.username.isNotBlank()
+                val hideAvatars = CommunityCustomization.preferences.hideAvatars
+                Row(
+                    modifier = if (canInspectAuthor) {
+                        Modifier
+                            .clip(RoundedCornerShape(12.dp))
+                            .pointerHoverIcon(PointerIcon.Hand)
+                            .clickable { onInspectUser?.invoke(item.username) }
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (avatarOverride != null) {
+                        avatarOverride()
+                        Spacer(modifier = Modifier.width(8.dp))
+                    } else if (!hideAvatars) {
+                        SmartAvatar(
+                            username = item.username.ifBlank { "L" },
+                            avatarTemplate = item.avatarTemplate,
+                            animatedAvatar = null,
+                            primaryGroupName = null,
+                            flair = null,
+                            size = 26.dp,
+                            enableAnimations = false
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    if (item.username.isNotBlank()) {
+                        Text(
+                            text = item.username,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = palette.inkSecondary,
+                            maxLines = 1
+                        )
+                    }
                 }
                 val resultMeta = listOfNotNull(
                     item.postNumber.takeIf { it > 1 }?.let { LinDoReaderCopy.FLOOR_LABEL.format(it) },
@@ -342,7 +358,15 @@ internal fun GlobalSearchModalSheet(
     var completedQuery by remember { mutableStateOf(savedState?.takeIf { it.completed }?.effectiveQuery) }
     var skipInitialRestoredFetch by remember { mutableStateOf(savedState?.completed == true) }
     var resolvingDirectLink by remember { mutableStateOf(false) }
-    val recognizedLink = remember(query) { do_.linux.lindo.core.site.extractPastedLinuxDoTopicLink(query) }
+    val recognizedDirectTarget = remember(query, searchScope) {
+        if (searchScope == GlobalSearchScope.ALL) {
+            do_.linux.lindo.core.site.extractSearchDirectTopicTarget(query)
+        } else {
+            null
+        }
+    }
+    val recognizedLink = recognizedDirectTarget?.target
+    val isExplicitDirectLink = recognizedDirectTarget?.isExplicit == true
     val searchScopeCoroutine = rememberCoroutineScope()
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = savedState?.firstVisibleItemIndex ?: 0,
@@ -463,9 +487,13 @@ internal fun GlobalSearchModalSheet(
     ) {
         if (!isManualRetry) {
             if (inputComposing) return
-            val directTarget = do_.linux.lindo.core.site.extractPastedLinuxDoTopicLink(targetQuery)
-            if (directTarget != null) {
-                openDirectLink(directTarget)
+            val directTarget = if (targetScope == GlobalSearchScope.ALL) {
+                do_.linux.lindo.core.site.extractSearchDirectTopicTarget(targetQuery)
+            } else {
+                null
+            }
+            if (directTarget != null && directTarget.isExplicit) {
+                openDirectLink(directTarget.target)
                 return
             }
             val nextEffective = effectiveSubmittedSearchQuery(targetQuery, targetScope)
@@ -857,14 +885,14 @@ internal fun GlobalSearchModalSheet(
                     }
 
                     val canSubmitSearch = !inputComposing && !resolvingDirectLink &&
-                        (recognizedLink != null || effectiveSubmittedSearchQuery(query, searchScope).isNotBlank())
+                        (isExplicitDirectLink || effectiveSubmittedSearchQuery(query, searchScope).isNotBlank())
                     TextButton(
                         enabled = canSubmitSearch,
                         onClick = { performSearch() },
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         Text(
-                            text = if (recognizedLink != null) {
+                            text = if (isExplicitDirectLink) {
                                 if (resolvingDirectLink) "解析中" else "直达"
                             } else {
                                 LinDoCommonCopy.SEARCH.text
@@ -1142,13 +1170,14 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
 
-                // 排序切换栏（仅综合模式显示：相关性 / 最新发帖 / 最多获赞 / 最多浏览）
+                // 排序切换栏（仅综合模式显示：相关性 / 最新发帖 / 最新话题 / 最多获赞 / 最多浏览 / 最近阅读）
                 if (searchScope == GlobalSearchScope.ALL) {
                     val sortOrders = SearchSortOrder.entries
                     LinDoSectionTabs(
                         labels = sortOrders.map { it.labelCopy.text },
                         selectedIndex = sortOrder.ordinal,
-                        fontSize = 13.4.sp
+                        fontSize = 13.4.sp,
+                        spacing = 14.dp
                     ) { idx ->
                         val nextOrd = sortOrders.getOrNull(idx) ?: SearchSortOrder.RELEVANCE
                         if (sortOrder != nextOrd) {
@@ -1166,6 +1195,7 @@ internal fun GlobalSearchModalSheet(
         // and Skiko/Desktop measure never shrinks MutableIntervalList mid-measure (IndexOutOfBoundsException).
         val frozenRecentTerms = RecentSearches.entries(historyOwner).toList()
         val frozenRecognizedLink = recognizedLink
+        val frozenIsExplicitDirectLink = isExplicitDirectLink
         val frozenResolvingDirectLink = resolvingDirectLink
         val frozenQueryBlank = query.isBlank()
         val frozenDraftChanged = draftChanged
@@ -1213,6 +1243,7 @@ internal fun GlobalSearchModalSheet(
                     SearchDirectTopicLinkCard(
                         target = frozenRecognizedLink,
                         resolving = frozenResolvingDirectLink,
+                        onInspectUser = onInspectUser,
                         onClick = { openDirectLink(frozenRecognizedLink) }
                     )
                 }
@@ -1234,7 +1265,7 @@ internal fun GlobalSearchModalSheet(
                     }
                 }
             }
-            if (frozenDraftChanged && frozenRecognizedLink == null) {
+            if (frozenDraftChanged && !frozenIsExplicitDirectLink) {
                 item(key = "search_draft_prompt") { Text("点击搜索或按回车查看结果", Modifier.padding(16.dp), color = palette.inkSecondary, fontSize = 13.sp) }
                 return@LazyColumn
             }
@@ -1566,6 +1597,7 @@ internal fun GlobalSearchModalSheet(
                     GlobalSearchResultRow(
                         item = item,
                         opened = opened,
+                        onInspectUser = onInspectUser,
                         onClick = {
                             openedResults = openedResults + resultKey
                             onSelectResult(item.topicId, item.title, item.postNumber)

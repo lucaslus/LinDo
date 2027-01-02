@@ -55,6 +55,7 @@ import { recordApp, type CommunityRoute } from "./lib/communityTools";
 import { useDirectChatUnread } from "./lib/chatUnread";
 import { OpenTopicBar } from "./components/OpenTopicBar";
 import { WindowsWindowControls } from "./components/WindowsWindowControls";
+import { AvatarContextMenuProvider } from "./features/pc-only/avatarContextMenu";
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
@@ -87,7 +88,7 @@ import type {
   UserPreferences,
 } from "./lib/types";
 import { addAccountWebLoginInRust, clearExpiredNoticeInRust, currentRecoveryEpoch, extractTauriErrorMessage, logoutAccount, markManualRetryIntent, removeSavedAccountInRust, setApiDarkTheme, siteVerify, SiteError, serverRetryDeadline, type InteractiveVerifyOptions, startBrowserOneClickAuth, switchSavedAccount, triggerInteractiveVerifyOnce } from "./lib/session/desktopSessionContext";
-import { clearTopicDetailCache, fetchSiteCategories, getCachedCategories, getCachedTopicDetail, putCachedTopicDetail, recordLocalTopicVisit } from "./lib/cache/topicDetailCache";
+import { clearTopicDetailCache, fetchSiteCategories, getCachedCategories, getCachedTopicDetail, pruneTopicDetailCacheForBackground, putCachedTopicDetail, recordLocalTopicVisit } from "./lib/cache/topicDetailCache";
 import { bootstrapApp, checkBetaAppUpdateInRust, deleteLocalDraftInRust, downloadAndInstallUpdateInRust, downloadAndOpenSiteAttachment, fetchPinnedTopicOpMetadata, isSiteAttachmentUrl, MAX_PINNED_TOPICS, normalizePinnedTopicList, openInAppForumPanel, recordReadFloorInRust, savePinnedTopicsInRust, savePreferencesToRust, setDesktopAppIcon, setChatBadgeInRust, setUnreadBadgeInRust } from "./lib/bootstrap";
 import { deleteCloudDraft } from "./lib/drafts/api";
 import { desktopScreenTrack, flushTopicTimingsNow, pauseAndDropPendingTimings, resumeTimingsAfterVerify } from "./lib/timings/api";
@@ -168,6 +169,7 @@ import { NetworkRoutingSetting, VisualStyleChoices } from "./screens/SettingsScr
 interface OpenTopicView {
   detail: TopicDetailModel;
   onlyOp: boolean;
+  onlyMe?: boolean;
   summaryFilter: boolean;
   scrollTop?: number;
 }
@@ -293,6 +295,7 @@ export const App: React.FC = () => {
   baselineMaxTopicIdRef.current = baselineMaxTopicId;
   const [feedPage, setFeedPage] = useState(0);
   const [hasMoreTopics, setHasMoreTopics] = useState(true);
+  const [mutedCategoryNewFallback, setMutedCategoryNewFallback] = useState(false);
   const [feedLoading, setFeedLoading] = useState(false);
   const [loadingMoreTopics, setLoadingMoreTopics] = useState(false);
   const manualVerifyInFlight = useRef(false);
@@ -398,6 +401,7 @@ export const App: React.FC = () => {
   const [targetInlineReply, setTargetInlineReply] = useState<InlineReplyJumpTarget | null>(null);
   const inlineReplyJumpSeqRef = useRef(0);
   const [onlyOpFilter, setOnlyOpFilter] = useState(false);
+  const [onlyMeFilter, setOnlyMeFilter] = useState(false);
   const [summaryFilter, setSummaryFilter] = useState(false);
   const [homeReaderHistory, setHomeReaderHistory] = useState<
     Array<{ summary: TopicSummary; floor: number; scrollTop?: number }>
@@ -418,6 +422,7 @@ export const App: React.FC = () => {
   const [msgTargetFloorFocusFooter, setMsgTargetFloorFocusFooter] = useState(false);
   const [msgTargetInlineReply, setMsgTargetInlineReply] = useState<InlineReplyJumpTarget | null>(null);
   const [msgOnlyOp, setMsgOnlyOp] = useState(false);
+  const [msgOnlyMe, setMsgOnlyMe] = useState(false);
   const [msgSummaryFilter, setMsgSummaryFilter] = useState(false);
   const [msgReaderHistory, setMsgReaderHistory] = useState<
     Array<{ summary: TopicSummary; floor: number; scrollTop?: number }>
@@ -831,7 +836,7 @@ export const App: React.FC = () => {
       chatUnread: chatUnreadCount,
       appInForeground: isWindowActive(),
       activeSurface,
-      enabled: true,
+      enabled: preferences.enableMessageNotifications !== false,
       forumReady: homeReady,
       chatReady: chatList.ready,
       latestNotificationId: latestNotif?.id ?? 0,
@@ -847,6 +852,7 @@ export const App: React.FC = () => {
     notifications,
     privateMessages,
     chatUnreadCount,
+    preferences.enableMessageNotifications,
     chatList.ready,
     uiSignals.notifRefreshSeq,
     pushNotifSeq,
@@ -968,6 +974,7 @@ export const App: React.FC = () => {
   const viewingMessage = isWideLayout && currentTab === "MESSAGES" && !viewingChat;
   const visibleDetail = viewingMessage ? msgDetail : activeDetail;
   const visibleOnlyOp = viewingMessage ? msgOnlyOp : onlyOpFilter;
+  const visibleOnlyMe = viewingMessage ? msgOnlyMe : onlyMeFilter;
   const visibleFilteredSummary = viewingMessage ? msgSummaryFilter : summaryFilter;
   const visibleBusy = viewingMessage ? msgFilterLoading : readerFilterLoading;
   const visibleError = viewingMessage ? msgReaderError : readerError;
@@ -978,7 +985,7 @@ export const App: React.FC = () => {
     } else if (visibleDetail?.id === visibleTopic.id && !visibleBusy && visibleDetail.posts.length) {
       const scrollTop = tabViews.get(visibleDetail.id)?.scrollTop;
       tabViews.delete(visibleDetail.id);
-      tabViews.set(visibleDetail.id, { detail: visibleDetail, onlyOp: visibleOnlyOp, summaryFilter: visibleFilteredSummary, scrollTop });
+      tabViews.set(visibleDetail.id, { detail: visibleDetail, onlyOp: visibleOnlyOp, onlyMe: visibleOnlyMe, summaryFilter: visibleFilteredSummary, scrollTop });
       // Bound retained full TopicDetailModel snapshots in open-tab cache to cap heap growth.
       while (tabViews.size > 12) {
         const oldestTabId = tabViews.keys().next().value;
@@ -986,7 +993,20 @@ export const App: React.FC = () => {
         tabViews.delete(oldestTabId);
       }
     }
-  }, [preferences.keepOpenTopics, tabViews, visibleTopic?.id, visibleDetail, visibleError, visibleBusy, visibleOnlyOp, visibleFilteredSummary]);
+  }, [preferences.keepOpenTopics, tabViews, visibleTopic?.id, visibleDetail, visibleError, visibleBusy, visibleOnlyOp, visibleOnlyMe, visibleFilteredSummary]);
+
+  useEffect(() => {
+    const onVisibilityOrFocus = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        const keepIds: number[] = [];
+        if (activeSummaryRef.current?.id) keepIds.push(activeSummaryRef.current.id);
+        if (msgSummaryRef.current?.id) keepIds.push(msgSummaryRef.current.id);
+        pruneTopicDetailCacheForBackground(keepIds);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibilityOrFocus);
+    return () => document.removeEventListener("visibilitychange", onVisibilityOrFocus);
+  }, []);
   useEffect(() => {
     if (visibleTopic) {
       lastOpenTopic.current = visibleTopic;
@@ -1038,9 +1058,19 @@ export const App: React.FC = () => {
         preferences.themeStyle,
         false,
         preferences.enableAnimations,
-        isDark
+        isDark,
+        {
+          hideAvatars: preferences.hideAvatars === true,
+          focusScrollAutoHide: preferences.focusScrollAutoHide === true,
+        }
       ),
-    [preferences.themeStyle, preferences.enableAnimations, isDark]
+    [
+      preferences.themeStyle,
+      preferences.enableAnimations,
+      isDark,
+      preferences.hideAvatars,
+      preferences.focusScrollAutoHide,
+    ]
   );
   const effectiveAnimations = uiVisualMode.enableAnimations;
   enableAnimationsRef.current = effectiveAnimations;
@@ -1481,6 +1511,9 @@ export const App: React.FC = () => {
         setTopics(res.topics);
         setFeedPage(0);
         setHasMoreTopics(res.hasMore);
+        setMutedCategoryNewFallback(
+          Boolean(!activeCustomRange && "mutedCategoryNewFallback" in res && res.mutedCategoryNewFallback)
+        );
         lastFeedSyncedAtRef.current = Date.now();
         feedPollSchedule.current.failures = 0;
         feedPollSchedule.current.retryAt = 0;
@@ -1593,6 +1626,7 @@ export const App: React.FC = () => {
         floor?: number | null;
         highlightFloor?: boolean;
         onlyOp?: boolean;
+        onlyMe?: boolean;
         summary?: boolean;
         forceRefresh?: boolean;
         inPlace?: boolean;
@@ -1628,6 +1662,7 @@ export const App: React.FC = () => {
         !opts?.filterSwitch &&
         opts?.floor == null &&
         opts?.onlyOp == null &&
+        opts?.onlyMe == null &&
         opts?.summary == null &&
         isWideLayout &&
         readingForum &&
@@ -1700,8 +1735,9 @@ export const App: React.FC = () => {
       verificationBlocked.current.reader = false;
       const seq = ++topicReqSeqRef.current;
       const savedView = opts?.resumeTab && opts.floor == null && !opts.focusFooter ? tabViews.get(topic.id) : undefined;
-      const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
-      const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
+      const nextOnlyMe = savedView?.onlyMe ?? opts?.onlyMe ?? false;
+      const nextOnlyOp = !nextOnlyMe && (savedView?.onlyOp ?? opts?.onlyOp ?? false);
+      const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && !nextOnlyMe && Boolean(opts?.summary));
       const remembered = positions.get(topic.id);
       const serverLastRead = Math.max(topic.lastReadPostNumber ?? 0, readFloors[String(topic.id)] ?? 0);
       const desiredFloor = chooseResumeFloor(
@@ -1726,6 +1762,7 @@ export const App: React.FC = () => {
         curDetail.posts.length > 0
       );
       const prevOnlyOp = onlyOpFilter;
+      const prevOnlyMe = onlyMeFilter;
       const prevSummary = summaryFilter;
       const prevPostsCount = curDetail?.postsCount ?? topic.postsCount ?? 0;
       const shouldTrack = isAuthorized && !isInPlace && !isFilterSwitch && opts?.trackVisit !== false;
@@ -1733,6 +1770,7 @@ export const App: React.FC = () => {
         (!opts?.forceRefresh || isFilterSwitch) &&
         !isInPlace &&
         !nextOnlyOp &&
+        !nextOnlyMe &&
         !nextSummary;
       const cached = canHitCache ? getCachedTopicDetail(topic.id) : null;
       const instantCached = !desiredFloor || desiredFloor <= 1 ||
@@ -1742,6 +1780,7 @@ export const App: React.FC = () => {
       if (isFilterSwitch) {
         setTargetInlineReply(null);
         setOnlyOpFilter(nextOnlyOp);
+        setOnlyMeFilter(nextOnlyMe);
         setSummaryFilter(nextSummary);
         setReaderError(null);
         setReaderErrorIsChallenge429(false);
@@ -1784,6 +1823,7 @@ export const App: React.FC = () => {
         setTargetInlineReply(null);
         setActiveSummary(topic);
         setOnlyOpFilter(nextOnlyOp);
+        setOnlyMeFilter(nextOnlyMe);
         setSummaryFilter(nextSummary);
         setTargetFloor(desiredFloor);
         setTargetFloorHighlight(
@@ -1860,7 +1900,7 @@ export const App: React.FC = () => {
         const fetchTargetFloor = isFilterSwitch
           ? null
           : isInPlace
-            ? desiredFloor && desiredFloor > 12 && !nextOnlyOp && !nextSummary
+            ? desiredFloor && desiredFloor > 12 && !nextOnlyOp && !nextOnlyMe && !nextSummary
               ? desiredFloor
               : null
             : desiredFloor;
@@ -1870,7 +1910,11 @@ export const App: React.FC = () => {
             : topic.originalPoster.username;
         const detail = await fetchTopicDetail(topic.id, {
           targetPostNumber: fetchTargetFloor,
-          onlyOpUsername: nextOnlyOp ? effectiveOpUsername : null,
+          onlyOpUsername: nextOnlyMe
+            ? (currentUser?.username || null)
+            : nextOnlyOp
+              ? effectiveOpUsername
+              : null,
           filterSummary: nextSummary,
           trackVisit: shouldTrack,
           forceRefresh: opts?.forceRefresh || isInPlace || isFilterSwitch,
@@ -1901,7 +1945,7 @@ export const App: React.FC = () => {
         if (isInPlace) {
           setReaderError(null);
           setReaderErrorIsChallenge429(false);
-          setActiveDetail((prev) => mergeTopicDetailInPlace(prev, detail, nextOnlyOp));
+          setActiveDetail((prev) => mergeTopicDetailInPlace(prev, detail, nextOnlyOp || nextOnlyMe));
           setTopics((prev) =>
             prev.map((t) =>
               t.id === detail.id
@@ -1960,6 +2004,7 @@ export const App: React.FC = () => {
         const msg = err?.message || (isInPlace || isFilterSwitch ? "切换筛选失败，请稍后重试" : "帖子加载失败，请重试");
         if (isFilterSwitch) {
           setOnlyOpFilter(prevOnlyOp);
+          setOnlyMeFilter(prevOnlyMe);
           setSummaryFilter(prevSummary);
           setGlobalNotice(msg);
           return { error: msg };
@@ -1993,6 +2038,8 @@ export const App: React.FC = () => {
       isWideLayout,
       readerError,
       onlyOpFilter,
+      onlyMeFilter,
+      currentUser?.username,
       summaryFilter,
       triggerPaneAnim,
     ]
@@ -2005,6 +2052,7 @@ export const App: React.FC = () => {
         floor?: number | null;
         highlightFloor?: boolean;
         onlyOp?: boolean;
+        onlyMe?: boolean;
         summary?: boolean;
         forceRefresh?: boolean;
         inPlace?: boolean;
@@ -2029,6 +2077,7 @@ export const App: React.FC = () => {
         !opts?.filterSwitch &&
         opts?.floor == null &&
         opts?.onlyOp == null &&
+        opts?.onlyMe == null &&
         opts?.summary == null &&
         isWideLayout &&
         currentTab === "MESSAGES" &&
@@ -2063,8 +2112,9 @@ export const App: React.FC = () => {
       verificationBlocked.current.message = false;
       const seq = ++msgReqSeqRef.current;
       const savedView = opts?.resumeTab && opts.floor == null && !opts.focusFooter ? tabViews.get(topic.id) : undefined;
-      const nextOnlyOp = savedView?.onlyOp ?? opts?.onlyOp ?? false;
-      const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && Boolean(opts?.summary));
+      const nextOnlyMe = savedView?.onlyMe ?? opts?.onlyMe ?? false;
+      const nextOnlyOp = !nextOnlyMe && (savedView?.onlyOp ?? opts?.onlyOp ?? false);
+      const nextSummary = savedView?.summaryFilter ?? (!nextOnlyOp && !nextOnlyMe && Boolean(opts?.summary));
       const remembered = positions.get(topic.id);
       const serverLastRead = Math.max(topic.lastReadPostNumber ?? 0, readFloors[String(topic.id)] ?? 0);
       const desiredFloor = chooseResumeFloor(
@@ -2089,17 +2139,19 @@ export const App: React.FC = () => {
         curMsgDetail.posts.length > 0
       );
       const prevMsgOnlyOp = msgOnlyOp;
+      const prevMsgOnlyMe = msgOnlyMe;
       const prevMsgSummary = msgSummaryFilter;
       const prevPostsCount = curMsgDetail?.postsCount ?? topic.postsCount ?? 0;
 
       if (isFilterSwitch) {
         setMsgTargetInlineReply(null);
         setMsgOnlyOp(nextOnlyOp);
+        setMsgOnlyMe(nextOnlyMe);
         setMsgSummaryFilter(nextSummary);
         setMsgReaderError(null);
         setMsgReaderErrorIsChallenge429(false);
         const instantCached =
-          !nextOnlyOp && !nextSummary ? getCachedTopicDetail(topic.id) : null;
+          !nextOnlyOp && !nextOnlyMe && !nextSummary ? getCachedTopicDetail(topic.id) : null;
         if (instantCached) {
           setMsgFilterLoading(false);
           setMsgDetail((prev) => applyTopicFilterResult(prev, instantCached));
@@ -2112,6 +2164,7 @@ export const App: React.FC = () => {
         setMsgTargetInlineReply(null);
         setMsgSummary(topic);
         setMsgOnlyOp(nextOnlyOp);
+        setMsgOnlyMe(nextOnlyMe);
         setMsgSummaryFilter(nextSummary);
         setMsgTargetFloor(desiredFloor);
         setMsgTargetFloorHighlight(
@@ -2155,7 +2208,7 @@ export const App: React.FC = () => {
         const fetchTargetFloor = isFilterSwitch
           ? null
           : isInPlace
-            ? desiredFloor && desiredFloor > 12 && !nextOnlyOp && !nextSummary
+            ? desiredFloor && desiredFloor > 12 && !nextOnlyOp && !nextOnlyMe && !nextSummary
               ? desiredFloor
               : null
             : desiredFloor;
@@ -2165,7 +2218,11 @@ export const App: React.FC = () => {
             : topic.originalPoster.username;
         const detail = await fetchTopicDetail(topic.id, {
           targetPostNumber: fetchTargetFloor,
-          onlyOpUsername: nextOnlyOp ? effectiveOpUsername : null,
+          onlyOpUsername: nextOnlyMe
+            ? (currentUser?.username || null)
+            : nextOnlyOp
+              ? effectiveOpUsername
+              : null,
           filterSummary: nextSummary,
           trackVisit: !isInPlace && !isFilterSwitch,
           forceRefresh: opts?.forceRefresh || isInPlace || isFilterSwitch,
@@ -2196,7 +2253,7 @@ export const App: React.FC = () => {
         if (isInPlace) {
           setMsgReaderError(null);
           setMsgReaderErrorIsChallenge429(false);
-          setMsgDetail((prev) => mergeTopicDetailInPlace(prev, detail, nextOnlyOp));
+          setMsgDetail((prev) => mergeTopicDetailInPlace(prev, detail, nextOnlyOp || nextOnlyMe));
           return { addedReplies: Math.max(0, detail.postsCount - prevPostsCount) };
         }
         setMsgDetail(detail);
@@ -2206,6 +2263,7 @@ export const App: React.FC = () => {
         const msg = err?.message || (isInPlace || isFilterSwitch ? "切换筛选失败，请稍后重试" : "消息内容加载失败，请重试");
         if (isFilterSwitch) {
           setMsgOnlyOp(prevMsgOnlyOp);
+          setMsgOnlyMe(prevMsgOnlyMe);
           setMsgSummaryFilter(prevMsgSummary);
           setGlobalNotice(msg);
           return { error: msg };
@@ -2224,7 +2282,7 @@ export const App: React.FC = () => {
         }
       }
     },
-    [preferences.keepOpenTopics, tabViews, positions, msgDetail?.id, msgSummary?.id, currentTab, isWideLayout, msgReaderError, msgOnlyOp, msgSummaryFilter, triggerPaneAnim]
+    [preferences.keepOpenTopics, tabViews, positions, msgDetail?.id, msgSummary?.id, currentTab, isWideLayout, msgReaderError, msgOnlyOp, msgOnlyMe, currentUser?.username, msgSummaryFilter, triggerPaneAnim]
   );
 
   const makeSummaryById = useCallback(
@@ -2742,10 +2800,36 @@ export const App: React.FC = () => {
 
   const updateHomeReaderDetail = useCallback(
     (updater: (prev: TopicDetailModel) => TopicDetailModel) => {
-      setActiveDetail((prev) => (prev && prev.id === activeSummaryRef.current?.id ? updater(prev) : prev));
+      setActiveDetail((prev) => {
+        if (!prev || prev.id !== activeSummaryRef.current?.id) return prev;
+        return updater(prev);
+      });
     },
     []
   );
+
+  // Live-sync reader bookmark toggle across both narrow and wide 2-pane split layouts into feed rows, activeSummary, and cached detail.
+  useEffect(() => {
+    if (!activeDetail) return;
+    const { id, bookmarked } = activeDetail;
+    setTopics((prev) => {
+      let changed = false;
+      const next = prev.map((t) => {
+        if (t.id !== id || Boolean(t.bookmarked) === Boolean(bookmarked)) return t;
+        changed = true;
+        return { ...t, bookmarked };
+      });
+      return changed ? next : prev;
+    });
+    setActiveSummary((prev) =>
+      prev && prev.id === id && Boolean(prev.bookmarked) !== Boolean(bookmarked)
+        ? { ...prev, bookmarked }
+        : prev
+    );
+    if (!onlyOpFilter && !onlyMeFilter && !summaryFilter) {
+      putCachedTopicDetail(activeDetail);
+    }
+  }, [activeDetail?.id, activeDetail?.bookmarked, onlyOpFilter, onlyMeFilter, summaryFilter]);
 
   const removePostFromActiveReader = useCallback((postId: number, fallbackParentFloor?: number) => {
     const updater = (prev: TopicDetailModel | null) => {
@@ -2834,7 +2918,7 @@ export const App: React.FC = () => {
     if ((readingForum || narrowReaderOverlay) && readerVisible &&
         blocked.reader && activeSummary && readerError && !readerLoading) {
       const epoch = currentRecoveryEpoch();
-      await openTopic(activeSummary, { floor: targetFloor, inPlace: true, onlyOp: onlyOpFilter, summary: summaryFilter, forceRefresh: true, trackVisit: false });
+      await openTopic(activeSummary, { floor: targetFloor, inPlace: true, onlyOp: onlyOpFilter, onlyMe: onlyMeFilter, summary: summaryFilter, forceRefresh: true, trackVisit: false });
       // Do not release a second blocked read until the visible reader has finished.
       if (epoch !== currentRecoveryEpoch() || blocked !== verificationBlocked.current || blocked.reader) return;
     }
@@ -2846,7 +2930,7 @@ export const App: React.FC = () => {
       if (blocked.more === "blocked") blocked.more = "ready";
     }
     if (!viewingChat && isWideLayout && currentTab === "MESSAGES" && blocked.message && msgSummary && msgReaderError && !msgReaderLoading) {
-      await openMessageTopic(msgSummary, { floor: msgTargetFloor, inPlace: true, onlyOp: msgOnlyOp, summary: msgSummaryFilter, forceRefresh: true });
+      await openMessageTopic(msgSummary, { floor: msgTargetFloor, inPlace: true, onlyOp: msgOnlyOp, onlyMe: msgOnlyMe, summary: msgSummaryFilter, forceRefresh: true });
       return;
     }
     if (currentTab === "HOME" && homeFeedVisible) await retryVerifiedHomeFeed();
@@ -3233,7 +3317,9 @@ export const App: React.FC = () => {
     async (opts?: { minIntervalMs?: number; force?: boolean; allowHidden?: boolean }) => {
       const owner = messageSyncOwner.current;
       if (!owner || !inMainApp || !feedPollCtxRef.current.isAuthorized) return;
-      if (!opts?.allowHidden && typeof document !== "undefined" && document.hidden) return;
+      const isHiddenDoc = typeof document !== "undefined" && document.hidden;
+      if (isHiddenDoc && preferencesRef.current.enableMessageNotifications === false) return;
+      if (!opts?.allowHidden && isHiddenDoc) return;
       if (unreadSyncInFlightRef.current) {
         if (opts?.force) {
           pendingForcedUnreadSyncRef.current = true;
@@ -4616,6 +4702,7 @@ export const App: React.FC = () => {
   const activeRightNonce = currentTab === "MESSAGES" ? uiSignals.msgJumpSeq : uiSignals.targetJumpSeq;
   const activeRightInlineReply = currentTab === "MESSAGES" ? msgTargetInlineReply : targetInlineReply;
   const activeRightOnlyOp = currentTab === "MESSAGES" ? msgOnlyOp : onlyOpFilter;
+  const activeRightOnlyMe = currentTab === "MESSAGES" ? msgOnlyMe : onlyMeFilter;
 
   const openCommunityWeb = (url: string) => {
     recordApp(communityOwner, url);
@@ -4771,10 +4858,10 @@ export const App: React.FC = () => {
               return;
             }
 
-            // REPLY: if ONLY_OP / SUMMARY filter is active, switch cleanly back to ALL targeting the new reply
+            // REPLY: if ONLY_OP / ONLY_ME / SUMMARY filter is active, switch cleanly back to ALL targeting the new reply
             const wasFiltered = isMsgReader
-              ? msgOnlyOp || msgSummaryFilter
-              : onlyOpFilter || summaryFilter;
+              ? msgOnlyOp || msgOnlyMe || msgSummaryFilter
+              : onlyOpFilter || onlyMeFilter || summaryFilter;
             if (wasFiltered) {
               const targetSummary = isMsgReader ? msgSummary : activeSummary;
               if (targetSummary) {
@@ -4784,6 +4871,7 @@ export const App: React.FC = () => {
                     floor: post.postNumber,
                     highlightFloor: true,
                     onlyOp: false,
+                    onlyMe: false,
                     summary: false,
                     forceRefresh: true,
                   });
@@ -4793,6 +4881,7 @@ export const App: React.FC = () => {
                     floor: post.postNumber,
                     highlightFloor: true,
                     onlyOp: false,
+                    onlyMe: false,
                     summary: false,
                     forceRefresh: true,
                     trackVisit: false,
@@ -4902,6 +4991,7 @@ export const App: React.FC = () => {
               floor: fallbackFloor,
               highlightFloor: true,
               onlyOp: false,
+              onlyMe: false,
               summary: false,
               forceRefresh: true,
             });
@@ -4912,6 +5002,7 @@ export const App: React.FC = () => {
               floor: fallbackFloor,
               highlightFloor: true,
               onlyOp: false,
+              onlyMe: false,
               summary: false,
               forceRefresh: true,
               trackVisit: false,
@@ -4967,6 +5058,7 @@ export const App: React.FC = () => {
   return (
     <UiVisualModeProvider value={uiVisualMode}>
     <DesktopAppIconProvider value={normalizeDesktopAppIcon(preferences.appIcon)}>
+    <AvatarContextMenuProvider onNotify={(msg) => setGlobalNotice(msg)}>
     <WindowsWindowControls enabled={platform === "windows"} />
     <div
       className="relative flex h-screen w-screen overflow-hidden"
@@ -5539,6 +5631,7 @@ export const App: React.FC = () => {
                       isLoading={feedLoading}
                       isLoadingMore={loadingMoreTopics}
                       hasMore={hasMoreTopics}
+                      mutedCategoryNewFallback={mutedCategoryNewFallback}
                       errorMessage={feedError}
                       errorIsChallenge429={feedErrorIsChallenge429}
                       retryAt={feedRetryAt}
@@ -5547,8 +5640,13 @@ export const App: React.FC = () => {
                       loadMoreRetryAt={loadMoreRetryAt}
                       cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
                       isCompact={preferences.compactFeed}
+                      showExactPostTime={preferences.showExactPostTime === true}
+                      showFeedCreatedTime={preferences.showFeedCreatedTime === true}
+                      showFeedBookmarkBadge={preferences.showFeedBookmarkBadge === true}
+                      showFeedTopicExcerpt={preferences.showFeedTopicExcerpt === true}
                       defaultSearchExpanded={preferences.defaultSearchExpanded}
                       readFloors={readFloors}
+                      onInspectUser={handleInspectUser}
                       onSelectSort={handleSelectSort}
                       onSelectTopPeriod={handleSelectTopPeriod}
                       onSelectCategory={handleSelectHomeCategory}
@@ -5749,6 +5847,7 @@ export const App: React.FC = () => {
                       targetJumpNonce={activeRightNonce}
                       targetInlineReply={activeRightInlineReply}
                       onlyOpFilter={activeRightOnlyOp}
+                      onlyMeFilter={activeRightOnlyMe}
                       summaryFilter={
                         currentTab === "MESSAGES" ? msgSummaryFilter : summaryFilter
                       }
@@ -5794,6 +5893,7 @@ export const App: React.FC = () => {
                           return openMessageTopic(msgSummary, {
                             floor: opts?.currentFloor ?? msgTargetFloor,
                             onlyOp: msgOnlyOp,
+                            onlyMe: msgOnlyMe,
                             summary: msgSummaryFilter,
                             forceRefresh: true,
                             inPlace: useInPlace,
@@ -5802,6 +5902,7 @@ export const App: React.FC = () => {
                           return openTopic(activeSummary, {
                             floor: opts?.currentFloor ?? targetFloor,
                             onlyOp: onlyOpFilter,
+                            onlyMe: onlyMeFilter,
                             summary: summaryFilter,
                             forceRefresh: true,
                             inPlace: useInPlace,
@@ -5812,12 +5913,35 @@ export const App: React.FC = () => {
                         if (currentTab === "MESSAGES" && msgSummary) {
                           openMessageTopic(msgSummary, {
                             onlyOp: !msgOnlyOp,
+                            onlyMe: false,
                             summary: false,
                             filterSwitch: true,
                           });
                         } else if (activeSummary) {
                           openTopic(activeSummary, {
                             onlyOp: !onlyOpFilter,
+                            onlyMe: false,
+                            summary: false,
+                            filterSwitch: true,
+                          });
+                        }
+                      }}
+                      onToggleOnlyMe={() => {
+                        if (!isAuthorized) {
+                          requestGuestLogin("登录后筛选只看自己", "查看你在当前话题下的全部发言");
+                          return;
+                        }
+                        if (currentTab === "MESSAGES" && msgSummary) {
+                          openMessageTopic(msgSummary, {
+                            onlyOp: false,
+                            onlyMe: !msgOnlyMe,
+                            summary: false,
+                            filterSwitch: true,
+                          });
+                        } else if (activeSummary) {
+                          openTopic(activeSummary, {
+                            onlyOp: false,
+                            onlyMe: !onlyMeFilter,
                             summary: false,
                             filterSwitch: true,
                           });
@@ -5827,12 +5951,14 @@ export const App: React.FC = () => {
                         if (currentTab === "MESSAGES" && msgSummary) {
                           openMessageTopic(msgSummary, {
                             onlyOp: false,
+                            onlyMe: false,
                             summary: !msgSummaryFilter,
                             filterSwitch: true,
                           });
                         } else if (activeSummary) {
                           openTopic(activeSummary, {
                             onlyOp: false,
+                            onlyMe: false,
                             summary: !summaryFilter,
                             filterSwitch: true,
                           });
@@ -6005,6 +6131,7 @@ export const App: React.FC = () => {
                 isLoading={feedLoading}
                 isLoadingMore={loadingMoreTopics}
                 hasMore={hasMoreTopics}
+                mutedCategoryNewFallback={mutedCategoryNewFallback}
                 errorMessage={feedError}
                 networkSettings={<NetworkRoutingSetting mode={preferences.echRoutingMode}
                   onSelect={(echRoutingMode) => updatePreferences({ ...preferences, echRoutingMode })} />}
@@ -6017,8 +6144,13 @@ export const App: React.FC = () => {
                 loadMoreRetryAt={loadMoreRetryAt}
                 cfAttentionNeeded={cfAttentionNeeded && !cfAttentionDismissed}
                 isCompact={preferences.compactFeed}
+                showExactPostTime={preferences.showExactPostTime === true}
+                showFeedCreatedTime={preferences.showFeedCreatedTime === true}
+                showFeedBookmarkBadge={preferences.showFeedBookmarkBadge === true}
+                showFeedTopicExcerpt={preferences.showFeedTopicExcerpt === true}
                 defaultSearchExpanded={preferences.defaultSearchExpanded}
                 readFloors={readFloors}
+                onInspectUser={handleInspectUser}
                 onSelectSort={handleSelectSort}
                 onSelectTopPeriod={handleSelectTopPeriod}
                 onSelectCategory={handleSelectHomeCategory}
@@ -6117,6 +6249,7 @@ export const App: React.FC = () => {
                   targetJumpNonce={uiSignals.targetJumpSeq}
                   targetInlineReply={targetInlineReply}
                   onlyOpFilter={onlyOpFilter}
+                  onlyMeFilter={onlyMeFilter}
                   summaryFilter={summaryFilter}
                   isAuthorized={isAuthorized}
                   currentUser={currentUser}
@@ -6139,6 +6272,7 @@ export const App: React.FC = () => {
                     return openTopic(activeSummary, {
                       floor: opts?.currentFloor ?? targetFloor,
                       onlyOp: onlyOpFilter,
+                      onlyMe: onlyMeFilter,
                       summary: summaryFilter,
                       forceRefresh: true,
                       inPlace: opts?.inPlace ?? true,
@@ -6147,13 +6281,27 @@ export const App: React.FC = () => {
                   onToggleOnlyOp={() =>
                     openTopic(activeSummary, {
                       onlyOp: !onlyOpFilter,
+                      onlyMe: false,
                       summary: false,
                       filterSwitch: true,
                     })
                   }
+                  onToggleOnlyMe={() => {
+                    if (!isAuthorized) {
+                      requestGuestLogin("登录后筛选只看自己", "查看你在当前话题下的全部发言");
+                      return;
+                    }
+                    openTopic(activeSummary, {
+                      onlyOp: false,
+                      onlyMe: !onlyMeFilter,
+                      summary: false,
+                      filterSwitch: true,
+                    });
+                  }}
                   onToggleSummaryFilter={() =>
                     openTopic(activeSummary, {
                       onlyOp: false,
+                      onlyMe: false,
                       summary: !summaryFilter,
                       filterSwitch: true,
                     })
@@ -6237,6 +6385,7 @@ export const App: React.FC = () => {
                   markManualRetryIntent();
                   void openTopic(activeSummary, {
                     onlyOp: onlyOpFilter,
+                    onlyMe: onlyMeFilter,
                     summary: summaryFilter,
                     forceRefresh: true,
                     inPlace: true,
@@ -6251,6 +6400,7 @@ export const App: React.FC = () => {
                   markManualRetryIntent();
                   void openMessageTopic(msgSummary, {
                     onlyOp: msgOnlyOp,
+                    onlyMe: msgOnlyMe,
                     summary: msgSummaryFilter,
                     forceRefresh: true,
                     inPlace: true,
@@ -6777,6 +6927,7 @@ export const App: React.FC = () => {
               floor: msgTargetFloor,
               inPlace: true,
               onlyOp: msgOnlyOp,
+              onlyMe: msgOnlyMe,
               summary: msgSummaryFilter,
               forceRefresh: true,
             });
@@ -6787,6 +6938,7 @@ export const App: React.FC = () => {
               floor: targetFloor,
               inPlace: true,
               onlyOp: onlyOpFilter,
+              onlyMe: onlyMeFilter,
               summary: summaryFilter,
               forceRefresh: true,
               trackVisit: false,
@@ -6802,6 +6954,7 @@ export const App: React.FC = () => {
         onSetGlobalNotice={setGlobalNotice}
       />
     </div>
+    </AvatarContextMenuProvider>
     </DesktopAppIconProvider>
     </UiVisualModeProvider>
   );

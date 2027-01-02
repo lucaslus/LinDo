@@ -403,12 +403,34 @@ internal object AndroidVerificationEnginePolicy {
         }
     )
 
+    fun describeVerifyLoopEgressIssue(
+        dualStackSplit: Boolean = false,
+        crossRouteSplit: Boolean = false
+    ): String? = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncString(
+        "ug_describe_verify_loop_egress_issue",
+        buildJsonObject {
+            put("dualStackSplit", dualStackSplit)
+            put("crossRouteSplit", crossRouteSplit)
+        },
+        default = ""
+    ).trim().takeIf { it.isNotEmpty() }
+
     fun describeChallengeLooping(
         canSwitchForceDirect: Boolean = false,
-        vpnLockdownYielded: Boolean = false
-    ): String = when {
-        vpnLockdownYielded -> "验证反复跳转，可切换代理为全局模式重试"
-        else -> "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试"
+        vpnLockdownYielded: Boolean = false,
+        dualStackSplit: Boolean = false,
+        crossRouteSplit: Boolean = false,
+        egressHint: String? = null
+    ): String {
+        if (vpnLockdownYielded) {
+            return "验证反复跳转，可切换代理为全局模式重试"
+        }
+        val specific = egressHint?.trim()?.takeIf { it.isNotEmpty() }
+            ?: describeVerifyLoopEgressIssue(
+                dualStackSplit = dualStackSplit,
+                crossRouteSplit = crossRouteSplit
+            )
+        return specific ?: "验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试"
     }
 
     fun decideLoginChallengePivot(
@@ -439,24 +461,77 @@ internal object AndroidVerificationEnginePolicy {
         !returningFromChallenge &&
         settledDomKind == "origin"
 
+    fun isLinuxDoEcosystemOrChallengeHost(rawHost: String?): Boolean =
+        do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+            "ug_is_linux_do_ecosystem_or_challenge_host",
+            buildJsonObject { put("rawHost", rawHost.orEmpty()) }
+        )
+
+    fun isLinuxDoEcosystemOrChallengeUrl(rawUrl: String?): Boolean =
+        do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+            "ug_is_linux_do_ecosystem_or_challenge_url",
+            buildJsonObject { put("rawUrl", rawUrl.orEmpty()) }
+        )
+
+    /**
+     * Never enable Chromium algorithmic darkening / legacy SDK < 33 `FORCE_DARK_ON` on login,
+     * verification, `*.linux.do` ecosystem pages (LDC red envelopes, CDK, Connect, Mini-Apps —
+     * which natively style dark themes and frequently embed or redirect through Cloudflare
+     * Turnstile), or any modal that encountered a Cloudflare challenge (prevents Turnstile
+     * checkbox/SVG corruption on legacy WebViews such as Huawei WebView 114).
+     */
+    fun shouldAllowModalAlgorithmicDarkening(
+        isDark: Boolean,
+        login: Boolean,
+        purpose: WebPagePurpose,
+        initialUrl: String?,
+        currentHost: String?,
+        sawChallenge: Boolean
+    ): Boolean {
+        if (!isDark || login || purpose == WebPagePurpose.VERIFICATION || sawChallenge) return false
+        if (isLinuxDoEcosystemOrChallengeUrl(initialUrl)) return false
+        if (isLinuxDoEcosystemOrChallengeHost(currentHost)) return false
+        return true
+    }
+
+    fun shouldEnableModalLinuxDoChallengeProtection(
+        login: Boolean,
+        purpose: WebPagePurpose,
+        initialUrl: String?,
+        currentUrl: String?
+    ): Boolean = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+        "ug_should_enable_modal_linux_do_challenge_protection",
+        buildJsonObject {
+            put("isLoginOrVerify", login || purpose == WebPagePurpose.VERIFICATION)
+            put("initialUrl", initialUrl.orEmpty())
+            put("currentUrl", currentUrl.orEmpty())
+        }
+    )
+
+    fun resolveModalPostChallengeReturnUrl(
+        login: Boolean,
+        startUrl: String,
+        prePivotUrl: String?
+    ): String = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncString(
+        "ug_resolve_modal_post_challenge_return_url",
+        buildJsonObject {
+            put("isLogin", login)
+            put("startUrl", startUrl)
+            put("prePivotUrl", prePivotUrl.orEmpty())
+        },
+        default = startUrl
+    )
+
     fun shouldNavigateBackInsideModal(
         login: Boolean,
         canGoBack: Boolean,
         currentUrl: String?
-    ): Boolean {
-        if (!canGoBack) return false
-        if (!login) return true
-        val host = currentUrl
-            ?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.substringAfter("://", "")
-            ?.substringBefore('/')
-            ?.substringBefore('?')
-            ?.substringBefore('#')
-            ?.substringBefore(':')
-            ?.lowercase()
-            .orEmpty()
-        if (host.isBlank()) return false
-        return host != "linux.do" && !host.endsWith(".linux.do")
-    }
+    ): Boolean = do_.linux.lindo.core.NativeLindoCoreBridge.callSyncBool(
+        "ug_should_navigate_back_inside_modal",
+        buildJsonObject {
+            put("isLogin", login)
+            put("canGoBack", canGoBack)
+            put("currentUrl", currentUrl.orEmpty())
+        }
+    )
 }

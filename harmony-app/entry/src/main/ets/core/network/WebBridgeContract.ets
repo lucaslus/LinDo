@@ -147,6 +147,100 @@ export function describeChallengeWidgetSubresourceBlocked(
   return '安全验证组件（challenges.cloudflare.com）连接中断，请检查网络或点击重新加载。';
 }
 
+export class ParsedProxyEndpoint {
+  host: string;
+  port: number;
+
+  constructor(host: string, port: number) {
+    this.host = host;
+    this.port = port;
+  }
+}
+
+/**
+ * 严格解析 `host:port` 或 `[ipv6]:port` 系统代理地址：
+ * 拒绝 scheme (`http://`)、路径/查询/锚点、空白字符、裸无括号 IPv6、括号不匹配及越界/非整数端口。
+ */
+export function parseProxyHostPort(raw: string): ParsedProxyEndpoint | null {
+  const trimmed: string = raw.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed === ':0' ||
+    trimmed.indexOf('://') >= 0 ||
+    trimmed.indexOf('/') >= 0 ||
+    trimmed.indexOf('?') >= 0 ||
+    trimmed.indexOf('#') >= 0 ||
+    /\s/.test(trimmed)
+  ) {
+    return null;
+  }
+  let hostPart: string = '';
+  let portPart: string = '';
+  if (trimmed.startsWith('[')) {
+    const closeIdx: number = trimmed.indexOf(']');
+    if (closeIdx <= 1 || closeIdx + 1 >= trimmed.length || trimmed.charAt(closeIdx + 1) !== ':') {
+      return null;
+    }
+    const inner: string = trimmed.substring(1, closeIdx);
+    if (inner.indexOf('[') >= 0 || inner.indexOf(']') >= 0 || inner.indexOf(':') < 0) {
+      return null;
+    }
+    hostPart = inner;
+    portPart = trimmed.substring(closeIdx + 2);
+  } else {
+    if (trimmed.indexOf('[') >= 0 || trimmed.indexOf(']') >= 0) {
+      return null;
+    }
+    const firstColon: number = trimmed.indexOf(':');
+    const lastColon: number = trimmed.lastIndexOf(':');
+    if (firstColon <= 0 || firstColon !== lastColon) {
+      return null;
+    }
+    hostPart = trimmed.substring(0, firstColon);
+    portPart = trimmed.substring(firstColon + 1);
+  }
+  if (hostPart.length === 0 || !/^\d+$/.test(portPart)) {
+    return null;
+  }
+  const portNum: number = Number(portPart);
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    return null;
+  }
+  return new ParsedProxyEndpoint(hostPart, portNum);
+}
+
+export function describeVerifyLoopEgressIssue(
+  dualStackSplit: boolean,
+  crossRouteSplit: boolean
+): string {
+  return HarmonyRustSync.callStr(
+    'ug_describe_verify_loop_egress_issue',
+    '{"dualStackSplit":' + (dualStackSplit ? 'true' : 'false') +
+      ',"crossRouteSplit":' + (crossRouteSplit ? 'true' : 'false') + '}',
+    ''
+  ).trim();
+}
+
+export function describeChallengeLoopingHint(
+  vpnLockdownYielded: boolean,
+  dualStackSplit: boolean = false,
+  crossRouteSplit: boolean = false,
+  egressHint: string = ''
+): string {
+  if (vpnLockdownYielded) {
+    return '验证反复跳转，可切换代理为全局模式重试';
+  }
+  const trimmedHint: string = egressHint.trim();
+  if (trimmedHint.length > 0) {
+    return trimmedHint;
+  }
+  const coreSpecific: string = describeVerifyLoopEgressIssue(dualStackSplit, crossRouteSplit);
+  if (coreSpecific.length > 0) {
+    return coreSpecific;
+  }
+  return '验证反复跳转，请固定代理单节点（勿自动切换 IP）后重试';
+}
+
 export function decideLoginChallengePivot(
   currentUrl: string,
   requestUrl: string,
@@ -164,6 +258,55 @@ export function decideLoginChallengePivot(
       ',"isCfChallenge":' + (isCfChallenge ? 'true' : 'false') +
       ',"alreadyPivotedToChallenge":' + (alreadyPivotedToChallenge ? 'true' : 'false') + '}',
     'none'
+  );
+}
+
+export function isLinuxDoEcosystemOrChallengeUrl(rawUrl: string): boolean {
+  return HarmonyRustSync.callBool(
+    'ug_is_linux_do_ecosystem_or_challenge_url',
+    '{"rawUrl":' + HarmonyRustSync.encodeStr(rawUrl) + '}'
+  );
+}
+
+export function shouldEnableModalLinuxDoChallengeProtection(
+  mode: string,
+  initialUrl: string,
+  currentUrl: string
+): boolean {
+  const isLoginOrVerify: boolean = mode === 'login' || mode === 'verify';
+  return HarmonyRustSync.callBool(
+    'ug_should_enable_modal_linux_do_challenge_protection',
+    '{"isLoginOrVerify":' + (isLoginOrVerify ? 'true' : 'false') +
+      ',"initialUrl":' + HarmonyRustSync.encodeStr(initialUrl) +
+      ',"currentUrl":' + HarmonyRustSync.encodeStr(currentUrl) + '}'
+  );
+}
+
+export function resolveModalPostChallengeReturnUrl(
+  mode: string,
+  startUrl: string,
+  prePivotUrl: string
+): string {
+  const isLogin: boolean = mode === 'login';
+  return HarmonyRustSync.callStr(
+    'ug_resolve_modal_post_challenge_return_url',
+    '{"isLogin":' + (isLogin ? 'true' : 'false') +
+      ',"startUrl":' + HarmonyRustSync.encodeStr(startUrl) +
+      ',"prePivotUrl":' + HarmonyRustSync.encodeStr(prePivotUrl) + '}',
+    startUrl.trim()
+  );
+}
+
+export function shouldNavigateBackInsideModal(
+  isLogin: boolean,
+  canGoBack: boolean,
+  currentUrl: string
+): boolean {
+  return HarmonyRustSync.callBool(
+    'ug_should_navigate_back_inside_modal',
+    '{"isLogin":' + (isLogin ? 'true' : 'false') +
+      ',"canGoBack":' + (canGoBack ? 'true' : 'false') +
+      ',"currentUrl":' + HarmonyRustSync.encodeStr(currentUrl) + '}'
   );
 }
 

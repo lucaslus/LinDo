@@ -8,6 +8,7 @@ import { LinDoCopy } from '../core/copy/LinDoCopy';
 import { CategoryMeta, CurrentUserProfile, FeedSortKey, LatestFeedSubFilter, TopicSummary, TopPeriodKey } from '../core/model/LinuxDoModels';
 import {
   DEFAULT_LIGHT_PALETTE,
+  FOCUS_SCROLL_AUTO_HIDE_KEY,
   formatCompactNumber,
   LinDoPalette,
   resolveOfficialCategoryVisual,
@@ -105,6 +106,9 @@ export struct FeedTabView {
   @Prop selectedParentCategory: CategoryMeta | null = null;
   @Prop @Watch('onFeedFilterChanged') selectedTag: string = '';
   @Prop showHomeMotto: boolean = false;
+  @Prop @Watch('onFeedDataInputsChanged') showFeedCreatedTime: boolean = false;
+  @Prop @Watch('onFeedDataInputsChanged') showFeedBookmarkBadge: boolean = false;
+  @Prop @Watch('onFeedDataInputsChanged') showFeedTopicExcerpt: boolean = false;
   @Prop hideMascot: boolean = false;
   @Prop appIconArtwork: AppIconArtworkKey = 'emblem_auto';
   @Prop keepOpenTopics: boolean = false;
@@ -138,6 +142,10 @@ export struct FeedTabView {
   @Prop networkTestRunning: boolean = false;
   @Prop networkTestResult: string = '';
   @Prop pinnedTopicCount: number = 0;
+  @StorageProp(FOCUS_SCROLL_AUTO_HIDE_KEY) @Watch('onFocusScrollAutoHideChanged') private focusScrollAutoHide: boolean = false;
+  @State private focusHeaderHidden: boolean = false;
+  private focusScrollAccumVp: number = 0;
+  onFocusChromeVisibleChange: (visible: boolean) => void = () => {};
 
   onSelectSort: (key: FeedSortKey) => void = () => {};
   onSelectLatestSubFilter: (sub: LatestFeedSubFilter) => void = () => {};
@@ -324,6 +332,11 @@ export struct FeedTabView {
 
   private onFeedFilterChanged(): void {
     this.pinnedTopicsExpanded = false;
+    this.focusScrollAccumVp = 0;
+    if (this.focusHeaderHidden) {
+      this.focusHeaderHidden = false;
+      this.onFocusChromeVisibleChange(true);
+    }
     this.pullRefreshStatus = RefreshStatus.Inactive;
     this.pullDragPastThreshold = false;
     this.localRefreshing = this.refreshing;
@@ -390,12 +403,14 @@ export struct FeedTabView {
     }
     this.bodyTopicsCache = body;
 
-    const showExcerpt: boolean = this.sortKey === 'follow';
+    const showExcerpt: boolean = this.sortKey === 'follow' || this.showFeedTopicExcerpt;
     const fontScaleKey: string = Math.round(this.fontScale * 100).toString();
     const styleKey: string =
       (this.isCompact ? 'c' : 'w') +
       (this.isWideSplit ? 's' : 'p') +
       (showExcerpt ? 'e' : 'n') +
+      (this.showFeedCreatedTime ? 'ct1' : 'ct0') +
+      (this.showFeedBookmarkBadge ? 'bm1' : 'bm0') +
       (this.enableAnimations ? 'a' : 'm') +
       (this.palette.isDark ? 'd' : 'l') +
       this.palette.canvas + '_' + fontScaleKey;
@@ -407,7 +422,8 @@ export struct FeedTabView {
       const selected: boolean = topic.id === this.selectedTopicId;
       const visited: boolean = nextVisited.has(topic.id);
       const baseKey: string = this.topicItemKeyForLength(topic, isLast);
-      const renderKey: string = baseKey + '_' + (selected ? '1' : '0') + (visited ? '1' : '0') + '_' + styleKey;
+      const renderKey: string = baseKey + '_' + (selected ? '1' : '0') + (visited ? '1' : '0') +
+        (topic.bookmarked ? 'b' : 'u') + '_' + styleKey;
       rows.push(new FeedBodyRowEntry(renderKey, topic, idx, !isLast));
     }
     this.bodyDataSource.sync(rows);
@@ -639,21 +655,61 @@ export struct FeedTabView {
     });
   }
 
+  private onFocusScrollAutoHideChanged(): void {
+    this.focusScrollAccumVp = 0;
+    if (!this.focusScrollAutoHide && this.focusHeaderHidden) {
+      this.focusHeaderHidden = false;
+      this.onFocusChromeVisibleChange(true);
+    }
+  }
+
+  private isFocusHeaderHidden(): boolean {
+    return this.focusScrollAutoHide &&
+      this.focusHeaderHidden &&
+      this.topics.length > 0 &&
+      !this.categoryBarExpanded &&
+      !this.tagBarExpanded;
+  }
+
   private handleFilterScroll(offset: number, source: ScrollSource): void {
-    // An expanded panel changes the list's header height and visible indexes.
-    // Only input on the list should dismiss it.
-    if (!(this.categoryBarExpanded || this.tagBarExpanded) ||
-      (source !== ScrollSource.DRAG && source !== ScrollSource.OTHER_USER_INPUT && source !== ScrollSource.SCROLL_BAR)) {
+    const isUserInput: boolean =
+      source === ScrollSource.DRAG ||
+      source === ScrollSource.OTHER_USER_INPUT ||
+      source === ScrollSource.SCROLL_BAR;
+    if (!isUserInput) {
       return;
     }
-    this.filterScrollVp = Math.max(0, this.filterScrollVp + offset);
-    if (this.getUIContext().vp2px(this.filterScrollVp) > 24) {
-      this.dismissFilters();
+    if (this.categoryBarExpanded || this.tagBarExpanded) {
+      this.filterScrollVp = Math.max(0, this.filterScrollVp + offset);
+      if (this.getUIContext().vp2px(this.filterScrollVp) > 24) {
+        this.dismissFilters();
+      }
+      return;
+    }
+    if (this.focusScrollAutoHide && Math.abs(offset) > 0.5) {
+      if ((offset > 0 && this.focusScrollAccumVp < 0) || (offset < 0 && this.focusScrollAccumVp > 0)) {
+        this.focusScrollAccumVp = 0;
+      }
+      this.focusScrollAccumVp += offset;
+      if (this.focusScrollAccumVp > 28 && !this.focusHeaderHidden && this.lastFirstVisibleIdx > 0) {
+        this.focusHeaderHidden = true;
+        this.focusScrollAccumVp = 0;
+        this.onFocusChromeVisibleChange(false);
+      } else if (this.focusScrollAccumVp < -22 && this.focusHeaderHidden) {
+        this.focusHeaderHidden = false;
+        this.focusScrollAccumVp = 0;
+        this.onFocusChromeVisibleChange(true);
+      }
     }
   }
 
   private handleScrollIndex(startIdx: number, endIdx: number): void {
     this.lastFirstVisibleIdx = startIdx;
+    if (startIdx === 0 && this.focusHeaderHidden) {
+      this.focusHeaderHidden = false;
+      this.focusScrollAccumVp = 0;
+      this.onFocusChromeVisibleChange(true);
+    }
     const bodyLen: number = this.getBodyTopics().length;
     if (this.loadMoreError && bodyLen > 6 && endIdx < bodyLen - 4) {
       this.onClearLoadMoreError();
@@ -1475,7 +1531,9 @@ export struct FeedTabView {
                   isCompact: this.isCompact,
                   isWideSplit: this.isWideSplit,
                   showDivider: entry.showDivider,
-                  showExcerpt: this.sortKey === 'follow',
+                  showExcerpt: this.sortKey === 'follow' || this.showFeedTopicExcerpt,
+                  showCreatedTime: this.showFeedCreatedTime,
+                  showBookmarkBadge: this.showFeedBookmarkBadge,
                   isVisitedRead: this.isVisited(entry.topic.id),
                   enableAnimations: this.enableAnimations,
                   scrollScope: 'feed',
@@ -1988,6 +2046,7 @@ export struct FeedTabView {
           })
         }
         .width('100%')
+        .visibility(this.isFocusHeaderHidden() ? Visibility.None : Visibility.Visible)
         .hitTestBehavior(HitTestMode.Transparent)
         this.renderFloatingFeedCapsule()
       }

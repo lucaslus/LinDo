@@ -84,6 +84,7 @@
         _activityToken = nil;
         WKWebsiteDataStore *store = WKWebsiteDataStore.defaultDataStore;
         WKWebViewConfiguration *config = [WKWebViewConfiguration new];
+        config.processPool = lindoSharedForumProcessPool();
         config.websiteDataStore = store;
         config.applicationNameForUserAgent = lindoSafariAppNameForUserAgent();
 

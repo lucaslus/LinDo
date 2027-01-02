@@ -713,8 +713,10 @@ enum class ClearanceSyncState {
 enum class SearchSortOrder(val wireOrder: String?, val labelCopy: LinDoFeedCopy) {
     RELEVANCE(null, LinDoFeedCopy.SEARCH_SORT_RELEVANCE),
     LATEST("latest", LinDoFeedCopy.SEARCH_SORT_LATEST),
+    LATEST_TOPIC("latest_topic", LinDoFeedCopy.SEARCH_SORT_LATEST_TOPIC),
     LIKES("likes", LinDoFeedCopy.SEARCH_SORT_LIKES),
-    VIEWS("views", LinDoFeedCopy.SEARCH_SORT_VIEWS)
+    VIEWS("views", LinDoFeedCopy.SEARCH_SORT_VIEWS),
+    READ("read", LinDoFeedCopy.SEARCH_SORT_READ)
 }
 
 enum class UserActionFilterTab(val apiFilter: String?, val labelCopy: LinDoMessagesCopy) {

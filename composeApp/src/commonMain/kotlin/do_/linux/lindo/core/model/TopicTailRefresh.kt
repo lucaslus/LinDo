@@ -52,23 +52,30 @@ object TopicTailRefresh {
         prevDetail: TopicDetailModel,
         incomingStreamTailIds: List<Int>,
         fetchedPosts: List<PostItemModel>,
-        onlyOpFilter: Boolean
+        onlyOpFilter: Boolean,
+        filterUsername: String? = null
     ): TopicTailMergeResult {
         val opPost = prevDetail.posts.firstOrNull { it.postNumber == 1 }
         val opUserId = opPost?.userId?.takeIf { it > 0 }
         val opUsername = (prevDetail.originalPosterUsername ?: opPost?.username)?.lowercase()
+        val explicitFilterUser = filterUsername?.trim()?.takeIf { it.isNotEmpty() }
 
+        val isUserFiltered = explicitFilterUser != null || onlyOpFilter
         val previousStreamIds = prevDetail.streamIds.toHashSet()
         val streamSet = LinkedHashSet<Int>(prevDetail.streamIds)
-        for (id in incomingStreamTailIds) {
-            if (id > 0) streamSet.add(id)
+        if (!isUserFiltered) {
+            for (id in incomingStreamTailIds) {
+                if (id > 0) streamSet.add(id)
+            }
         }
 
         val existingPostIds = prevDetail.posts.mapTo(HashSet()) { it.id }
         val eligibleNew = ArrayList<PostItemModel>()
         for (post in fetchedPosts) {
             if (post.id in existingPostIds) continue
-            if (onlyOpFilter) {
+            if (explicitFilterUser != null) {
+                if (!post.username.equals(explicitFilterUser, ignoreCase = true)) continue
+            } else if (onlyOpFilter) {
                 val isOp = (opUserId != null && post.userId > 0 && post.userId == opUserId) ||
                     (!opUsername.isNullOrBlank() && post.username.equals(opUsername, ignoreCase = true))
                 if (!isOp) continue

@@ -128,6 +128,7 @@ internal fun SearchDirectTopicLinkCard(
     target: PastedLinuxDoLinkTarget,
     resolving: Boolean,
     onClick: () -> Unit,
+    onInspectUser: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalPalette.current
@@ -160,6 +161,7 @@ internal fun SearchDirectTopicLinkCard(
             item = loaded,
             opened = loaded.visited,
             onClick = onClick,
+            onInspectUser = onInspectUser,
             enabled = !resolving,
             modifier = rowModifier
         )

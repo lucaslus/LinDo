@@ -146,6 +146,12 @@ internal fun persistAndroidCommunityCustomization(
         .putString("ui_default_feed_sort", custom.defaultFeedSort)
         .putBoolean("ui_quick_immersive_reader", custom.quickImmersiveReader)
         .putBoolean("ui_default_immersive_reader", custom.defaultImmersiveReader)
+        .putBoolean("ui_show_feed_created_time", custom.showFeedCreatedTime)
+        .putBoolean("ui_show_feed_bookmark_badge", custom.showFeedBookmarkBadge)
+        .putBoolean("ui_show_feed_topic_excerpt", custom.showFeedTopicExcerpt)
+        .putBoolean("ui_hide_avatars", custom.hideAvatars)
+        .putBoolean("ui_focus_scroll_auto_hide", custom.focusScrollAutoHide)
+        .putBoolean("ui_enable_message_notifications", custom.enableMessageNotifications)
         .apply()
 }
 
@@ -179,7 +185,13 @@ internal fun restoreAndroidCommunityCustomization(prefs: SharedPreferences) {
         colorSchemePreset = prefs.getString("ui_color_scheme_preset", null),
         defaultFeedSort = prefs.getString("ui_default_feed_sort", null),
         quickImmersiveReader = prefs.getBoolean("ui_quick_immersive_reader", true),
-        defaultImmersiveReader = prefs.getBoolean("ui_default_immersive_reader", false)
+        defaultImmersiveReader = prefs.getBoolean("ui_default_immersive_reader", false),
+        showFeedCreatedTime = prefs.getBoolean("ui_show_feed_created_time", false),
+        showFeedBookmarkBadge = prefs.getBoolean("ui_show_feed_bookmark_badge", false),
+        showFeedTopicExcerpt = prefs.getBoolean("ui_show_feed_topic_excerpt", false),
+        hideAvatars = prefs.getBoolean("ui_hide_avatars", false),
+        focusScrollAutoHide = prefs.getBoolean("ui_focus_scroll_auto_hide", false),
+        enableMessageNotifications = prefs.getBoolean("ui_enable_message_notifications", true)
     )
 }
 

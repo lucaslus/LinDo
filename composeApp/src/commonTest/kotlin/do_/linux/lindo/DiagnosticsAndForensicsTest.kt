@@ -155,7 +155,12 @@ class DiagnosticsAndForensicsTest {
             method = "GET", url = "https://linux.do/u/private_user/card.json", statusCode = 429,
             transport = "Card", elapsedMs = 8, server = "cloudflare", cfRay = "ray",
             responseSnippet = """{"extras":{"wait_seconds":8.17},"note":"private_json"}""",
-            routeAtStart = EchRuntimeSnapshot(supported = true, active = true, stickyIp = "192.0.2.123")
+            routeAtStart = EchRuntimeSnapshot(
+                supported = true,
+                active = true,
+                mode = do_.linux.lindo.core.network.EchRoutingMode.FORCE_DIRECT,
+                stickyIp = "192.0.2.123"
+            )
         )
         val card = log.snapshot().first { it.tag == "Card" }
         assertFalse(card.summary.contains("challengeSource="))

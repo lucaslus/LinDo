@@ -44,6 +44,7 @@ import { TopicLastViewedFloorStore } from '../core/site/TopicLastViewedFloorStor
 import { APP_STORAGE_APP_IN_FOREGROUND } from '../entryability/EntryAbility';
 import {
   DEFAULT_LIGHT_PALETTE,
+  FOCUS_SCROLL_AUTO_HIDE_KEY,
   formatCompactNumber,
   LinDoPalette,
   resolveOfficialCategoryVisual,
@@ -296,7 +297,9 @@ export struct TopicDetailView {
   @State private measuredTopBarHeightVp: number = 0;
   @State private measuredReaderActionsHeightVp: number = 0;
 
-  @State @Watch('syncPostDataSource') private filterMode: 'all' | 'summary' | 'only_op' = 'all';
+  @State @Watch('syncPostDataSource') private filterMode: 'all' | 'summary' | 'only_op' | 'only_me' = 'all';
+  @State private footerTopicTab: 'related' | 'recommended' = 'related';
+  private lastSuggestedAvatarTapAtMs: number = 0;
   @State @Watch('syncPostDataSource') private filterSwitching: boolean = false;
   @State private inPlaceRefreshing: boolean = false;
   @State private lastRefreshFailed: boolean = false;
@@ -334,6 +337,7 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private inspectedBadge: GrantedBadgeItem | null = null;
   @State @Watch('syncPostDataSource') private immersiveReaderActive: boolean = false;
   @State private immersiveChromeVisible: boolean = true;
+  @StorageProp(FOCUS_SCROLL_AUTO_HIDE_KEY) @Watch('onFocusAutoHideChanged') private focusScrollAutoHide: boolean = false;
   @State @Watch('syncPostDataSource') private inlineExpandedPostIds: number[] = [];
   private userInlineExpandedIds: Set<number> = new Set<number>();
   private prevPostNumberByNumber: Map<number, number> = new Map<number, number>();
@@ -341,6 +345,13 @@ export struct TopicDetailView {
   @State @Watch('notifyModalOverlayState') private showTopicExportSheet: boolean = false;
   private wasFeedCollapsedBeforeImmersive: boolean = false;
   private immersiveScrollAccumVp: number = 0;
+
+  private onFocusAutoHideChanged(): void {
+    this.immersiveScrollAccumVp = 0;
+    if (!this.focusScrollAutoHide && !this.immersiveReaderActive) {
+      this.immersiveChromeVisible = true;
+    }
+  }
   private listScrolling: boolean = false;
   @State private measuredPaneWidthVp: number = 0;
   @State private measuredPaneHeightVp: number = 0;
@@ -669,12 +680,15 @@ export struct TopicDetailView {
     }
   }
 
-  private normalizeFilterModeInput(raw: string): 'all' | 'summary' | 'only_op' {
+  private normalizeFilterModeInput(raw: string): 'all' | 'summary' | 'only_op' | 'only_me' {
     if (raw === 'summary') {
       return 'summary';
     }
     if (raw === 'only_op' || raw === 'op_only') {
       return 'only_op';
+    }
+    if (raw === 'only_me') {
+      return 'only_me';
     }
     return 'all';
   }
@@ -686,35 +700,42 @@ export struct TopicDetailView {
    *   杜绝「筛选胶囊显示只看楼主/精选，正文却渲染全部楼层且丢失 `cachedAllDetail`」的不一致。
    */
   private applyInitialFilterModeForDetail(detail: TopicDetail | null): void {
-    const requested: 'all' | 'summary' | 'only_op' = this.normalizeFilterModeInput(this.initialFilterMode);
+    const requested: 'all' | 'summary' | 'only_op' | 'only_me' = this.normalizeFilterModeInput(this.initialFilterMode);
     if (detail === null || requested === 'all') {
       this.filterMode = 'all';
       this.cachedAllDetail = detail;
       return;
     }
-    if (requested === 'only_op') {
-      const opLower: string = detail.opUsername.trim().toLowerCase();
-      let hasNonOpPost: boolean = false;
-      if (opLower.length > 0) {
+    if (requested === 'only_op' || requested === 'only_me') {
+      const targetUserLower: string = requested === 'only_op'
+        ? detail.opUsername.trim().toLowerCase()
+        : this.currentUsername.trim().toLowerCase();
+      if (requested === 'only_me' && (!this.isLoggedIn || targetUserLower.length === 0)) {
+        this.filterMode = 'all';
+        this.cachedAllDetail = detail;
+        return;
+      }
+      let hasNonTargetPost: boolean = false;
+      if (targetUserLower.length > 0) {
         for (let i = 0; i < detail.posts.length; i++) {
-          if (detail.posts[i].username.trim().toLowerCase() !== opLower) {
-            hasNonOpPost = true;
+          if (detail.posts[i].postNumber > 1 && detail.posts[i].username.trim().toLowerCase() !== targetUserLower) {
+            hasNonTargetPost = true;
             break;
           }
         }
       }
-      if (hasNonOpPost) {
+      if (hasNonTargetPost) {
         this.filterMode = 'all';
         this.cachedAllDetail = detail;
         const tidSnap: number = detail.id;
         this.scheduleSafeTimeout(() => {
           if (!this.disposed && this.detail !== null && this.detail.id === tidSnap && this.filterMode === 'all') {
-            this.switchFilterMode('only_op');
+            this.switchFilterMode(requested);
           }
         }, 0);
         return;
       }
-      this.filterMode = 'only_op';
+      this.filterMode = requested;
       this.cachedAllDetail = null;
       return;
     }
@@ -1621,6 +1642,7 @@ export struct TopicDetailView {
       this.userScrolledTopic = false;
       this.loadingOpForEdit = false;
       this.lastResetTopicId = newId;
+      this.footerTopicTab = 'related';
       this.resetReadingClock(newId, Date.now());
       this.lastScrolledAtMs = Date.now();
       this.livePollFailures = 0;
@@ -1659,6 +1681,8 @@ export struct TopicDetailView {
       this.aiSummaryLoading = false;
       this.inlineExpandedPostIds = [];
       this.userInlineExpandedIds.clear();
+      this.immersiveChromeVisible = true;
+      this.immersiveScrollAccumVp = 0;
       this.setImmersiveReaderActive(newId > 0 && this.defaultImmersiveReader);
       this.showImmersiveTypographySheet = false;
       this.showTopicExportSheet = false;
@@ -2047,7 +2071,7 @@ export struct TopicDetailView {
     const topicIdSnap: number = this.detail.id;
     const prevHighest: number = this.detail.highestPostNumber;
     const prevStreamLen: number = this.detail.streamIds.length;
-    const prevMode: 'all' | 'summary' | 'only_op' = this.filterMode;
+    const prevMode: 'all' | 'summary' | 'only_op' | 'only_me' = this.filterMode;
     const reqSeq: number = ++this.refreshReqSeq;
 
     this.lastRefreshFailed = false;
@@ -2056,9 +2080,11 @@ export struct TopicDetailView {
       this.pullRefreshing = true;
       this.armPullRefreshSafetyTimer();
     }
-    const onlyOp: string = prevMode === 'only_op' ? this.detail.opUsername : '';
+    const filterUser: string = prevMode === 'only_op'
+      ? this.detail.opUsername
+      : (prevMode === 'only_me' ? this.currentUsername.trim() : '');
     const summary: boolean = prevMode === 'summary';
-    const res: ApiResult<TopicDetail> = await DiscourseClient.fetchTopicDetail(topicIdSnap, 0, onlyOp, summary);
+    const res: ApiResult<TopicDetail> = await DiscourseClient.fetchTopicDetail(topicIdSnap, 0, filterUser, summary);
     if (this.disposed || reqSeq !== this.refreshReqSeq || this.detail === null || this.detail.id !== topicIdSnap) {
       if (!this.disposed) {
         this.inPlaceRefreshing = false;
@@ -2433,7 +2459,7 @@ export struct TopicDetailView {
   }
 
   private laterUnloadedIds(): number[] {
-    if (this.detail === null || this.detail.posts.length === 0 || this.filterMode !== 'all') {
+    if (this.detail === null || this.detail.posts.length === 0 || this.filterMode === 'summary') {
       return [];
     }
     this.ensurePostIndex();
@@ -2632,6 +2658,12 @@ export struct TopicDetailView {
     }
     if (merged.bookmarkId <= 0 && existing.bookmarkId > 0 && merged.bookmarked) {
       merged.bookmarkId = existing.bookmarkId;
+    }
+    if (merged.relatedTopics.length === 0 && existing.relatedTopics.length > 0) {
+      merged.relatedTopics = existing.relatedTopics.slice();
+    }
+    if (merged.recommendedTopics.length === 0 && existing.recommendedTopics.length > 0) {
+      merged.recommendedTopics = existing.recommendedTopics.slice();
     }
     if (merged.suggestedTopics.length === 0 && existing.suggestedTopics.length > 0) {
       merged.suggestedTopics = existing.suggestedTopics.slice();
@@ -2939,8 +2971,13 @@ export struct TopicDetailView {
    * - 切回 `all` 时优先 0ms 瞬时恢复 `cachedAllDetail`；
    * - 切换期间保留 1 楼对象与 `authorBadges`、`hasSummary` 不闪烁不丢失。
    */
-  private async switchFilterMode(mode: 'all' | 'summary' | 'only_op'): Promise<void> {
+  private async switchFilterMode(mode: 'all' | 'summary' | 'only_op' | 'only_me'): Promise<void> {
     if (this.detail === null || this.filterMode === mode) {
+      return;
+    }
+    const viewerUsername: string = this.currentUsername.trim();
+    if (mode === 'only_me' && (!this.isLoggedIn || viewerUsername.length === 0)) {
+      this.onRequireLogin();
       return;
     }
     const topicIdSnap: number = this.detail.id;
@@ -2962,9 +2999,11 @@ export struct TopicDetailView {
 
     const reqSeq: number = ++this.filterReqSeq;
     this.filterSwitching = true;
-    const onlyOp: string = mode === 'only_op' ? this.detail.opUsername : '';
+    const filterUser: string = mode === 'only_op'
+      ? this.detail.opUsername
+      : (mode === 'only_me' ? viewerUsername : '');
     const summary: boolean = mode === 'summary';
-    const res: ApiResult<TopicDetail> = await DiscourseClient.fetchTopicDetail(topicIdSnap, 0, onlyOp, summary);
+    const res: ApiResult<TopicDetail> = await DiscourseClient.fetchTopicDetail(topicIdSnap, 0, filterUser, summary);
     if (this.disposed || reqSeq !== this.filterReqSeq || this.detail === null || this.detail.id !== topicIdSnap) {
       if (!this.disposed) {
         this.filterSwitching = false;
@@ -3700,8 +3739,42 @@ export struct TopicDetailView {
     return this.detail !== null && this.scrolledPastHeader;
   }
 
+  private hasDualFooterTopicTabs(): boolean {
+    return this.detail !== null &&
+      this.detail.relatedTopics.length > 0 &&
+      this.detail.recommendedTopics.length > 0;
+  }
+
+  private singleFooterHeadingLabel(): string {
+    if (this.detail !== null &&
+      this.detail.relatedTopics.length === 0 &&
+      this.detail.recommendedTopics.length > 0) {
+      return '推荐话题';
+    }
+    return '相关推荐话题';
+  }
+
   private suggestedTopicsList(): TopicSummary[] {
-    return this.detail !== null ? this.detail.suggestedTopics : [];
+    if (
+      this.detail === null ||
+      this.filterMode === 'only_op' ||
+      this.filterMode === 'only_me' ||
+      this.detail.archetype === 'private_message'
+    ) {
+      return [];
+    }
+    if (this.detail.relatedTopics.length > 0 && this.detail.recommendedTopics.length > 0) {
+      return this.footerTopicTab === 'recommended'
+        ? this.detail.recommendedTopics
+        : this.detail.relatedTopics;
+    }
+    if (this.detail.relatedTopics.length > 0) {
+      return this.detail.relatedTopics;
+    }
+    if (this.detail.recommendedTopics.length > 0) {
+      return this.detail.recommendedTopics;
+    }
+    return this.detail.suggestedTopics;
   }
 
   private isTopicClosedOrArchived(): boolean {
@@ -3775,6 +3848,9 @@ export struct TopicDetailView {
     if (this.filterMode === 'only_op') {
       return LinDoCopy.READER_TITLE_ONLY_OP;
     }
+    if (this.filterMode === 'only_me') {
+      return '只看自己';
+    }
     return LinDoCopy.READER_TITLE_ALL;
   }
 
@@ -3789,7 +3865,14 @@ export struct TopicDetailView {
           scrollScope: 'reader',
           username: st.originalPoster.username,
           sizeVp: 28,
-          palette: this.palette
+          palette: this.palette,
+          onTap: () => {
+            const uname: string = st.originalPoster.username.trim();
+            if (uname.length > 0) {
+              this.lastSuggestedAvatarTapAtMs = Date.now();
+              this.onInspectUser(uname);
+            }
+          }
         })
         Column({ space: 3 }) {
           TopicTitleText({
@@ -3821,6 +3904,9 @@ export struct TopicDetailView {
       .border({ width: 0.5, color: this.palette.hairline })
       .alignItems(VerticalAlign.Center)
       .onClick(() => {
+        if (Math.abs(Date.now() - this.lastSuggestedAvatarTapAtMs) < 160) {
+          return;
+        }
         this.onOpenTopicFloor(st.id, 1);
       })
     }
@@ -3829,18 +3915,54 @@ export struct TopicDetailView {
   }
 
   @Builder
-  private suggestedTopicsFooterSection() {
-    Column({ space: 8 }) {
-      Text('相关推荐话题')
+  private footerTopicsHeaderBar() {
+    if (this.hasDualFooterTopicTabs()) {
+      Row({ space: 6 }) {
+        Text('相关话题')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.footerTopicTab === 'related' ? this.palette.inkPrimary : this.palette.inkTertiary)
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .borderRadius(999)
+          .backgroundColor(this.footerTopicTab === 'related' ? this.palette.subtleSurface : Color.Transparent)
+          .onClick(() => {
+            this.footerTopicTab = 'related';
+          })
+
+        Text('推荐')
+          .fontSize(12.5)
+          .fontWeight(FontWeight.Bold)
+          .fontColor(this.footerTopicTab === 'recommended' ? this.palette.inkPrimary : this.palette.inkTertiary)
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .borderRadius(999)
+          .backgroundColor(this.footerTopicTab === 'recommended' ? this.palette.subtleSurface : Color.Transparent)
+          .onClick(() => {
+            this.footerTopicTab = 'recommended';
+          })
+      }
+      .width('100%')
+      .alignItems(VerticalAlign.Center)
+    } else {
+      Text(this.singleFooterHeadingLabel())
         .fontSize(13)
         .fontWeight(FontWeight.Bold)
         .fontColor(this.palette.inkSecondary)
         .width('100%')
-        .padding({ left: 4, top: 6 })
+    }
+  }
+
+  @Builder
+  private suggestedTopicsFooterSection() {
+    Column({ space: 8 }) {
+      Row() {
+        this.footerTopicsHeaderBar()
+      }
+      .width('100%')
+      .padding({ left: 4, top: 6 })
 
       ForEach(this.suggestedTopicsList(), (st: TopicSummary, sIdx: number) => {
         this.suggestedTopicRowItem(st, sIdx === this.suggestedTopicsList().length - 1)
-      }, (st: TopicSummary) => 'sug_' + st.id.toString())
+      }, (st: TopicSummary) => 'sug_' + this.footerTopicTab + '_' + st.id.toString())
     }
     .width('100%')
     .padding({ left: 16, right: 16, top: 14 })
@@ -3920,6 +4042,23 @@ export struct TopicDetailView {
             Column().width(7)
             if (this.filterMode === 'only_op') {
               Text('楼主暂无更多发言').fontSize(12.5).fontColor(this.palette.inkTertiary)
+              Text(' · ').fontSize(12.5).fontColor(withHexAlpha(this.palette.inkTertiary, '80'))
+              Text('查看全部')
+                .fontSize(12.5)
+                .fontColor(this.palette.activeChipText)
+                .onClick(() => {
+                  this.switchFilterMode('all');
+                })
+            } else if (this.filterMode === 'only_me') {
+              Text(
+                this.detail !== null &&
+                  this.detail.posts.length > 0 &&
+                  this.detail.posts[0].postNumber === 1 &&
+                  this.currentUsername.trim().length > 0 &&
+                  this.detail.posts[0].username.trim().toLowerCase() === this.currentUsername.trim().toLowerCase()
+                  ? '你在此话题暂无更多发言'
+                  : '你在此话题暂无发言'
+              ).fontSize(12.5).fontColor(this.palette.inkTertiary)
               Text(' · ').fontSize(12.5).fontColor(withHexAlpha(this.palette.inkTertiary, '80'))
               Text('查看全部')
                 .fontSize(12.5)
@@ -4394,19 +4533,18 @@ export struct TopicDetailView {
 
               if (!this.loading && this.laterUnloadedIds().length === 0 && this.suggestedTopicsList().length > 0) {
                 ListItem() {
-                  Text('相关推荐话题')
-                    .fontSize(13)
-                    .fontWeight(FontWeight.Bold)
-                    .fontColor(this.palette.inkSecondary)
-                    .width('100%')
-                    .padding({ left: 20, right: 16, top: 14, bottom: 8 })
+                  Row() {
+                    this.footerTopicsHeaderBar()
+                  }
+                  .width('100%')
+                  .padding({ left: 20, right: 16, top: 14, bottom: 8 })
                 }
 
                 ForEach(this.suggestedTopicsList(), (st: TopicSummary, sIdx: number) => {
                   ListItem() {
                     this.suggestedTopicRowItem(st, sIdx === this.suggestedTopicsList().length - 1)
                   }
-                }, (st: TopicSummary) => 'sug_' + st.id.toString())
+                }, (st: TopicSummary) => 'sug_' + this.footerTopicTab + '_' + st.id.toString())
               }
             }
             .width('100%')
@@ -4436,7 +4574,7 @@ export struct TopicDetailView {
               }
             })
             .onScrollFrameBegin((offset: number, _state: ScrollState) => {
-              if (this.immersiveReaderActive && Math.abs(offset) > 0.5) {
+              if ((this.immersiveReaderActive || this.focusScrollAutoHide) && Math.abs(offset) > 0.5) {
                 if ((offset > 0 && this.immersiveScrollAccumVp < 0) || (offset < 0 && this.immersiveScrollAccumVp > 0)) {
                   this.immersiveScrollAccumVp = 0;
                 }
@@ -4457,7 +4595,7 @@ export struct TopicDetailView {
               }
               this.markUserScrolled();
               this.firstVisibleIdx = firstIdx;
-              if (this.immersiveReaderActive && firstIdx === 0 && !this.immersiveChromeVisible) {
+              if ((this.immersiveReaderActive || this.focusScrollAutoHide) && firstIdx === 0 && !this.immersiveChromeVisible) {
                 this.immersiveChromeVisible = true;
               }
               const curEarlierLen: number = this.earlierUnloadedIds().length;
@@ -4871,6 +5009,16 @@ export struct TopicDetailView {
                     }
                   })
                   SecondaryToolChip({
+                    iconName: 'UserSelected',
+                    label: this.filterMode === 'only_me' ? '查看全部楼层' : '只看自己',
+                    active: this.filterMode === 'only_me',
+                    palette: this.palette,
+                    onTap: () => {
+                      this.showSecondaryStrip = false;
+                      this.switchFilterMode(this.filterMode === 'only_me' ? 'all' : 'only_me');
+                    }
+                  })
+                  SecondaryToolChip({
                     iconName: this.detail.notificationLevel >= 2 ? 'BellSelected' : 'Bell',
                     label: this.detail.notificationLevel === 3
                       ? '已关注话题'
@@ -5058,6 +5206,17 @@ export struct TopicDetailView {
           }
           .width('100%')
           .id('reader_top_toolbar')
+          .visibility(
+            this.focusScrollAutoHide &&
+              this.detail !== null &&
+              this.errorMessage.length === 0 &&
+              !this.immersiveReaderActive &&
+              !this.immersiveChromeVisible &&
+              !this.showSecondaryStrip &&
+              !this.showSearchStrip
+              ? Visibility.None
+              : Visibility.Visible
+          )
           .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
             const h: number = Number(newS.height);
             if (Number.isFinite(h) && h > 0 && Math.abs(h - this.measuredTopBarHeightVp) > 1.5) {
@@ -5344,7 +5503,7 @@ export struct TopicDetailView {
             }
           }
           .alignItems(HorizontalAlign.End)
-          .visibility(this.immersiveReaderActive && !this.immersiveChromeVisible ? Visibility.None : Visibility.Visible)
+          .visibility((this.immersiveReaderActive || this.focusScrollAutoHide) && !this.immersiveChromeVisible ? Visibility.None : Visibility.Visible)
           .margin({ right: 12, bottom: this.controlsBottomVp() })
           .id('reader_action_group')
           .onSizeChange((_oldS: SizeOptions, newS: SizeOptions) => {
@@ -5873,19 +6032,23 @@ export struct TopicDetailView {
       if (this.totalFloorCount() <= 1 && this.filterMode === 'all') {
         Divider().color(this.readerPalette().hairline).strokeWidth(0.5)
       } else {
-        Row({ space: 8 }) {
+        Row({ space: 6 }) {
           Text(
             this.filterSwitching
               ? '切换中…'
               : (this.filterMode === 'summary'
-                ? '热门精选 · ' + this.detail.posts.length.toString() + ' 条'
+                ? '热门精选 · ' + Math.max(0, this.detail.posts.length - 1).toString() + ' 条'
                 : (this.filterMode === 'only_op'
-                  ? '楼主发言 · ' + this.detail.posts.length.toString() + ' 条'
-                  : Math.max(0, this.detail.postsCount - 1).toString() + ' 条回复'))
+                  ? '楼主发言 · ' + Math.max(this.detail.posts.length, this.detail.streamIds.length).toString() + ' 条'
+                  : (this.filterMode === 'only_me'
+                    ? '我的发言 · ' + Math.max(0, Math.max(this.detail.posts.length, this.detail.streamIds.length) - (this.detail.posts.length > 0 && this.detail.posts[0].postNumber === 1 && this.detail.posts[0].username.trim().toLowerCase() !== this.currentUsername.trim().toLowerCase() ? 1 : 0)).toString() + ' 条'
+                    : Math.max(0, this.detail.postsCount - 1).toString() + ' 条回复')))
           )
             .fontSize(12.5)
             .fontWeight(FontWeight.Medium)
             .fontColor(this.readerPalette().inkSecondary)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1)
 
           if (this.filterSwitching) {
@@ -5898,10 +6061,11 @@ export struct TopicDetailView {
 
           Row({ space: 2 }) {
             Text('全部')
-              .fontSize(11.8)
+              .fontSize(11.5)
               .fontWeight(this.filterMode === 'all' ? 600 : FontWeight.Normal)
               .fontColor(this.filterMode === 'all' ? this.readerPalette().activeChipText : this.readerPalette().inkTertiary)
-              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .maxLines(1)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(6)
               .backgroundColor(this.filterMode === 'all' ? this.readerPalette().canvas : Color.Transparent)
               .onClick(() => {
@@ -5910,10 +6074,11 @@ export struct TopicDetailView {
 
             if (this.detail.hasSummary) {
               Text('热门回复')
-                .fontSize(11.8)
+                .fontSize(11.5)
                 .fontWeight(this.filterMode === 'summary' ? 600 : FontWeight.Normal)
                 .fontColor(this.filterMode === 'summary' ? this.readerPalette().activeChipText : this.readerPalette().inkTertiary)
-                .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+                .maxLines(1)
+                .padding({ left: 8, right: 8, top: 4, bottom: 4 })
                 .borderRadius(6)
                 .backgroundColor(this.filterMode === 'summary' ? this.readerPalette().canvas : Color.Transparent)
                 .onClick(() => {
@@ -5922,14 +6087,27 @@ export struct TopicDetailView {
             }
 
             Text('只看楼主')
-              .fontSize(11.8)
+              .fontSize(11.5)
               .fontWeight(this.filterMode === 'only_op' ? 600 : FontWeight.Normal)
               .fontColor(this.filterMode === 'only_op' ? this.readerPalette().activeChipText : this.readerPalette().inkTertiary)
-              .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+              .maxLines(1)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
               .borderRadius(6)
               .backgroundColor(this.filterMode === 'only_op' ? this.readerPalette().canvas : Color.Transparent)
               .onClick(() => {
                 this.switchFilterMode('only_op');
+              })
+
+            Text('只看自己')
+              .fontSize(11.5)
+              .fontWeight(this.filterMode === 'only_me' ? 600 : FontWeight.Normal)
+              .fontColor(this.filterMode === 'only_me' ? this.readerPalette().activeChipText : this.readerPalette().inkTertiary)
+              .maxLines(1)
+              .padding({ left: 8, right: 8, top: 4, bottom: 4 })
+              .borderRadius(6)
+              .backgroundColor(this.filterMode === 'only_me' ? this.readerPalette().canvas : Color.Transparent)
+              .onClick(() => {
+                this.switchFilterMode('only_me');
               })
           }
           .padding(2)

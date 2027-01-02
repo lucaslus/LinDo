@@ -39,6 +39,8 @@
 | **桌面个人中心双栏分屏工作台** | `desktop-tauri/src/components/ProfileWorkbench.tsx` | 桌面宽屏左列表右阅读器工作台布局；移动端使用单页二级路由。 |
 | **macOS 应用内 DMG 覆盖升级 / Windows 便携版自更新** | `desktop-tauri/src-tauri/src/macos_update.rs`、`desktop-tauri/src/screens/UpdateNotice.tsx` | 桌面安装包分发与进程重启替换机制；Android 走 APK 安装器，HarmonyOS 走 AppGallery / AppTest。 |
 | **桌面系统托盘 / macOS Dock 未读角标 / 菜单栏适配** | `desktop-tauri/src-tauri/src/lib.rs`、`desktop-tauri/src-tauri/native/macos/` | 桌面操作系统任务栏/Dock 专属 API。 |
+| **Windows 切换应用图标时同步桌面/开始菜单快捷方式图标（#54）** | `desktop-tauri/src-tauri/src/pc_only/windows_shortcut_icon.rs` | 仅 Windows Shell `.lnk` 快捷方式（`IShellLinkW` / `SHChangeNotify`）专属能力；移动端无桌面 `.lnk` 快捷方式概念。 |
+| **桌面鼠标右键头像快捷复制菜单（LD-173）** | `desktop-tauri/src/features/pc-only/avatarContextMenu.tsx` | 依赖桌面鼠标右键上下文菜单（`onContextMenu`）快速复制用户 ID / `@提及` / 显示名称；移动端采用点击个人页/资料卡 `@ID` 复制交互。 |
 
 > **新增 PC 独占功能模板**：
 > 新增目录后请在此表追加一行：`功能模块 | desktop-tauri/src/features/pc-only/...（及 src-tauri/src/pc_only/...） | 明确说明移动端为何刻意省略`。

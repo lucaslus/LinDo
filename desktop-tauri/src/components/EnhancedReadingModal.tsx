@@ -61,7 +61,9 @@ import type {
 } from "../lib/types";
 import { LinDoIcons } from "./LinDoIcons";
 import { ReaderFloorNavigation, ReaderFloorScrubberRail } from "./ReaderEnhancements";
+import { handleBoostEmojiErrorCapture } from "./reader/readerSections";
 import { AvatarWithFlair } from "../screens/sharedUi";
+import { useUiVisualMode } from "../lib/uiVisualMode";
 import { SiteEmojiPicker } from "./SiteEmojiPicker";
 import { BOOST_QUICK_EMOJIS, BOOST_QUICK_PHRASES, ENHANCED_FLOOR_TOP_PADDING, EnhancedCookedBody, type EnhancedFloorJumpMode, EnhancedMiddleGapLoader, EnhancedPollCard, type EnhancedReadingModalProps, REPLY_QUICK_EMOJIS, ReactionImage, alignEnhancedFloorElement, applyOptimisticReactionToggle, attachEnhancedJumpSettleWatch, reactionAriaLabel, scrollElementIntoView, sortNodesByPostNumber, supplementMeta } from "./enhancedReading/enhancedReadingSections";
 export { type EnhancedReadingModalProps } from "./enhancedReading/enhancedReadingSections";
@@ -85,6 +87,7 @@ export function EnhancedReadingModal({
   onRequestGuestLogin,
 }: EnhancedReadingModalProps) {
   const titleId = `enhanced-reading-title-${topicId}`;
+  const { hideAvatars } = useUiVisualMode();
   // ==================== 基础加载状态 ====================
   const [phase, setPhase] = useState<"loading" | "ready" | "error">("loading");
   const [errorMessage, setErrorMessage] = useState("");
@@ -2785,14 +2788,16 @@ export function EnhancedReadingModal({
               className="group flex min-w-0 max-w-full items-center gap-2 text-left"
               title={`查看 @${post.username} 的个人资料`}
             >
-              <AvatarWithFlair
-                username={post.username}
-                avatarTemplate={post.avatarTemplate}
-                animatedAvatar={post.animatedAvatar}
-                primaryGroupName={post.primaryGroupName}
-                flair={post.flair}
-                sizePx={isOp ? 32 : 26}
-              />
+              {!hideAvatars && (
+                <AvatarWithFlair
+                  username={post.username}
+                  avatarTemplate={post.avatarTemplate}
+                  animatedAvatar={post.animatedAvatar}
+                  primaryGroupName={post.primaryGroupName}
+                  flair={post.flair}
+                  sizePx={isOp ? 32 : 26}
+                />
+              )}
               <span
                 className="truncate text-[13px] font-semibold group-hover:underline"
                 style={{ color: "var(--ink-primary)" }}
@@ -3131,7 +3136,7 @@ export function EnhancedReadingModal({
                         color: "var(--ink-primary)",
                       }}
                     >
-                      {boost.username && (
+                      {!hideAvatars && boost.username && (
                         <button
                           type="button"
                           onClick={() => onInspectUser(boost.username)}
@@ -3152,6 +3157,7 @@ export function EnhancedReadingModal({
                       <span
                         className="lindo-cooked lindo-enhanced-boost-html min-w-0"
                         style={{ color: "var(--ink-primary)" }}
+                        onErrorCapture={handleBoostEmojiErrorCapture}
                         dangerouslySetInnerHTML={{ __html: boostHtml }}
                       />
                       {canDeleteBoost && (

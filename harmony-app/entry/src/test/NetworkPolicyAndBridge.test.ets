@@ -35,14 +35,23 @@ import {
 } from '../main/ets/core/network/PostLoginSettlePolicy';
 import {
   BridgeHttpResponse,
+  ParsedProxyEndpoint,
   WebBridgeContract,
   canOfferForceDirectRecovery,
   canOfferSmartAutoRecovery,
+  describeChallengeLoopingHint,
   describeChallengeWidgetSubresourceBlocked,
+  describeVerifyLoopEgressIssue,
   isChallengeFramePageLoopingConsoleMessage,
   isCriticalChallengeWidgetSubresourceFailure,
+  isLinuxDoEcosystemOrChallengeUrl,
   isVerificationChallengeLooping,
+  parseProxyHostPort,
+  resolveModalPostChallengeReturnUrl,
+  shouldEnableModalLinuxDoChallengeProtection,
+  shouldNavigateBackInsideModal,
 } from '../main/ets/core/network/WebBridgeContract';
+import { HarmonyLindoWebViewHost } from '../main/ets/core/network/HarmonyLindoWebViewHost';
 
 export default function networkPolicyAndBridgeTest(): void {
   describe('NetworkPolicyAndBridgeSuite', () => {
@@ -373,9 +382,9 @@ export default function networkPolicyAndBridgeTest(): void {
     });
 
     it('appUpdateManager_semverManifestAndSha256SumsSynthesis', 0, () => {
-      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.7');
-      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(269);
-      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002269);
+      expect(AppUpdateManager.CURRENT_VERSION).assertEqual('1.2.8');
+      expect(AppUpdateManager.CURRENT_BUILD_NUMBER).assertEqual(272);
+      expect(AppUpdateManager.CURRENT_HARMONY_VERSION_CODE).assertEqual(1002272);
       AppUpdateManager.resetPreviewStateForTest();
       expect(AppUpdateManager.previewCheckDue(1_000_000)).assertTrue();
       expect(AppUpdateManager.hasAvailableUpdate()).assertFalse();
@@ -568,6 +577,34 @@ export default function networkPolicyAndBridgeTest(): void {
       expect(canOfferForceDirectRecovery('ech_force_direct', true, false, false, true, '')).assertFalse();
       expect(canOfferForceDirectRecovery('smart_auto', true, false, true, true, '')).assertFalse();
 
+      expect(describeVerifyLoopEgressIssue(false, false)).assertEqual('');
+      expect(describeVerifyLoopEgressIssue(true, false)).assertContain('关闭 IPv6');
+      expect(describeVerifyLoopEgressIssue(true, false)).assertContain('全局模式无效');
+      expect(describeVerifyLoopEgressIssue(false, true)).assertContain('同一固定节点策略组');
+      expect(describeChallengeLoopingHint(true, true, false, '')).assertEqual('验证反复跳转，可切换代理为全局模式重试');
+      expect(describeChallengeLoopingHint(false, true, false, '')).assertContain('关闭 IPv6');
+      expect(describeChallengeLoopingHint(false, false, false, '  自定义诊断提示  ')).assertEqual('自定义诊断提示');
+      expect(describeChallengeLoopingHint(false, true, false, '   ')).assertContain('关闭 IPv6');
+      expect(describeChallengeLoopingHint(false, false, false, '')).assertContain('固定代理单节点');
+
+      const p4: ParsedProxyEndpoint | null = parseProxyHostPort('127.0.0.1:7890');
+      expect(p4 !== null && p4.host === '127.0.0.1' && p4.port === 7890).assertTrue();
+      const pDomain: ParsedProxyEndpoint | null = parseProxyHostPort('proxy.lan:10808');
+      expect(pDomain !== null && pDomain.host === 'proxy.lan' && pDomain.port === 10808).assertTrue();
+      const p6: ParsedProxyEndpoint | null = parseProxyHostPort('[2001:db8::1]:7890');
+      expect(p6 !== null && p6.host === '2001:db8::1' && p6.port === 7890).assertTrue();
+      expect(parseProxyHostPort('') === null).assertTrue();
+      expect(parseProxyHostPort(':0') === null).assertTrue();
+      expect(parseProxyHostPort('2001:db8::1') === null).assertTrue();
+      expect(parseProxyHostPort('[2001:db8::1]') === null).assertTrue();
+      expect(parseProxyHostPort('[2001:db8::1:7890') === null).assertTrue();
+      expect(parseProxyHostPort('2001:db8::1]:7890') === null).assertTrue();
+      expect(parseProxyHostPort('http://127.0.0.1:7890') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:7890/pac') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:0') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:65536') === null).assertTrue();
+      expect(parseProxyHostPort('127.0.0.1:78.9') === null).assertTrue();
+
       NetworkPolicyEngine.resetReadingSyncChallengeState();
       expect(NetworkPolicyEngine.deferReadingTimings(1, 10_000)).assertEqual(120_000);
       expect(NetworkPolicyEngine.deferReadingTimings(1, 12_000)).assertEqual(118_000);
@@ -599,6 +636,55 @@ export default function networkPolicyAndBridgeTest(): void {
         true
       );
       expect(capped.decision).assertEqual('complete');
+    });
+
+    it('zeroJsChallengeProbeGuardAndBrowseModalRedEnvelopeProtection', 0, () => {
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/challenge', false)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/', true)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/login', false)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/session/otp/tok', false)).assertFalse();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/', false)).assertTrue();
+      expect(HarmonyLindoWebViewHost.shouldRunBridgeDocumentJsProbes('https://linux.do/t/3461574', false)).assertTrue();
+
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://credit.linux.do/redenvelope/123')).assertTrue();
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://linux.do/apps/019a')).assertTrue();
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://github.com/lucaslus/LinDo')).assertFalse();
+      expect(isLinuxDoEcosystemOrChallengeUrl('https://credit.linux.do:80@evil.example/phish')).assertFalse();
+
+      expect(shouldEnableModalLinuxDoChallengeProtection(
+        'browse',
+        'https://credit.linux.do/redenvelope/123',
+        'https://linux.do/session/sso_provider?sso=x'
+      )).assertTrue();
+      expect(shouldEnableModalLinuxDoChallengeProtection(
+        'browse',
+        'https://github.com/lucaslus/LinDo',
+        'https://github.com/lucaslus/LinDo'
+      )).assertFalse();
+      expect(shouldEnableModalLinuxDoChallengeProtection(
+        'browse',
+        'https://x.linux.do:80@evil.example/phish',
+        'https://x.linux.do:80@evil.example/phish'
+      )).assertFalse();
+
+      expect(resolveModalPostChallengeReturnUrl(
+        'browse',
+        'https://credit.linux.do/redenvelope/123',
+        'https://linux.do/session/sso_provider?sso=x&sig=y'
+      )).assertEqual('https://credit.linux.do/redenvelope/123');
+      expect(resolveModalPostChallengeReturnUrl(
+        'browse',
+        'https://linux.do/apps',
+        'https://linux.do/apps/019a?next=/login&id=7#session'
+      )).assertEqual('https://linux.do/apps/019a?next=/login&id=7#session');
+      expect(resolveModalPostChallengeReturnUrl(
+        'browse',
+        'https://credit.linux.do/redenvelope/123',
+        'https://x.linux.do:80@evil.example/apps/1'
+      )).assertEqual('https://credit.linux.do/redenvelope/123');
+
+      expect(shouldNavigateBackInsideModal(false, true, 'https://linux.do/challenge?pivot=1')).assertFalse();
+      expect(shouldNavigateBackInsideModal(false, true, 'https://linux.do/challenge-topic')).assertTrue();
     });
   });
 }

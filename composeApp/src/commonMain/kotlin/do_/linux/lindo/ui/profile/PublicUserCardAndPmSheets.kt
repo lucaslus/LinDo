@@ -24,6 +24,7 @@ import do_.linux.lindo.ui.reader.*
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.key.key
@@ -83,6 +85,7 @@ import do_.linux.lindo.core.copy.*
 import do_.linux.lindo.core.model.GrantedBadge
 import do_.linux.lindo.core.model.PrivateMessageSendOutcome
 import do_.linux.lindo.core.model.TopicSummary
+import do_.linux.lindo.core.model.UserFullProfileSummary
 import do_.linux.lindo.core.model.PendingPostItem
 import do_.linux.lindo.core.model.UserActivityItem
 import do_.linux.lindo.core.network.ApiFailureKind
@@ -593,6 +596,102 @@ internal fun UserPrivateMessagesSheet(
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
+private fun PublicUserRestrictionBanner(profile: UserFullProfileSummary) {
+    val palette = LocalPalette.current
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        if (profile.isSuspended || profile.isSilenced) {
+            val isBan = profile.isSuspended
+            val accent = if (isBan) {
+                if (palette.isDark) Color(0xFFF87171) else Color(0xFFDC2626)
+            } else {
+                if (palette.isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+            }
+            val bg = accent.copy(alpha = if (palette.isDark) 0.14f else 0.09f)
+            val border = accent.copy(alpha = if (palette.isDark) 0.32f else 0.24f)
+            val headline = if (isBan) {
+                when {
+                    profile.isPermanentlySuspended -> "该账号已被永久封禁"
+                    profile.suspendedTill.isNotBlank() -> "该账号已被封禁至 ${profile.suspendedTill}"
+                    else -> "该账号已被封禁处理"
+                }
+            } else {
+                when {
+                    profile.isPermanentlySilenced -> "该账号已被永久禁言"
+                    profile.silencedTill.isNotBlank() -> "该账号已被禁言至 ${profile.silencedTill}"
+                    else -> "该账号已被禁言处理"
+                }
+            }
+            val reason = (if (isBan) profile.suspendReason else profile.silenceReason).trim()
+            val shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(8.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("public_user_restriction_banner")
+                    .clip(shape)
+                    .background(bg)
+                    .border(0.8.dp, border, shape)
+                    .padding(horizontal = 11.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = LinDoIcons.AlertTriangle,
+                        contentDescription = null,
+                        modifier = Modifier.size(14.dp),
+                        tint = accent
+                    )
+                    Text(
+                        text = headline,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accent
+                    )
+                }
+                if (reason.isNotEmpty()) {
+                    Text(
+                        text = "原因：$reason",
+                        fontSize = 11.8.sp,
+                        lineHeight = 16.sp,
+                        color = palette.inkSecondary
+                    )
+                }
+            }
+        }
+        if (profile.profileHidden) {
+            val shape = if (palette.isLightweight) RectangleShape else RoundedCornerShape(8.dp)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("public_user_hidden_profile_banner")
+                    .clip(shape)
+                    .background(palette.subtleSurface)
+                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = LinDoIcons.Lock,
+                    contentDescription = null,
+                    modifier = Modifier.size(13.dp),
+                    tint = palette.inkTertiary
+                )
+                Text(
+                    text = "该用户已隐藏个人公开资料",
+                    fontSize = 12.sp,
+                    color = palette.inkSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
 internal fun PublicUserCardSheet(
     username: String,
     browse: ProfileActivityList = remember(username) { ProfileActivityList() },
@@ -960,7 +1059,7 @@ internal fun PublicUserCardSheet(
                     }
                 }
 
-                    if (!isViewingSelf) {
+                    if (!isViewingSelf && p?.isSuspended != true) {
                         if (isLoading && p == null) {
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1094,6 +1193,9 @@ internal fun PublicUserCardSheet(
                                 }
                             }
                         }
+                    }
+                    if (p != null && (p.isSuspended || p.isSilenced || p.profileHidden)) {
+                        PublicUserRestrictionBanner(profile = p)
                     }
                 }
             }

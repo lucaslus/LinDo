@@ -109,6 +109,12 @@ export class StoredPreferencesSnapshot {
   verticalFloorScrubber: boolean = true;
   openExternalLinksInAppTab: boolean = true;
   pendingFeedNewTopicsOnly: boolean = false;
+  showFeedCreatedTime: boolean = false;
+  showFeedBookmarkBadge: boolean = false;
+  showFeedTopicExcerpt: boolean = false;
+  hideAvatars: boolean = false;
+  focusScrollAutoHide: boolean = false;
+  enableMessageNotifications: boolean = true;
   chatRich: boolean = true;
   navOrder: string = 'HOME,DISCOVER,PUBLISH,MESSAGES,PROFILE';
   discoverSectionOrder: string = 'HOT_TOPICS,CATEGORIES,TAGS,ECOSYSTEM';

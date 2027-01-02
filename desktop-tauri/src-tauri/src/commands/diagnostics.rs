@@ -193,9 +193,23 @@ pub async fn probe_and_recommend_network(
         let st = engine.state.lock().unwrap();
         st.preferences.ech_routing_mode.clone()
     };
+    let verify_loop_detected = engine
+        .verify_coord
+        .lock()
+        .unwrap()
+        .has_unresolved_ineffective_clearance()
+        || engine
+            .challenge_loop_detector
+            .lock()
+            .unwrap()
+            .is_loop_detected(lindo_core::bridge::now_epoch_ms());
     let force_probe = force.unwrap_or(true);
     tauri::async_runtime::spawn_blocking(move || {
-        ech_desktop::probe_and_recommend_desktop_network(&mode_pref, force_probe)
+        ech_desktop::probe_and_recommend_desktop_network_with_loop_state(
+            &mode_pref,
+            force_probe,
+            verify_loop_detected,
+        )
     })
     .await
     .map_err(|e| format!("网络模式智能检测失败：{e}"))?

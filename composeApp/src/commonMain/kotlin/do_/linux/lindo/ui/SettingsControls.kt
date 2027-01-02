@@ -550,7 +550,11 @@ internal fun NetworkRoutingSetting(
     probe: suspend () -> LinuxDoRepository.ForumProbeResult = { LinuxDoRepository.testForumConnection() }
 ) {
     if (!EchRoutingPolicy.snapshot.supported) return
-    val selected = EchRoutingPolicy.mode
+    val rawSelected = EchRoutingPolicy.mode
+    val selected = if (rawSelected == EchRoutingMode.SYSTEM_DEFAULT) EchRoutingMode.SMART_AUTO else rawSelected
+    val snapshotModeNormalized = EchRoutingPolicy.snapshot.mode.let {
+        if (it == EchRoutingMode.SYSTEM_DEFAULT) EchRoutingMode.SMART_AUTO else it
+    }
     val scope = rememberCoroutineScope()
     var working by remember { mutableStateOf(false) }
     var state by remember(selected) { mutableStateOf(RouteAction.IDLE) }
@@ -563,7 +567,7 @@ internal fun NetworkRoutingSetting(
         }
     }
     fun runAction(erase: Boolean) {
-        if (working || (!erase && EchRoutingPolicy.snapshot.mode != selected)) return
+        if (working || (!erase && snapshotModeNormalized != selected)) return
         working = true
         state = if (erase) RouteAction.CLEARING else RouteAction.TESTING
         scope.launch {
@@ -592,10 +596,10 @@ internal fun NetworkRoutingSetting(
     val controls: @Composable () -> Unit = {
         Column(Modifier.widthIn(max = 360.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             SettingsChoices(
-                options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.FORCE_DIRECT, EchRoutingMode.SYSTEM_DEFAULT),
+                options = listOf(EchRoutingMode.SMART_AUTO, EchRoutingMode.FORCE_DIRECT),
                 selected = selected, label = { it.labelZh }, fillRow = true,
                 onSelect = { next ->
-                    if (next != selected) {
+                    if (next != selected || rawSelected == EchRoutingMode.SYSTEM_DEFAULT) {
                         if (next == EchRoutingMode.FORCE_DIRECT) {
                             showForceDirectConfirm = true
                         } else {
@@ -618,7 +622,7 @@ internal fun NetworkRoutingSetting(
                 )
             }
             RouteActionRow(
-                state, !working && EchRoutingPolicy.snapshot.mode == selected, clear != null && !working,
+                state, !working && snapshotModeNormalized == selected, clear != null && !working,
                 showClear = clear != null,
                 test = { if (state == RouteAction.CONFIRM) state = RouteAction.IDLE else runAction(false) },
                 erase = { if (state == RouteAction.CONFIRM) runAction(true) else state = RouteAction.CONFIRM }

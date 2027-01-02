@@ -80,6 +80,56 @@ class RichContentAndMarkdownSpecTest {
         assertNull(extractPastedLinuxDoTopicLink("https://connect.linux.do/t/topic/3328943"))
         assertNull(extractPastedLinuxDoTopicLink("https://linux.do/login"))
         assertNull(extractPastedLinuxDoTopicLink("https://linux.do/u/lucas"))
+
+        // Direct Topic ID search targets (#id, t/id, id/floor, p/id, and bare numeric ID)
+        assertEquals(
+            do_.linux.lindo.core.site.SearchDirectTopicTarget(
+                PastedLinuxDoLinkTarget.Topic(3374964, null, "https://linux.do/t/topic/3374964"),
+                isExplicit = true
+            ),
+            do_.linux.lindo.core.site.extractSearchDirectTopicTarget("#3374964")
+        )
+        assertEquals(
+            do_.linux.lindo.core.site.SearchDirectTopicTarget(
+                PastedLinuxDoLinkTarget.Topic(3374964, 28, "https://linux.do/t/topic/3374964/28"),
+                isExplicit = true
+            ),
+            do_.linux.lindo.core.site.extractSearchDirectTopicTarget("t/3374964/28")
+        )
+        assertEquals(
+            do_.linux.lindo.core.site.SearchDirectTopicTarget(
+                PastedLinuxDoLinkTarget.Topic(3374964, 999_999, "https://linux.do/t/topic/3374964/last"),
+                isExplicit = true
+            ),
+            do_.linux.lindo.core.site.extractSearchDirectTopicTarget("3374964/last")
+        )
+        assertEquals(
+            do_.linux.lindo.core.site.SearchDirectTopicTarget(
+                PastedLinuxDoLinkTarget.Post(987654, "https://linux.do/p/987654"),
+                isExplicit = true
+            ),
+            do_.linux.lindo.core.site.extractSearchDirectTopicTarget("p/987654")
+        )
+        assertEquals(
+            do_.linux.lindo.core.site.SearchDirectTopicTarget(
+                PastedLinuxDoLinkTarget.Topic(3374964, null, "https://linux.do/t/topic/3374964"),
+                isExplicit = false
+            ),
+            do_.linux.lindo.core.site.extractSearchDirectTopicTarget("3374964")
+        )
+        assertEquals(
+            do_.linux.lindo.core.site.SearchDirectTopicTarget(
+                PastedLinuxDoLinkTarget.Topic(80, 443, "https://linux.do/t/topic/80/443"),
+                isExplicit = false
+            ),
+            do_.linux.lindo.core.site.extractSearchDirectTopicTarget("80/443")
+        )
+        assertNull(do_.linux.lindo.core.site.extractSearchDirectTopicTarget("0"))
+        assertNull(do_.linux.lindo.core.site.extractSearchDirectTopicTarget("#3374964/0"))
+        assertNull(do_.linux.lindo.core.site.extractSearchDirectTopicTarget("t/3374964/0"))
+        assertNull(do_.linux.lindo.core.site.extractSearchDirectTopicTarget("#3374964/9999999999"))
+        assertNull(do_.linux.lindo.core.site.extractSearchDirectTopicTarget("9999999999"))
+        assertNull(do_.linux.lindo.core.site.extractSearchDirectTopicTarget("linux.do 签到"))
     }
 
     @Test
@@ -333,7 +383,7 @@ class RichContentAndMarkdownSpecTest {
             )
             assertTrue(capturedUrl.contains("filter=summary"), "Expected filter=summary query param, got: $capturedUrl")
             LinuxDoRepository.fetchTopicDetail(3155790, trackVisit = false, targetPostNumber = 28124, filterSummary = true)
-            assertTrue(capturedUrl.endsWith("/3155790/28124.json?filter=summary"), capturedUrl)
+            assertTrue(capturedUrl.endsWith("/3155790/28124.json?filter=summary&include_suggested=true"), capturedUrl)
             assertTrue(freshSummary.hasSummary)
             assertEquals(1, freshSummary.suggestedTopics.size)
             assertEquals(88, freshSummary.suggestedTopics.first().originalPoster.id)
@@ -370,6 +420,52 @@ class RichContentAndMarkdownSpecTest {
             assertEquals(3, bar.filteredReplyCount)
             assertTrue(bar.label.contains("热门精选"))
             assertTrue(bar.label.contains("3"))
+
+            val onlyMeBar = TopicFilterTransition.describeFilterBar(merged, TopicRepliesFilterMode.ONLY_ME)
+            assertEquals(3, onlyMeBar.filteredReplyCount)
+            assertEquals("我的发言 · 3 条", onlyMeBar.label)
+
+            val tailMerged = do_.linux.lindo.core.model.TopicTailRefresh.merge(
+                prevDetail = merged,
+                incomingStreamTailIds = listOf(1090, 1091),
+                fetchedPosts = listOf(
+                    PostItemModel(id = 1090, postNumber = 50, userId = 88, username = "other_user", cookedHtml = "<p>other</p>"),
+                    PostItemModel(id = 1091, postNumber = 51, userId = 99, username = "my_user", cookedHtml = "<p>mine</p>")
+                ),
+                onlyOpFilter = false,
+                filterUsername = "my_user"
+            )
+            assertEquals(1, tailMerged.addedCount)
+            assertEquals(listOf(1, 18, 42, 51), tailMerged.detail.posts.map { it.postNumber })
+
+            val defaultPrefs = do_.linux.lindo.ui.CustomizationPreferences()
+            assertFalse(defaultPrefs.showFeedCreatedTime)
+            assertFalse(defaultPrefs.showFeedBookmarkBadge)
+            assertFalse(defaultPrefs.showFeedTopicExcerpt)
+            assertFalse(defaultPrefs.hideAvatars)
+            assertFalse(defaultPrefs.focusScrollAutoHide)
+            assertTrue(defaultPrefs.enableMessageNotifications)
+
+            // LD-161: SearchSortOrder includes LATEST_TOPIC and READ
+            assertEquals("latest_topic", do_.linux.lindo.core.copy.SearchSortOrder.LATEST_TOPIC.wireOrder)
+            assertEquals("read", do_.linux.lindo.core.copy.SearchSortOrder.READ.wireOrder)
+
+            // LD-157: Base64CipherDetector decodes URLs & Chinese text while rejecting hex/identifiers/URLs
+            val urlEncoded = "aHR0cHM6Ly9saW51eC5kby90L3RvcGljLzMzMjg5NDM="
+            val b64Hits = do_.linux.lindo.core.render.Base64CipherDetector.detectFromPlainText("分享链接：$urlEncoded")
+            assertEquals(1, b64Hits.size)
+            assertEquals("https://linux.do/t/topic/3328943", b64Hits.first().decoded)
+            assertTrue(b64Hits.first().isUrl)
+            val zhHits = do_.linux.lindo.core.render.Base64CipherDetector.detectFromPlainText(
+                "口令：55yf6K+aIMK3IOWPi+WWhCDCtyDlm6Lnu5Mgwrcg5LiT5Lia"
+            )
+            assertEquals(1, zhHits.size)
+            assertTrue(zhHits.first().decoded.contains("真诚"))
+            assertTrue(
+                do_.linux.lindo.core.render.Base64CipherDetector.detectFromPlainText(
+                    "SHA256 5b440363d3a006faa0ac2c03ba092965ddc5ebfe011ca9de2b8933333e001dc4 TopicReaderFloatingBottomActions https://example.com/$urlEncoded https://example.com/auth?token=$urlEncoded#$urlEncoded"
+                ).isEmpty()
+            )
         } finally {
             UserApiKeyAuthManager.webViewHttpExecutor = prevHttp
         }

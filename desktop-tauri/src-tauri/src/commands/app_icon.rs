@@ -516,6 +516,7 @@ pub(crate) fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: O
                     {
                         sync_windows_taskbar_and_small_icon(&w, &default_icon);
                         sync_windows_app_user_model_properties(&w, "emblem_amber", None);
+                        crate::pc_only::windows_shortcut_icon::sync_windows_shortcut_icons(None);
                     }
                 }
                 if let Some(tray) = app.tray_by_id("main_tray") {
@@ -554,6 +555,7 @@ pub(crate) fn apply_native_desktop_icon(app: &AppHandle, key: &str, png_bytes: O
                 sync_windows_taskbar_and_small_icon(&w, &img);
                 let ico_path = write_windows_app_icon_ico(&normalized, &img);
                 sync_windows_app_user_model_properties(&w, &normalized, ico_path.as_deref());
+                crate::pc_only::windows_shortcut_icon::sync_windows_shortcut_icons(ico_path.as_deref());
             }
         }
         if let Some(tray) = app.tray_by_id("main_tray") {

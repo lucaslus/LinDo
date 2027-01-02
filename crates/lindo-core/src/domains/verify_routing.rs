@@ -225,6 +225,28 @@ pub fn decide_rescue_banner_with_tried_modes(
     }
 }
 
+/// Canonical single-track guidance when an active verification window hits a repeated challenge
+/// loop (`ChallengeLoop`) on a proxied/VPN route whose egress IP family or exit node is split.
+///
+/// Distinguishes:
+/// - `dual_stack_split`: same proxy node exits `linux.do` over IPv4 (`A`-only) and
+///   `challenges.cloudflare.com` over IPv6 (`AAAA`), where switching to Global mode does not help
+///   and disabling IPv6 (`ipv6: false` / `ipv4_only`) or picking an IPv4-consistent node fixes it.
+/// - `cross_route_split`: `linux.do` and `challenges.cloudflare.com` exit through two different
+///   same-family IPs (e.g. rule split or load-balance/auto-test hopping).
+pub fn describe_verify_loop_egress_issue(
+    dual_stack_split: bool,
+    cross_route_split: bool,
+) -> Option<&'static str> {
+    if dual_stack_split {
+        Some("同一节点下论坛走 IPv4、验证码走 IPv6 导致验证循环（切全局模式无效），请在代理中关闭 IPv6 后重试")
+    } else if cross_route_split {
+        Some("检测到论坛与验证码走不同代理出口，请将二者放入同一固定节点策略组（勿开启自动测速/负载均衡）后重试")
+    } else {
+        None
+    }
+}
+
 /// LD-186: Canonical single-track arbiter for in-place quick network mode switching on
 /// foreground offline / connection failure / short-burst 429 states across Desktop, Android,
 /// HarmonyOS, and iOS.
@@ -1156,11 +1178,14 @@ fn linux_do_https_path(raw_url: &str) -> Option<&str> {
     } else {
         return None;
     };
-    let (host, path) = match rest.find('/') {
+    let (authority, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], &rest[idx..]),
         None => (rest, "/"),
     };
-    if host.eq_ignore_ascii_case("linux.do") {
+    if authority.contains('@') {
+        return None;
+    }
+    if authority.eq_ignore_ascii_case("linux.do") || authority.eq_ignore_ascii_case("linux.do:443") {
         Some(path)
     } else {
         None
@@ -1240,4 +1265,178 @@ pub fn decide_login_challenge_pivot(
         }
     }
     LoginChallengePivotAction::None
+}
+
+// ============================================================================
+// Single-Track Modal Ecosystem & Post-Challenge Return URL Rules
+// ============================================================================
+
+fn normalize_bare_hostname_lower(raw_host: &str) -> Option<String> {
+    let trimmed = raw_host.trim().trim_end_matches('.');
+    if trimmed.is_empty()
+        || trimmed.contains('@')
+        || trimmed.contains(':')
+        || trimmed.contains('/')
+        || trimmed.contains('?')
+        || trimmed.contains('#')
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let bare = lower.strip_prefix("www.").unwrap_or(&lower);
+    if bare.is_empty() {
+        None
+    } else {
+        Some(bare.to_string())
+    }
+}
+
+fn is_linux_do_ecosystem_bare_host(bare: &str) -> bool {
+    bare == "linux.do" || bare.ends_with(".linux.do")
+}
+
+fn is_cloudflare_challenge_bare_host(bare: &str) -> bool {
+    bare == "cloudflare.com" || bare.ends_with(".cloudflare.com")
+}
+
+/// Returns `true` when `raw_host` is an authoritative `linux.do` / `*.linux.do` ecosystem host
+/// or a `*.cloudflare.com` challenge widget host (rejecting RFC 3986 userinfo `@`, ports, or paths).
+pub fn is_linux_do_ecosystem_or_challenge_host(raw_host: &str) -> bool {
+    let Some(bare) = normalize_bare_hostname_lower(raw_host) else {
+        return false;
+    };
+    is_linux_do_ecosystem_bare_host(&bare) || is_cloudflare_challenge_bare_host(&bare)
+}
+
+fn parse_credential_free_https_url(raw_url: &str) -> Option<url::Url> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    if let Some(port) = parsed.port() {
+        if port != 443 {
+            return None;
+        }
+    }
+    Some(parsed)
+}
+
+/// Returns `true` when `raw_url` is a credential-free `https://` URL on `linux.do`, `*.linux.do`
+/// (Connect, Credit red envelopes, CDK, Mini-Apps), or `*.cloudflare.com`.
+/// Rejects RFC 3986 authority userinfo (`https://x.linux.do:80@evil.com/...`), non-HTTPS schemes,
+/// and non-standard ports.
+pub fn is_linux_do_ecosystem_or_challenge_url(raw_url: &str) -> bool {
+    let Some(parsed) = parse_credential_free_https_url(raw_url) else {
+        return false;
+    };
+    parsed
+        .host_str()
+        .is_some_and(is_linux_do_ecosystem_or_challenge_host)
+}
+
+/// Single-track predicate deciding whether an in-app WebView modal (`LOGIN`, `VERIFICATION`, or
+/// `BROWSE` for LDC red envelopes / CDK / Connect / Mini-Apps) participates in Cloudflare 403
+/// clearance hygiene, Tier-2 `/challenge` pivot recovery, and inline rescue banners.
+pub fn should_enable_modal_linux_do_challenge_protection(
+    is_login_or_verify: bool,
+    initial_url: &str,
+    current_url: &str,
+) -> bool {
+    is_login_or_verify
+        || is_linux_do_ecosystem_or_challenge_url(initial_url)
+        || is_linux_do_ecosystem_or_challenge_url(current_url)
+}
+
+fn is_ephemeral_modal_auth_or_challenge_path(path_lower: &str) -> bool {
+    path_lower == "/challenge"
+        || path_lower.starts_with("/challenge/")
+        || path_lower == "/login"
+        || path_lower.starts_with("/login/")
+        || path_lower == "/session"
+        || path_lower.starts_with("/session/")
+        || path_lower == "/oauth2"
+        || path_lower.starts_with("/oauth2/")
+        || path_lower == "/auth"
+        || path_lower.starts_with("/auth/")
+        || path_lower == "/u/email-login"
+        || path_lower.starts_with("/u/email-login/")
+}
+
+/// Resolves the authoritative target URL to reload after `https://linux.do/challenge` completes
+/// Tier-2 clearance (or after a challenge-loop toolbar refresh / route switch):
+/// - `is_login == true`: always returns `start_url.trim()`.
+/// - `is_login == false` (`BROWSE`): if `pre_pivot_url` is a credential-free `https://*.linux.do`
+///   non-ephemeral page (e.g. `https://linux.do/apps/019a2a58?tab=claim#gift` tapped from `/apps`),
+///   preserves it verbatim (including query & fragment); if `pre_pivot_url` is empty, untrusted, on
+///   `cloudflare.com`, or an intermediate OAuth/SSO/challenge hop (`/session/sso_provider`,
+///   `/oauth2/authorize`, `/login`, `/challenge`, `/u/email-login`), restarts cleanly from
+///   `start_url.trim()` (e.g. `https://credit.linux.do/redenvelope/123` so a fresh OAuth state/nonce
+///   is minted).
+pub fn resolve_modal_post_challenge_return_url(
+    is_login: bool,
+    start_url: &str,
+    pre_pivot_url: &str,
+) -> String {
+    let clean_start = start_url.trim();
+    if is_login {
+        return clean_start.to_string();
+    }
+    let candidate = pre_pivot_url.trim();
+    let Some(parsed) = parse_credential_free_https_url(candidate) else {
+        return clean_start.to_string();
+    };
+    let Some(bare_host) = parsed.host_str().and_then(normalize_bare_hostname_lower) else {
+        return clean_start.to_string();
+    };
+    if !is_linux_do_ecosystem_bare_host(&bare_host) {
+        return clean_start.to_string();
+    }
+    let path_lower = parsed.path().to_ascii_lowercase();
+    if is_ephemeral_modal_auth_or_challenge_path(&path_lower) {
+        clean_start.to_string()
+    } else {
+        candidate.to_string()
+    }
+}
+
+/// Single-track back-navigation guard for both system Back and visible top-bar Back buttons in
+/// `LOGIN` and `BROWSE` modals:
+/// - Never navigates backward when `!can_go_back` or while currently on `https://linux.do/challenge`
+///   (dismissing the modal instead of popping back into an aborted 403/SSO challenge loop).
+/// - In `LOGIN` mode, blocks backward navigation on `linux.do` / `*.linux.do` while allowing
+///   third-party OAuth hosts (e.g. `accounts.google.com`) to step back.
+/// - In `BROWSE` mode, allows normal multi-page backward navigation on all non-`/challenge` pages.
+pub fn should_navigate_back_inside_modal(
+    is_login: bool,
+    can_go_back: bool,
+    current_url: &str,
+) -> bool {
+    if !can_go_back {
+        return false;
+    }
+    if is_challenge_route_url(current_url) {
+        return false;
+    }
+    if !is_login {
+        return true;
+    }
+    let trimmed = current_url.trim();
+    let Ok(parsed) = url::Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "https" | "http")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return false;
+    }
+    let Some(bare_host) = parsed.host_str().and_then(normalize_bare_hostname_lower) else {
+        return false;
+    };
+    !is_linux_do_ecosystem_bare_host(&bare_host)
 }

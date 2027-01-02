@@ -13,6 +13,10 @@ export interface UiVisualMode {
   hideMascot: boolean;
   /** Effective UI & avatar animation allowance: false when disabled by user OR lightweight theme is active. */
   enableAnimations: boolean;
+  /** Suppresses user avatar image loading & collapses reading/feed avatar slots (LD-131). */
+  hideAvatars?: boolean;
+  /** Auto-collapses top & bottom bars on downward scroll in feed & reader (LD-050). */
+  focusScrollAutoHide?: boolean;
 }
 
 export function normalizeThemeStyle(raw?: string | null): ThemeStylePref {
@@ -23,7 +27,11 @@ export function resolveUiVisualMode(
   themeStyleRaw?: string | null,
   hideMascotPref?: boolean,
   enableAnimationsPref = true,
-  isDark?: boolean
+  isDark?: boolean,
+  extra?: {
+    hideAvatars?: boolean;
+    focusScrollAutoHide?: boolean;
+  }
 ): UiVisualMode {
   const themeStyle = normalizeThemeStyle(themeStyleRaw);
   const lightweight = themeStyle === "lightweight";
@@ -35,6 +43,10 @@ export function resolveUiVisualMode(
     hideMascotPref: pref,
     hideMascot: pref || lightweight,
     enableAnimations: !lightweight && enableAnimationsPref !== false,
+    ...(typeof extra?.hideAvatars === "boolean" ? { hideAvatars: extra.hideAvatars } : {}),
+    ...(typeof extra?.focusScrollAutoHide === "boolean"
+      ? { focusScrollAutoHide: extra.focusScrollAutoHide }
+      : {}),
   };
 }
 
@@ -44,6 +56,8 @@ const DEFAULT_UI_VISUAL_MODE: UiVisualMode = {
   hideMascotPref: false,
   hideMascot: false,
   enableAnimations: true,
+  hideAvatars: false,
+  focusScrollAutoHide: false,
 };
 
 export const UiVisualModeContext = createContext<UiVisualMode>(DEFAULT_UI_VISUAL_MODE);

@@ -4,6 +4,10 @@ import do_.linux.lindo.ui.navigation.*
 import do_.linux.lindo.ui.reader.*
 import do_.linux.lindo.ui.theme.*
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -262,6 +266,35 @@ internal fun rememberImmersiveChromeVisible(
         }
     }
     return if (!active) true else visible
+}
+
+/**
+ * Shared smooth slide+fade chrome auto-hide wrapper for Focus Browse Mode (LD-050).
+ * Extracted to keep host @Composable bytecode minimal and D8 register usage low.
+ */
+@Composable
+internal fun FocusAutoHideChrome(
+    visible: Boolean,
+    fromTop: Boolean,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val palette = LocalPalette.current
+    val motionAllowed = !palette.isLightweight && LocalLinDoAnimations.current
+    if (!motionAllowed) {
+        if (visible) {
+            Box(modifier = modifier) { content() }
+        }
+        return
+    }
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = slideInVertically(initialOffsetY = { if (fromTop) -it else it }) + fadeIn(),
+        exit = slideOutVertically(targetOffsetY = { if (fromTop) -it else it }) + fadeOut()
+    ) {
+        content()
+    }
 }
 
 /**
@@ -1179,6 +1212,8 @@ internal fun TopicReaderSecondaryStripsSection(
     onToggleArchivePm: () -> Unit,
     onlyOpFilter: Boolean,
     onToggleOnlyOpMode: () -> Unit,
+    onlyMeFilter: Boolean = false,
+    onToggleOnlyMeMode: () -> Unit = {},
     notificationLevel: TopicNotificationLevel,
     onOpenNotificationLevel: () -> Unit,
     copiedShareLink: Boolean,
@@ -1247,6 +1282,11 @@ internal fun TopicReaderSecondaryStripsSection(
             onToggleOnlyOpMode = {
                 onDismissTopMoreMenu()
                 onToggleOnlyOpMode()
+            },
+            onlyMeFilter = onlyMeFilter,
+            onToggleOnlyMeMode = {
+                onDismissTopMoreMenu()
+                onToggleOnlyMeMode()
             },
             notificationLevel = notificationLevel,
             onOpenNotificationLevel = {
@@ -1399,6 +1439,8 @@ private fun TopicReaderMoreMenuRow(
     onToggleArchivePm: () -> Unit,
     onlyOpFilter: Boolean,
     onToggleOnlyOpMode: () -> Unit,
+    onlyMeFilter: Boolean = false,
+    onToggleOnlyMeMode: () -> Unit = {},
     notificationLevel: TopicNotificationLevel,
     onOpenNotificationLevel: () -> Unit,
     copiedShareLink: Boolean,
@@ -1540,6 +1582,27 @@ private fun TopicReaderMoreMenuRow(
                 fontSize = 12.2.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (onlyOpFilter) palette.brandGold else palette.inkPrimary
+            )
+        }
+
+        Row(
+            modifier = moreActionChipMod
+                .clickable(onClick = onToggleOnlyMeMode)
+                .padding(horizontal = 5.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = LinDoIcons.UserSelected,
+                contentDescription = null,
+                modifier = Modifier.size(14.dp),
+                tint = if (onlyMeFilter) palette.brandGold else palette.inkSecondary
+            )
+            Text(
+                text = if (onlyMeFilter) LinDoReaderCopy.VIEW_ALL_FLOORS.text else LinDoReaderCopy.ONLY_ME_MODE.text,
+                fontSize = 12.2.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (onlyMeFilter) palette.brandGold else palette.inkPrimary
             )
         }
 
@@ -1767,6 +1830,7 @@ internal fun TopicReaderFirstFloorExtrasSection(
     val palette = LocalPalette.current
     val immersiveActive = LocalImmersiveReaderStyle.current.active
     val onlyOpFilter = filterMode == TopicRepliesFilterMode.ONLY_OP
+    val onlyMeFilter = filterMode == TopicRepliesFilterMode.ONLY_ME
     val summaryFilter = filterMode == TopicRepliesFilterMode.SUMMARY
 
     if (!immersiveActive && detail != null && detail.archetype != "private_message") {
@@ -1847,7 +1911,7 @@ internal fun TopicReaderFirstFloorExtrasSection(
         }
     }
 
-    if (postCount > 1 || onlyOpFilter || summaryFilter) {
+    if (postCount > 1 || onlyOpFilter || onlyMeFilter || summaryFilter) {
         val filterBarInfo = remember(detail, filterMode, postCount) {
             TopicFilterTransition.describeFilterBar(detail, filterMode, postCount)
         }
@@ -1858,13 +1922,27 @@ internal fun TopicReaderFirstFloorExtrasSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).padding(end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(filterBarInfo.label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = palette.inkPrimary)
+                Text(
+                    text = filterBarInfo.label,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.inkPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
                 if (changingReaderFilter) {
-                    Text(LinDoCommonCopy.SWITCHING.text, fontSize = 11.5.sp, color = palette.inkTertiary)
+                    Text(
+                        text = LinDoCommonCopy.SWITCHING.text,
+                        fontSize = 11.5.sp,
+                        color = palette.inkTertiary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
             Row(
@@ -1895,6 +1973,12 @@ internal fun TopicReaderFirstFloorExtrasSection(
                     enabled = switchEnabled,
                     onClick = { onSelectFilterMode(TopicRepliesFilterMode.ONLY_OP) }
                 )
+                ReaderFilterTabChip(
+                    label = LinDoReaderCopy.ONLY_ME_MODE.text,
+                    selected = filterMode == TopicRepliesFilterMode.ONLY_ME,
+                    enabled = switchEnabled,
+                    onClick = { onSelectFilterMode(TopicRepliesFilterMode.ONLY_ME) }
+                )
             }
         }
         HorizontalDivider(thickness = 0.5.dp, color = palette.hairline)
@@ -1917,13 +2001,15 @@ private fun ReaderFilterTabChip(
             .background(if (selected) palette.canvas else Color.Transparent)
             .pointerHoverIcon(PointerIcon.Hand)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 9.dp, vertical = 4.dp)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
     ) {
         Text(
             text = label,
             fontSize = 11.8.sp,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (selected) palette.activeChipText else palette.inkTertiary
+            color = if (selected) palette.activeChipText else palette.inkTertiary,
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

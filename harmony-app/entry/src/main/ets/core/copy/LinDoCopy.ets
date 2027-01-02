@@ -10,8 +10,8 @@ export class LinDoCopy {
   static readonly THIRD_PARTY_CLIENT: string = 'LINUX DO 第三方客户端';
   static readonly SLOGAN_DOT: string = '真诚 · 友善 · 团结 · 专业';
   static readonly ABOUT_MOTTO_FULL: string = '真诚、友善、团结、专业，共建你我引以为荣之社区。';
-  static readonly VERSION_LABEL: string = 'v1.2.7';
-  static readonly BUILD_NUMBER: number = 269;
+  static readonly VERSION_LABEL: string = 'v1.2.8';
+  static readonly BUILD_NUMBER: number = 272;
 
   // 欢迎页与登录
   static readonly WELCOME_GREETING: string = '登录 Lindo';
